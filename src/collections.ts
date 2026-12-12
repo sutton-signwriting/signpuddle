@@ -39,12 +39,12 @@ export async function listCollections(db: Pool, filters: Filters, page: number) 
   return { ...result, hasNext: page * pageSize < result.total };
 }
 
-export function isCollectionId(id: string) {
+export function isUuid(id: string) {
   return /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id);
 }
 
 export async function findCollection(db: Pool, id: string, page: number) {
-  if (!isCollectionId(id)) return { items: [], hasNext: false };
+  if (!isUuid(id)) return { items: [], hasNext: false };
   type Detail = Collection & { entry_count: number; entries: { id: string; terms: string[] }[] };
   const { rows } = await db.query<Detail>(`
     SELECT c.*, (SELECT count(*)::int FROM public_entries WHERE collection_id=c.id) AS entry_count,

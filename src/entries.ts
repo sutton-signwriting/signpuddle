@@ -1,6 +1,6 @@
 import { asSwu, canonical } from './signwriting.js';
 import type { Pool } from 'pg';
-import { isCollectionId } from './collections.js';
+import { isUuid } from './collections.js';
 
 type Entry = {
   id: string;
@@ -16,7 +16,7 @@ type Entry = {
 };
 
 export async function findEntry(db: Pool, cid: string, eid: string) {
-  if (!isCollectionId(cid) || !isCollectionId(eid)) return;
+  if (!isUuid(cid) || !isUuid(eid)) return;
   const { rows } = await db.query<Entry>(
     'SELECT * FROM public_entries WHERE collection_id=$1 AND id=$2', [cid, eid]);
   return rows[0];

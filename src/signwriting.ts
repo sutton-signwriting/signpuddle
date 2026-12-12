@@ -3,7 +3,8 @@ import font from '@sutton-signwriting/font-db';
 
 export type Field = 'sign' | 'signtext';
 export const asSwu = convert.fsw2swu;
-export const inventory = new Set((await font.db.query('SELECT symkey FROM symbol')).map(row => row.symkey));
+export const inventory = await font.db.query('SELECT symkey, width, height FROM symbol');
+const glyphs = new Map(inventory.map(row => [row.symkey, row]));
 
 function invalid(): never {
   throw new RangeError('Invalid SignWriting');
@@ -15,8 +16,8 @@ export function canonical(field: Field, input: string, encoding = 'FSW') {
   if (encoding === 'SWU' && asSwu(value) !== input) invalid();
   const parts = value.split(' ');
   if (parts.length > (field === 'sign' ? 1 : 64)) invalid();
-  const symbols = value.match(new RegExp(fsw.re.symbol, 'g')) ?? [];
-  if (value.includes('S00000') || symbols.length > 128 || symbols.some(key => !inventory.has(key))) invalid();
+  const symbols = value.match(/S[0-9a-f]{5}/g) ?? [];
+  if (symbols.length > 128 || symbols.some(key => key !== 'S00000' && !glyphs.has(key))) invalid();
   for (const [pair] of value.matchAll(new RegExp(fsw.re.coord, 'g'))) {
     if (convert.fsw2coord(pair).some(n => n < 250 || n > 749)) invalid();
   }
@@ -28,7 +29,10 @@ export function canonical(field: Field, input: string, encoding = 'FSW') {
       const sign = fsw.parse.sign(part);
       const max = sign.max;
       if (!max || sign.style || !sign.spatials?.length || fsw.compose.sign(sign) !== part ||
-          sign.spatials.some(s => s.coord.some((n, i) => n >= max[i]))) invalid();
+          sign.spatials.some(({ symbol, coord }) => {
+            const glyph = glyphs.get(symbol);
+            return !glyph || coord[0] + glyph.width > max[0] || coord[1] + glyph.height > max[1];
+          })) invalid();
     }
   }
   return value;

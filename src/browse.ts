@@ -1,6 +1,6 @@
 import { render } from './render.js';
 import { findEntry, preview } from './entries.js';
-import { fields, findCollection, isCollectionId, listCollections, type Filters } from './collections.js';
+import { fields, findCollection, isUuid, listCollections, type Filters } from './collections.js';
 import { Router, urlencoded, type RequestHandler } from 'express';
 import type { Pool } from 'pg';
 import nunjucks from 'nunjucks';
@@ -39,6 +39,15 @@ function browseQuery(filters: Filters, page: number) {
   return params.size ? '?' + params : '';
 }
 
+async function entryPage(
+  entry: Awaited<ReturnType<typeof findEntry>>,
+  result: ReturnType<typeof preview> | null,
+  context: object,
+) {
+  const image = result && !result.invalid ? await render(result.field, result.fsw, 'svg') : null;
+  return templates.render('entry.njk', { ...context, entry, result, image: image?.toString('base64') });
+}
+
 export function browse(db: Pool) {
   const routes = Router();
   const entryPath = '/collections/:cid/entries/:eid';
@@ -57,12 +66,16 @@ export function browse(db: Pool) {
     const locale = prefix ?? mapped ?? locales.find(tag => tag === accepted) ?? 'en';
     const t = messages[locale];
     const context = { locale, t, dir: locale === 'ar' ? 'rtl' : 'ltr' };
+    if (res.locals.tooLarge) {
+      res.status(413).send(templates.render('error.njk', { ...context, message: t.tooLarge }));
+      return;
+    }
     if (invalid) {
       res.status(422).send(templates.render('error.njk', { ...context, message: t.invalid }));
       return;
     }
-    const collection = cid ? 'collections/' + (isCollectionId(cid) ? cid : 'missing') : '';
-    const destination = collection + (eid ? '/entries/' + (isCollectionId(eid) ? eid : 'missing') : query(page));
+    const collection = cid ? 'collections/' + (isUuid(cid) ? cid : 'missing') : '';
+    const destination = collection + (eid ? '/entries/' + (isUuid(eid) ? eid : 'missing') : query(page));
     const switchTo = cid && locales.find(tag => tag === req.query.switch);
     if (!prefix || switchTo) {
       res.vary('Accept-Language').redirect('/' + (switchTo || locale) + '/' + destination);
@@ -77,10 +90,9 @@ export function browse(db: Pool) {
     try {
       if (cid && eid) {
         const entry = await findEntry(db, cid, eid);
-        const result = entry && req.method === 'POST' ? preview(req.body) : null;
-        const image = result && !result.invalid ? await render(result.field, result.fsw, 'svg') : null;
-        res.status(!entry ? 404 : result?.invalid ? 422 : 200).send(templates.render('entry.njk', {
-          ...context, entry, collection, destination, result, image: image?.toString('base64'), switches: switches(!entry),
+        const previewResult = entry && req.method === 'POST' ? preview(req.body) : null;
+        res.status(!entry ? 404 : previewResult?.invalid ? 422 : 200).send(await entryPage(entry, previewResult, {
+          ...context, collection, destination, switches: switches(!entry),
         }));
         return;
       }
@@ -108,18 +120,30 @@ export function browse(db: Pool) {
     }));
   };
   routes.get(['/', '/collections/:cid', '/:locale/', '/:locale/collections/:cid', entryPath, '/:locale' + entryPath], show);
-  routes.post('/:locale' + entryPath + '/preview', urlencoded({ extended: false, limit: '32kb' }), show);
+  const parse = urlencoded({ extended: false, limit: '32kb' });
+  routes.post('/:locale' + entryPath + '/preview', (req, res, next) => {
+    parse(req, res, error => {
+      if (error?.status !== 413) return next(error);
+      res.locals.tooLarge = true;
+      next();
+    });
+  }, show);
   routes.get('/:locale' + entryPath + '/:field.:format', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.set('X-Content-Type-Options', 'nosniff');
     res.set('Content-Security-Policy', "default-src 'none'; sandbox");
     const { locale, cid, eid, field, format } = req.params;
-    if (typeof cid !== 'string' || typeof eid !== 'string' || !locales.some(tag => tag === locale) || (field !== 'sign' && field !== 'signtext') ||
-        (format !== 'svg' && format !== 'png')) return res.sendStatus(404);
+    const language = locales.find(tag => tag.toLowerCase() === String(locale).toLowerCase());
+    if (!language) return res.sendStatus(404);
+    const t = messages[language];
+    if (typeof cid !== 'string' || typeof eid !== 'string' ||
+        (field !== 'sign' && field !== 'signtext') || (format !== 'svg' && format !== 'png')) {
+      return res.status(404).type('text').send(t.noEntry);
+    }
     const value = (await findEntry(db, cid, eid))?.[field];
-    if (!value) return res.sendStatus(404);
+    if (!value) return res.status(404).type('text').send(t.noEntry);
     const bytes = await render(field, value, format);
-    if (!bytes) return res.status(503).type('text').send(value);
+    if (!bytes) return res.status(503).type('text').send([t.noImage, t[field], value].join('\n'));
     res.type(format).send(bytes);
   });
   return routes;

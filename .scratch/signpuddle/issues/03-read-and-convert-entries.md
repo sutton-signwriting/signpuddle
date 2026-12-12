@@ -29,3 +29,4 @@ Use synthetic fixtures only. Keep real legacy records, credentials and hashes ou
 - Synthetic FSW and SWU round trips preserved sequences, coordinates, lanes and punctuation. Invalid input and missing ISWA variants failed. PostgreSQL 17 enforced canonical storage and Collection-scoped legacy IDs including tombstones.
 - Chromium with JavaScript disabled loaded an SVG, converted an Entry, and lost access after withdrawal. HTTP checks covered hidden and missing detail, preview and image routes, PNG output, pagination, safe attribution and oversized image fallback.
 - Live deployment checks remain in ticket 23.
+- After review, `npm run typecheck` and `npm test` passed all 20 tests. Added shared preview and PostgreSQL cases for clipped glyphs and sequence-only null markers, full Unicode term folding, localized 413 and image errors, and no-JS focus on invalid input.

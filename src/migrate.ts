@@ -1,3 +1,4 @@
+import { lookupFolding } from 'unicode-case-folding';
 import { readFile } from 'node:fs/promises';
 import { Client } from 'pg';
 
@@ -22,7 +23,14 @@ try {
   if (!(await db.query('SELECT version FROM schema_migrations WHERE version = 2')).rowCount) {
     const { inventory } = await import('./signwriting.js');
     await db.query(await readFile('db/002-entries.sql', 'utf8'));
-    await db.query('INSERT INTO iswa_symbols SELECT unnest($1::text[])', [[...inventory]]);
+    await db.query(`INSERT INTO iswa_symbols SELECT * FROM
+      jsonb_to_recordset($1) AS glyph(symkey text, width integer, height integer)`, [JSON.stringify(inventory)]);
+    const folds: Record<string, string> = {};
+    for (let code = 1; code <= 0x10ffff; code++) {
+      const mapping = lookupFolding(code);
+      if (mapping) folds[String.fromCodePoint(code)] = String.fromCodePoint(...mapping);
+    }
+    await db.query('INSERT INTO case_folds SELECT * FROM jsonb_each_text($1)', [folds]);
     await db.query('INSERT INTO schema_migrations VALUES (2)');
   }
   await db.query('COMMIT');

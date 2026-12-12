@@ -1,5 +1,5 @@
 -- Guard direct database loads as well as application writes.
-CREATE TABLE iswa_symbols (symbol text PRIMARY KEY);
+CREATE TABLE iswa_symbols (symbol text PRIMARY KEY, width integer NOT NULL, height integer NOT NULL);
 CREATE FUNCTION valid_fsw(value text, passage boolean) RETURNS boolean
 LANGUAGE plpgsql STABLE STRICT AS $$
 DECLARE
@@ -23,13 +23,14 @@ BEGIN
         THEN RETURN false; END IF;
     END LOOP;
     IF bounds IS NOT NULL AND EXISTS (
-      SELECT FROM regexp_matches(part, 'S[0-9a-f]{5}([0-9]{3})x([0-9]{3})', 'g') AS m
-      WHERE m[1]::int >= bounds[1]::int OR m[2]::int >= bounds[2]::int
+      SELECT FROM regexp_matches(part, '(S[0-9a-f]{5})([0-9]{3})x([0-9]{3})', 'g') AS m
+      LEFT JOIN iswa_symbols ON symbol = m[1]
+      WHERE symbol IS NULL OR m[2]::int + width > bounds[1]::int OR m[3]::int + height > bounds[2]::int
     ) THEN RETURN false; END IF;
   END LOOP;
   RETURN NOT EXISTS (
     SELECT FROM regexp_matches(value, 'S[0-9a-f]{5}', 'g') AS m
-    WHERE NOT EXISTS (SELECT FROM iswa_symbols WHERE symbol = m[1])
+    WHERE m[1] <> 'S00000' AND NOT EXISTS (SELECT FROM iswa_symbols WHERE symbol = m[1])
   );
 END $$;
 
@@ -63,10 +64,25 @@ CREATE TABLE terms (
   entry_id uuid REFERENCES entries ON DELETE CASCADE,
   ordinal integer CHECK (ordinal >= 0),
   PRIMARY KEY (entry_id, ordinal),
-  term text NOT NULL CHECK (btrim(term) <> ''),
-  search_key text GENERATED ALWAYS AS (lower(btrim(normalize(term, NFC)))) STORED,
+  term text NOT NULL,
+  search_key text NOT NULL CHECK (search_key <> ''),
   language text
 );
+-- PostgreSQL 17 lower() does not perform full Unicode case folding.
+CREATE TABLE case_folds (original text PRIMARY KEY, folded text NOT NULL);
+CREATE FUNCTION set_term_key() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  whitespace constant text := U&'\0009\000A\000B\000C\000D\0020\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF';
+BEGIN
+  SELECT btrim(string_agg(coalesce(folded, original), '' ORDER BY pos), whitespace)
+  INTO NEW.search_key
+  FROM string_to_table(normalize(NEW.term, NFC), NULL) WITH ORDINALITY AS chars(original, pos)
+  LEFT JOIN case_folds USING (original);
+  RETURN NEW;
+END $$;
+CREATE TRIGGER normalize_term BEFORE INSERT OR UPDATE ON terms
+  FOR EACH ROW EXECUTE FUNCTION set_term_key();
+
 CREATE INDEX ON terms (search_key text_pattern_ops);
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE INDEX ON terms USING gin (search_key gin_trgm_ops);

@@ -189,6 +189,7 @@ test('no-JS preview converts only explicit SWU and offers selectable copy text',
   await page.locator('[name=value]').first().fill(swu);
   await page.getByRole('button', { name: 'Preview' }).first().click();
   assert.ok(await page.getByRole('alert').isVisible());
+  assert.equal(await page.locator(':focus').getAttribute('name'), 'value');
   await page.locator('[name=encoding]').first().selectOption('SWU');
   await page.getByRole('button', { name: 'Preview' }).first().click();
   assert.equal(await page.locator('output').innerText(), 'AS10011L520x520S10000490x490');
@@ -245,4 +246,39 @@ test('Entry paging preserves locale links and keeps internal attribution private
   const item = await (await fetch(origin + path + '/entries/20000000-0000-4000-8000-000000000001')).text();
   assert.match(item, /M520x520/);
   assert.ok(!item.includes(actor.id) && !item.includes('private-key'));
+});
+
+test('PostgreSQL and preview agree on complete glyphs and sequence markers', async () => {
+  for (const [value, valid] of [
+    ['AS10011S00000L520x520S10000490x490', true],
+    ['M491x491S10000490x490', false], ['M520x520S00000490x490', false],
+    ['M520x520S10000490x490junk', false], ['M520x520S38b5f490x490', false],
+    ['M520x520S10000490x490 S38700463x496', true],
+  ]) {
+    const response = await fetch(origin + entry + '/preview', {
+      method: 'POST', body: new URLSearchParams({ field: 'signtext', encoding: 'FSW', value }),
+    });
+    assert.equal(response.status, valid ? 200 : 422, value);
+    const insert = owner.query('INSERT INTO entries(collection_id,signtext) VALUES ($1,$2)', [id + '3', value]);
+    if (valid) await insert;
+    else await assert.rejects(insert, { code: '23514' });
+  }
+});
+
+test('term keys trim whitespace, normalize NFC and apply full Unicode case folding', async () => {
+  const { rows } = await owner.query(`INSERT INTO terms(entry_id,ordinal,term)
+    SELECT id,3,$1 FROM entries WHERE legacy_sid=1 RETURNING term, search_key`, ['\tStraße E\u0301\u00a0']);
+  assert.deepEqual(rows, [{ term: '\tStraße E\u0301\u00a0', search_key: 'strasse é' }]);
+});
+
+test('oversized previews and missing images return localized errors', async () => {
+  const path = origin + entry.replace('/en/', '/pt-BR/');
+  const response = await fetch(path + '/preview', {
+    method: 'POST', body: new URLSearchParams({ value: 'x'.repeat(33000) }),
+  });
+  assert.equal(response.status, 413);
+  assert.match(await response.text(), /muito grande/);
+  const image = await fetch(path.slice(0, -1) + '9/sign.svg');
+  assert.equal(image.status, 404);
+  assert.match(await image.text(), /Entrada não encontrada/);
 });

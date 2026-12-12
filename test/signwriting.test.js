@@ -24,3 +24,9 @@ test('rejects partial, mixed, styled, out-of-range and excessive input', () => {
   assert.throws(() => canonical('sign', sign, 'auto'));
   assert.throws(() => canonical('signtext', asSwu(sign) + ' ' + sign, 'SWU'));
 });
+
+test('the core null marker round-trips only inside a sequence', () => {
+  const marked = 'AS10011S00000L520x520S10000490x490';
+  assert.equal(canonical('sign', asSwu(marked), 'SWU'), marked);
+  assert.throws(() => canonical('sign', 'L520x520S00000490x490'));
+});

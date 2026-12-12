@@ -15,17 +15,18 @@
       <img src="{{ url }}.svg" alt="{{ t[field] }} · {{ entry[field] }}">
       <p dir="ltr">{{ entry[field] }}</p>
       <p><a href="{{ url }}.svg">SVG</a> · <a href="{{ url }}.png">PNG</a></p>
-      <form method="post" action="/{{ locale }}/{{ destination }}/preview#{{ field }}">
+      <form method="post" action="/{{ locale }}/{{ destination }}/preview#input-{{ field }}">
         <input type="hidden" name="field" value="{{ field }}">
         <label>{{ t.encoding }}
           <select name="encoding"><option>FSW</option><option{% if active and result.encoding == "SWU" %} selected{% endif %}>SWU</option></select>
         </label>
-        <label>{{ t[field] }}<textarea dir="ltr" name="value" required maxlength="4096">{% if active %}{{ result.value }}{% else %}{{ entry[field] }}{% endif %}</textarea></label>
+        <label>{{ t[field] }}<textarea dir="ltr" name="value" id="input-{{ field }}"
+          {% if active and result.invalid %}autofocus aria-invalid="true" aria-describedby="error-{{ field }}"{% endif %} required maxlength="4096">{% if active %}{{ result.value }}{% else %}{{ entry[field] }}{% endif %}</textarea></label>
         <button>{{ t.preview }}</button>
         <button name="action" value="copy">{{ t.copy }}</button>
       </form>
       {% if active %}
-        {% if result.invalid %}<p role="alert">{{ t.invalidSign }}</p>
+        {% if result.invalid %}<p role="alert" id="error-{{ field }}">{{ t.invalidSign }}</p>
         {% else %}
         {% if image %}<img src="data:image/svg+xml;base64,{{ image }}" alt="{{ t.preview }} · {{ result.fsw }}">
         {% else %}<p>{{ t.noImage }}</p>{% endif %}

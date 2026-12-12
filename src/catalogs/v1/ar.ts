@@ -1,4 +1,5 @@
 export default {
+  tooLarge: 'محتوى المعاينة كبير جدًا.',
   entries: 'المدخلات', entry: 'مدخل', noEntry: 'المدخل غير موجود', text: 'النص', source: 'المصدر',
   detail: 'التفاصيل', attribution: 'المؤلف', created_at: 'تاريخ الإنشاء', updated_at: 'تاريخ التحديث',
   sign: 'إشارة', signtext: 'مقطع', encoding: 'الترميز', preview: 'معاينة', copy: 'نسخ بصيغة SWU',

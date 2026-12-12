@@ -1,4 +1,5 @@
 export default {
+  tooLarge: 'Preview input is too large.',
   noImage: 'Image unavailable',
   sign: 'Sign', signtext: 'Passage', encoding: 'Encoding', preview: 'Preview', copy: 'Copy as SWU',
   swu: 'SWU output', invalidSign: 'Invalid SignWriting for this field or encoding.',

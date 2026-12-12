@@ -1,4 +1,5 @@
 export default {
+  tooLarge: 'O conteúdo da pré-visualização é muito grande.',
   entries: 'Entradas', entry: 'Entrada', noEntry: 'Entrada não encontrada', text: 'Texto', source: 'Fonte',
   detail: 'Detalhes', attribution: 'Autoria', created_at: 'Criação', updated_at: 'Atualização',
   sign: 'Sinal', signtext: 'Passagem', encoding: 'Codificação', preview: 'Pré-visualizar', copy: 'Copiar como SWU',
