@@ -6,6 +6,8 @@
 
 **Status:** resolved
 
+**Model used:** `gpt-6.3-astra` (reasoning effort: high, `-p astra` — security-critical 5-level collection RBAC, per-user grants, and step-up administration)
+
 **Model tier recommendation:** astra-high
 
 **Spec:** [Authorization](../../../docs/spec.md#authorization)
