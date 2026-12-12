@@ -25,7 +25,7 @@ export async function waitForPostgres(container) {
   assert.fail('Disposable PostgreSQL did not become ready');
 }
 
-export async function startService(t) {
+export async function startDatabase(t) {
   // Docker can reassign a dynamically published port when a container restarts.
   const reservation = createServer().listen(0, '127.0.0.1');
   await once(reservation, 'listening');
@@ -48,10 +48,16 @@ export async function startService(t) {
   );
 
   const ownerUrl = `postgres://postgres:synthetic-admin-password@127.0.0.1:${dbPort}/health_test`;
+  const webUrl = `postgres://health_probe:synthetic-probe-password@127.0.0.1:${dbPort}/health_test`;
+  return { ownerUrl, container, webUrl };
+}
+
+export async function startService(t) {
+  const { container, ownerUrl, webUrl } = await startDatabase(t);
   const service = spawn(process.execPath, ['dist/server.js'], {
     env: {
       PORT: '0',
-      DATABASE_URL: `postgres://health_probe:synthetic-probe-password@127.0.0.1:${dbPort}/health_test`,
+      DATABASE_URL: webUrl,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

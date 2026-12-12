@@ -1,4 +1,6 @@
 export default {
+  signInRequired: 'Sign in to see your session.', authFailed: 'Unable to complete this request. Please try again.',
+  signOut: 'Sign out', session: 'My session', account: 'Account', signIn: 'Sign in',
   tooLarge: 'Preview input is too large.',
   noImage: 'Image unavailable',
   sign: 'Sign', signtext: 'Passage', encoding: 'Encoding', preview: 'Preview', copy: 'Copy as SWU',

@@ -1,0 +1,80 @@
+import { createHash } from 'node:crypto';
+import { isUuid } from './collections.js';
+import * as oidc from 'openid-client';
+
+const nexus = new Map([
+  ['https://signpuddle.org', { issuer: 'https://login.signwriting.org', clientId: 'signpuddle' }],
+  ['https://test.signpuddle.org', { issuer: 'https://login-test.signwriting.org', clientId: 'signpuddle-test' }],
+]);
+
+function httpsOrigin(value: string | undefined): value is string {
+  return !!value && value.startsWith('https://') && URL.canParse(value) && new URL(value).origin === value;
+}
+
+export function configureLogin(env: NodeJS.ProcessEnv) {
+  const { SIGNPUDDLE_ORIGIN: origin, OIDC_CLIENT_SECRET: secret } = env;
+  if (!origin && !Object.keys(env).some(key => key.startsWith('OIDC_'))) return;
+  if (!httpsOrigin(origin) || !secret?.trim()) throw Error('Missing or invalid Login registration');
+  const preset = nexus.get(origin);
+  const issuer = env.OIDC_ISSUER ?? preset?.issuer;
+  const clientId = env.OIDC_CLIENT_ID ?? preset?.clientId;
+  const site = env.OIDC_SITE ?? new URL(origin).hostname;
+  if (!httpsOrigin(issuer) || !clientId?.trim() || !site.trim() ||
+      (preset && (issuer !== preset.issuer || clientId !== preset.clientId || site !== new URL(origin).hostname))) {
+    throw Error('Invalid Login registration');
+  }
+  const callback = origin + '/auth/callback';
+  const signedOut = origin + '/signed-out';
+  let pending: Promise<oidc.Configuration> | undefined;
+  async function discover() {
+    const config = await oidc.discovery(new URL(issuer!), clientId!, {
+      site, redirect_uris: [callback], post_logout_redirect_uris: [signedOut],
+      id_token_signed_response_alg: 'RS256', require_auth_time: true, [oidc.clockTolerance]: 0,
+    }, oidc.ClientSecretBasic(secret), { timeout: 5, execute: [oidc.enableNonRepudiationChecks] });
+    const metadata = config.serverMetadata();
+    if (metadata.issuer !== issuer || [metadata.authorization_endpoint, metadata.token_endpoint,
+      metadata.userinfo_endpoint, metadata.jwks_uri, metadata.end_session_endpoint]
+      .some(endpoint => !endpoint || new URL(endpoint).origin !== issuer)) {
+      throw Error('Invalid Login discovery');
+    }
+    return config;
+  }
+  return {
+    issuer, clientId, origin, callback, signedOut,
+    configuration: () => pending ??= discover().catch(error => {
+      pending = undefined;
+      throw error;
+    }),
+  };
+}
+
+export type Login = NonNullable<ReturnType<typeof configureLogin>>;
+
+// For RS256 OIDC bindings the claim is the base64url-encoded left half of SHA-256.
+function bound(claim: unknown, value: string) {
+  return claim === undefined || claim === createHash('sha256').update(value).digest().subarray(0, 16).toString('base64url');
+}
+
+export async function exchange(login: Login, url: URL, nonce: string, verifier: string) {
+  const config = await login.configuration();
+  const tokens = await oidc.authorizationCodeGrant(config, url, {
+    expectedState: url.searchParams.get('state')!, expectedNonce: nonce,
+    pkceCodeVerifier: verifier, idTokenExpected: true,
+  });
+  const claims = tokens.claims()!;
+  const { iss, sub, sid, auth_time, iat, exp } = claims;
+  const now = Math.floor(Date.now() / 1000);
+  if ((claims.azp !== undefined && claims.azp !== login.clientId) ||
+      !bound(claims.at_hash, tokens.access_token) || !bound(claims.c_hash, url.searchParams.get('code')!) ||
+      !bound(claims.s_hash, url.searchParams.get('state')!) ||
+      typeof auth_time !== 'number' || !Number.isSafeInteger(auth_time) || auth_time > iat ||
+      typeof sid !== 'string' || !sid.trim() || !isUuid(sub) || iss !== login.issuer ||
+      !Number.isSafeInteger(iat) || iat > now || !Number.isSafeInteger(exp) ||
+      now >= auth_time + 8 * 3600 || tokens.token_type !== 'bearer') {
+    throw Error('Invalid Login claims');
+  }
+  const expiresAt = Math.min(exp, now + (tokens.expires_in ?? 0));
+  const profile = await oidc.fetchUserInfo(config, tokens.access_token, sub);
+  if (expiresAt <= Date.now() / 1000) throw Error('Expired Login authorization');
+  return { sub, sid, authTime: auth_time, locale: profile.locale, accessToken: tokens.access_token, expiresAt };
+}

@@ -1,4 +1,6 @@
 export default {
+  signInRequired: 'Entre para ver a sua sessão.', authFailed: 'Não foi possível concluir o pedido. Tente novamente.',
+  signOut: 'Sair', session: 'A minha sessão', account: 'Conta', signIn: 'Entrar',
   tooLarge: 'O conteúdo da pré-visualização é muito grande.',
   entries: 'Entradas', entry: 'Entrada', noEntry: 'Entrada não encontrada', text: 'Texto', source: 'Fonte',
   detail: 'Detalhes', attribution: 'Autoria', created_at: 'Criação', updated_at: 'Atualização',

@@ -1,4 +1,6 @@
 export default {
+  signInRequired: 'سجّل الدخول لعرض جلستك.', authFailed: 'تعذر إكمال الطلب. يرجى المحاولة مرة أخرى.',
+  signOut: 'تسجيل الخروج', session: 'جلستي', account: 'الحساب', signIn: 'تسجيل الدخول',
   tooLarge: 'محتوى المعاينة كبير جدًا.',
   entries: 'المدخلات', entry: 'مدخل', noEntry: 'المدخل غير موجود', text: 'النص', source: 'المصدر',
   detail: 'التفاصيل', attribution: 'المؤلف', created_at: 'تاريخ الإنشاء', updated_at: 'تاريخ التحديث',

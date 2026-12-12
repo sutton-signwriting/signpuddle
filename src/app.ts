@@ -1,0 +1,34 @@
+import { browse } from './browse.js';
+import { configureLogin } from './login.js';
+import { authentication } from './auth.js';
+import { Sessions } from './sessions.js';
+import express from 'express';
+import type { Pool } from 'pg';
+
+export function createApp(db: Pool, env: NodeJS.ProcessEnv) {
+  const app = express();
+
+  app.set('trust proxy', '127.0.0.1');
+  app.disable('etag');
+
+  app.get('/healthz', async (_request, response) => {
+    response.set('Cache-Control', 'no-store');
+    try {
+      await db.query('SELECT 1');
+    } catch {
+      response.status(503).json({ status: 'unavailable' });
+      return;
+    }
+    response.status(200).json({ status: 'ok' });
+  });
+
+  app.use('/assets', express.static('public'));
+  const registration = configureLogin(env);
+  const sessions = registration && new Sessions(db, registration);
+  if (registration && sessions) app.use(authentication(db, registration, sessions));
+  app.use(browse(db, sessions));
+  app.use((_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    res.status(503).send("Service unavailable");
+  });
+  return app;
+}

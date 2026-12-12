@@ -33,6 +33,10 @@ try {
     await db.query('INSERT INTO case_folds SELECT * FROM jsonb_each_text($1)', [folds]);
     await db.query('INSERT INTO schema_migrations VALUES (2)');
   }
+  if (!(await db.query('SELECT version FROM schema_migrations WHERE version = 3')).rowCount) {
+    await db.query(await readFile('db/003-login.sql', 'utf8'));
+    await db.query('INSERT INTO schema_migrations VALUES (3)');
+  }
   await db.query('COMMIT');
 } catch {
   await db.query('ROLLBACK');

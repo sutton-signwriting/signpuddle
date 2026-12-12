@@ -45,8 +45,43 @@ with FSW selected, or select SWU before pasting Unicode. Copy as SWU
 provides selectable text without JavaScript. Preview never saves changes.
 
 The schema owner needs permission to install pg_trgm. Migration 002 seeds
-the ISWA inventory from the pinned font database. The web role only needs
+the ISWA inventory from the pinned font database. The anonymous web role only needs
 the two public views above. Keep the built render-child.js alongside the
 server. Rendering permits 128 symbols per field, 64 passage segments,
 one million pixels and two seconds per image. FSW remains readable when
 an image exceeds the limits.
+
+## Sign in with Login
+
+Public browsing works without Login configuration. To enable sign-in, run
+migration 003 and grant the web role the following additional permissions.
+
+```sql
+GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
+GRANT SELECT, INSERT, UPDATE (locale) ON principals TO signpuddle;
+GRANT SELECT, INSERT, DELETE, UPDATE (last_activity) ON partner_sessions TO signpuddle;
+```
+
+Set `SIGNPUDDLE_ORIGIN` to the exact HTTPS origin below and supply a distinct
+`OIDC_CLIENT_SECRET` in each instance's protected environment file outside
+the checkout. Confirm the registration with the Login operator before use.
+
+| SIGNPUDDLE_ORIGIN | Issuer | Client ID | Registered site |
+| --- | --- | --- | --- |
+| https://test.signpuddle.org | https://login-test.signwriting.org | signpuddle-test | test.signpuddle.org |
+| https://signpuddle.org | https://login.signwriting.org | signpuddle | signpuddle.org |
+
+Register exactly `<origin>/auth/callback` and `<origin>/signed-out`. Independent
+installations supply `OIDC_ISSUER` (HTTPS origin), `OIDC_CLIENT_ID` and
+`OIDC_SITE` (defaults to the public hostname). Serve one configured origin
+per instance. Keep proxy logs free of query strings, cookies, headers and
+bodies, disable database parameter logging and bypass caching on auth routes
+and personalized pages.
+
+Use **Sign in** on a Collection. **My session** shows the local account ID
+and sign-out form. Access ends at the earliest token deadline, eight hours
+after authentication or two hours after the last interaction. Sign in again
+when access expires. This flow requests only `openid profile`.
+
+Login tests require OpenSSL and a current Node.js LTS patch release. They
+create temporary HTTPS certificates and two synthetic Login issuers.

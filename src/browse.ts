@@ -1,3 +1,4 @@
+import type { Sessions } from './sessions.js';
 import { render } from './render.js';
 import { findEntry, preview } from './entries.js';
 import { fields, findCollection, isUuid, listCollections, type Filters } from './collections.js';
@@ -48,13 +49,14 @@ async function entryPage(
   return templates.render('entry.njk', { ...context, entry, result, image: image?.toString('base64') });
 }
 
-export function browse(db: Pool) {
+export function browse(db: Pool, sessions?: Sessions) {
   const routes = Router();
   const entryPath = '/collections/:cid/entries/:eid';
   const show: RequestHandler = async (req, res, next) => {
     const prefix = locales.find(tag => tag.toLowerCase() === String(req.params.locale).toLowerCase());
     if (req.params.locale && !prefix) return next();
-    res.set('Cache-Control', 'no-store');
+    const principal = await sessions?.use(req, 'interactive');
+    res.set('Cache-Control', principal ? 'private, no-store' : 'no-store');
     res.set('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     const cid = req.params.cid as string | undefined;
     const eid = req.params.eid as string | undefined;
@@ -63,9 +65,9 @@ export function browse(db: Pool) {
     const ui = req.query.ui;
     const mapped = typeof ui === 'string' && /^[1-9]\d*$/.test(ui) ? legacyUI[Number(ui)] : undefined;
     const accepted = req.acceptsLanguages(...locales);
-    const locale = prefix ?? mapped ?? locales.find(tag => tag === accepted) ?? 'en';
+    const locale = prefix ?? mapped ?? principal?.locale ?? locales.find(tag => tag === accepted) ?? 'en';
     const t = messages[locale];
-    const context = { locale, t, dir: locale === 'ar' ? 'rtl' : 'ltr' };
+    const context = { signedIn: !!principal, locale, t, dir: locale === 'ar' ? 'rtl' : 'ltr' };
     if (res.locals.tooLarge) {
       res.status(413).send(templates.render('error.njk', { ...context, message: t.tooLarge }));
       return;
@@ -81,6 +83,7 @@ export function browse(db: Pool) {
       res.vary('Accept-Language').redirect('/' + (switchTo || locale) + '/' + destination);
       return;
     }
+    const signIn = sessions && !principal ? '/auth/sign-in?returnTo=' + encodeURIComponent('/' + locale + '/' + destination) : null;
     const switches = (missing: boolean) => locales.map(tag => ({
       tag, name: languages[tag],
       // Relative links keep hidden and absent responses byte-identical.
@@ -92,7 +95,7 @@ export function browse(db: Pool) {
         const entry = await findEntry(db, cid, eid);
         const previewResult = entry && req.method === 'POST' ? preview(req.body) : null;
         res.status(!entry ? 404 : previewResult?.invalid ? 422 : 200).send(await entryPage(entry, previewResult, {
-          ...context, collection, destination, switches: switches(!entry),
+          ...context, signIn: entry && signIn, collection, destination, switches: switches(!entry),
         }));
         return;
       }
@@ -113,7 +116,7 @@ export function browse(db: Pool) {
     const missing = cid && !items.length;
     res.status(missing ? 404 : 200).send(templates.render('browse.njk', {
       ...context,
-      switches: switches(!!missing),
+      signIn: !missing && signIn, switches: switches(!!missing),
       items, cid, missing, controls, total: listing?.total,
       previous: page > 1 ? '/' + locale + '/' + collection + query(page - 1) : null,
       next: result.hasNext ? '/' + locale + '/' + collection + query(page + 1) : null,
