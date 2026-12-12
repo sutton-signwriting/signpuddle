@@ -62,9 +62,10 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     const binding = oidc.randomState();
     const nonce = oidc.randomNonce();
     const verifier = oidc.randomPKCECodeVerifier();
+    const scope = 'openid profile remember_session' + (login.allowRenewal ? ' offline_access' : '');
     const url = oidc.buildAuthorizationUrl(config, {
       redirect_uri: login.callback, response_type: 'code',
-      scope: intent === 'sign-in' ? 'openid profile remember_session' + (login.allowRenewal ? ' offline_access' : '') : 'openid profile',
+      scope: intent === 'sign-in' ? scope : 'openid profile',
       ...(intent === 'continue' ? { prompt: 'none' } : {}),
       ...(intent === 'step-up' ? { max_age: String(recentAge) } : {}),
       ...(intent === 'sign-in' && login.allowRenewal ? { prompt: 'consent' } : {}),
@@ -85,7 +86,9 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     url.search = new URL(req.originalUrl, login.origin).search;
     const state = url.searchParams.get('state');
     if (!binding || !state) return failure(res, 400);
-    const { rows: [transaction] } = await db.query<{ nonce: string; verifier: string; return_path: string; intent: Intent; session_id: string | null }>(`
+    const { rows: [transaction] } = await db.query<{
+      nonce: string; verifier: string; return_path: string; intent: Intent; session_id: string | null;
+    }>(`
       DELETE FROM auth_transactions
       WHERE state_digest=$1 AND browser_digest=$2 AND issuer=$3 AND client_id=$4 AND redirect_uri=$5
         AND expires_at > clock_timestamp()
@@ -93,9 +96,10 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     `, [digest(state), digest(binding), login.issuer, login.clientId, login.callback]);
     if (!transaction) return failure(res, 400);
     res.clearCookie(bindingName, cookie);
-    const target = transaction.session_id ? { path: '/auth/session', locale: undefined } : destination(transaction.return_path);
+    const sessionPath = transaction.intent === 'continue' ? '/auth/session?continued=1' : '/auth/session';
+    const target = transaction.session_id ? { path: sessionPath, locale: undefined } : destination(transaction.return_path);
     if (transaction.session_id && url.searchParams.get('iss') === login.issuer && url.searchParams.has('error')) {
-      return res.redirect(303, transaction.intent === 'continue' ? '/auth/session?continued=1' : '/auth/session');
+      return res.redirect(303, sessionPath);
     }
     res.locals.locale = target?.locale ?? res.locals.locale;
     if (!target || url.searchParams.get('iss') !== login.issuer || !url.searchParams.get('code')) {
@@ -110,7 +114,7 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     if (transaction.session_id) {
       const session = await sessions.use(req, 'background', { sessionId: transaction.session_id, authorization });
       if (!session?.id) return failure(res, 403);
-      return res.redirect(303, transaction.intent === 'continue' ? '/auth/session?continued=1' : '/auth/session');
+      return res.redirect(303, sessionPath);
     }
     const session = await sessions.open(req, authorization);
     res.cookie(sessionName, session.value, { ...cookie, maxAge: session.maxAge })

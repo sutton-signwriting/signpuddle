@@ -68,6 +68,8 @@ export async function login(listen, host) {
     const grant = refresh ? renewals.get(req.body.refresh_token) : codes.get(req.body.code);
     if (refresh) {
       exchanges.push(req.body);
+      await response.onRefreshRequest?.();
+      if (response.refreshUnavailable) return res.sendStatus(503);
       renewals.delete(req.body.refresh_token);
       if (response.disconnect) return req.socket.destroy();
       await response.beforeRotation?.();

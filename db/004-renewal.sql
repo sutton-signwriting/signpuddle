@@ -1,12 +1,10 @@
 ALTER TABLE partner_sessions
-  ADD COLUMN remembered boolean NOT NULL DEFAULT false;
-
-ALTER TABLE partner_sessions
+  ADD COLUMN remembered boolean NOT NULL DEFAULT false,
   ADD COLUMN refresh_ciphertext bytea,
   ADD COLUMN recent_auth_time timestamptz,
-  ADD COLUMN first_activity timestamptz;
+  ADD COLUMN first_activity timestamptz,
+  ADD COLUMN additional_sids text[] NOT NULL DEFAULT '{}';
 
-ALTER TABLE partner_sessions ADD COLUMN additional_sids text[] NOT NULL DEFAULT '{}';
 ALTER TABLE auth_transactions
   DROP CONSTRAINT auth_transactions_intent_check,
   ADD COLUMN session_id uuid REFERENCES partner_sessions ON DELETE CASCADE,

@@ -344,9 +344,15 @@ test('startup checks the registered Nexus environment and requires a literal sit
   }
 });
 
-test('only granted remember_session extends idle and absolute limits and persists the remaining lifetime', async t => {
-  const now = Math.floor(Date.now() / 1000);
+// Keep the controlled clock ahead of PostgreSQL's wall clock during setup.
+function startClock(t) {
+  const now = Math.floor(Date.now() / 1000) + 60;
   t.mock.timers.enable({ apis: ['Date'], now: now * 1000 });
+  return now;
+}
+
+test('only granted remember_session extends idle and absolute limits and persists the remaining lifetime', async t => {
+  const now = startClock(t);
   async function signIn(scope, age) {
     Object.assign(primary.response, { scope, claims: { auth_time: now - age, exp: now + 90000 }, expiresIn: 90000 });
     try {
@@ -369,7 +375,12 @@ test('only granted remember_session extends idle and absolute limits and persist
     t.mock.timers.setTime((now + seconds) * 1000);
     return get('/auth/session', cookie.split(';')[0]);
   };
-  assert.equal((await use(old, 9)).status, 200);
+  const active = await use(old, 9);
+  assert.equal(active.status, 200);
+  const handle = old.split(';')[0];
+  const start = await post(origin, handle, 'step-up', csrfOf(await active.text()));
+  const stepUp = await follow(start, handle);
+  assert.equal((await stepUp.finish()).status, 303);
   assert.equal((await use(old, 10)).status, 401);
   assert.equal((await use(ordinary, 7200)).status, 401);
   assert.equal((await use(remembered, 86400)).status, 401);
@@ -397,7 +408,7 @@ async function renewableSession() {
   try {
     const result = await (await authorize(base)).finish();
     assert.equal(result.status, 303);
-    return { base, cookie: sessionCookie(result), token: [...primary.renewals.keys()].at(-1) };
+    return { base, cookie: sessionCookie(result), token: primary.lastIssued };
   } finally {
     delete primary.response.renew;
   }
@@ -408,8 +419,7 @@ function session(base, cookie, method = 'GET') {
 }
 
 test('two workers share encrypted rotation across restart and report pending interactive activity once', async t => {
-  const now = Math.floor(Date.now() / 1000);
-  t.mock.timers.enable({ apis: ['Date'], now: now * 1000 });
+  const now = startClock(t);
   const { base, cookie, token } = await renewableSession();
   const id = await identity(base, cookie);
   const { rows: [stored] } = await owner.query('SELECT * FROM partner_sessions WHERE sid=$1', [primary.renewals.get(token).sid]);
@@ -428,7 +438,7 @@ test('two workers share encrypted rotation across restart and report pending int
     grant_type: 'refresh_token', refresh_token: token, first_activity: String(now),
     last_activity: String(now + 45), user_active: '0',
   }]);
-  const successor = [...primary.renewals.keys()].at(-1);
+  const successor = primary.lastIssued;
   t.mock.timers.tick(600000);
   assert.equal(await identity(worker, cookie), id);
   assert.deepEqual(primary.exchanges.at(-1), {
@@ -437,7 +447,7 @@ test('two workers share encrypted rotation across restart and report pending int
 });
 
 test('invalid grants, lost responses and invalid replacements require sign-in without replaying rotation', async t => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  startClock(t);
   for (const failure of [
     { invalid: true }, { disconnect: true }, { noSuccessor: true },
     { claims: { sub: '9a3efced-f923-4646-8453-21ea37760e27' } },
@@ -470,8 +480,7 @@ function post(base, cookie, action, csrf, source = base) {
 const csrfOf = html => /name="csrf" value="([\w-]+)"/.exec(html)[1];
 
 test('without renewal consent a bound silent authorization preserves identity, activity and device choice', async t => {
-  const now = Math.floor(Date.now() / 1000);
-  t.mock.timers.enable({ apis: ['Date'], now: now * 1000 });
+  startClock(t);
   const base = await partner(primary, renewal);
   const cookie = sessionCookie(await (await authorize(base)).finish());
   const id = await identity(base, cookie);
@@ -506,8 +515,7 @@ test('without renewal consent a bound silent authorization preserves identity, a
 });
 
 test('confirmation verifies the same writer, remembers each sid and rechecks recent sign-in on use', async t => {
-  const now = Math.floor(Date.now() / 1000);
-  t.mock.timers.enable({ apis: ['Date'], now: now * 1000 });
+  const now = startClock(t);
   const { base, cookie, token } = await renewableSession();
   const initial = primary.renewals.get(token).sid;
   const html = await (await session(base, cookie)).text();
@@ -572,8 +580,8 @@ async function waitUntil(predicate) {
   assert.ok(predicate());
 }
 
-test('logout during renewal disables access immediately and revokes the committed successor', async t => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+test('logout during renewal disables access immediately and revokes the committed successor', { timeout: 10000 }, async t => {
+  startClock(t);
   const { base, cookie, token } = await renewableSession();
   const csrf = csrfOf(await (await session(base, cookie)).text());
   const started = Promise.withResolvers();
@@ -617,8 +625,7 @@ test('a dedicated renewal key file must be mode 600 and contain the canonical PA
 });
 
 test('background renewal respects the replacement ID token deadline and cannot move idle expiry', async t => {
-  const now = Math.floor(Date.now() / 1000);
-  t.mock.timers.enable({ apis: ['Date'], now: now * 1000 });
+  const now = startClock(t);
   const { base, cookie } = await renewableSession();
   const before = primary.exchanges.length;
   t.mock.timers.tick(600000);
@@ -634,4 +641,74 @@ test('background renewal respects the replacement ID token deadline and cannot m
   assert.equal(primary.exchanges.length, before + 2);
   await partner(primary, renewal);
   await waitUntil(() => !primary.renewals.has(token));
+});
+
+test('disabling renewal leaves bound authorization available for an existing writer', async t => {
+  startClock(t);
+  const { cookie, token } = await renewableSession();
+  const base = await partner(primary, { ...renewal, OIDC_ALLOW_RENEWAL: 'false' });
+  t.mock.timers.tick(600000);
+  const expired = await session(base, cookie);
+  const csrf = csrfOf(await expired.text());
+  const start = await post(base, cookie, 'continue', csrf);
+  const result = await (await follow(start, cookie)).finish();
+  assert.equal(result.status, 303);
+  assert.equal((await session(base, cookie)).status, 200);
+  assert.ok(primary.renewals.has(token));
+  assert.equal((await post(base, cookie, 'sign-out', csrf)).status, 303);
+  assert.ok(!primary.renewals.has(token));
+});
+
+test('logout retains the unconsumed token for revocation when Login cannot rotate', async t => {
+  startClock(t);
+  const { base, cookie, token } = await renewableSession();
+  const csrf = csrfOf(await (await session(base, cookie)).text());
+  primary.response.refreshUnavailable = true;
+  primary.response.onRefreshRequest = async () => {
+    const result = await post(base, cookie, 'sign-out', csrf);
+    assert.equal(result.status, 303);
+  };
+  t.mock.timers.tick(600000);
+  try {
+    assert.equal((await session(base, cookie)).status, 401);
+    assert.equal((await session(base, cookie)).status, 401);
+    assert.equal(primary.revocations.at(-1), token);
+    assert.ok(!primary.renewals.has(token));
+  } finally {
+    delete primary.response.refreshUnavailable;
+    delete primary.response.onRefreshRequest;
+  }
+});
+
+test('a discovery outage before exchange leaves renewal available on recovery', async t => {
+  startClock(t);
+  const { cookie, token } = await renewableSession();
+  const restarted = await partner(primary, renewal);
+  t.mock.timers.tick(600000);
+  primary.response.unavailable = true;
+  try {
+    assert.equal((await session(restarted, cookie)).status, 503);
+    assert.ok(primary.renewals.has(token));
+  } finally {
+    delete primary.response.unavailable;
+  }
+  assert.equal((await session(restarted, cookie)).status, 200);
+  assert.equal(primary.exchanges.at(-1).refresh_token, token);
+});
+
+test('browser fetch polling renews in the background without extending idle time', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  startClock(t);
+  const { base, cookie } = await renewableSession();
+  const [name, value] = cookie.split('=');
+  await page.context().addCookies([{ name, value, url: base, secure: true, httpOnly: true }]);
+  await page.goto(base + '/en/');
+  t.mock.timers.tick(600000);
+  const status = await page.evaluate(async () => (await fetch('/auth/session')).status);
+  assert.equal(status, 200);
+  assert.equal(primary.exchanges.at(-1).user_active, '0');
+  t.mock.timers.tick(6600000);
+  assert.equal((await session(base, cookie)).status, 401);
 });

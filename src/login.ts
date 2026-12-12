@@ -60,6 +60,8 @@ function bound(claim: unknown, value: string) {
 
 export type Intent = 'sign-in' | 'continue' | 'step-up';
 export const recentAge = 900;
+export const defaultLimits = { absolute: 8 * 3600, idle: 2 * 3600 };
+export const rememberedLimits = { absolute: 7 * 24 * 3600, idle: 24 * 3600 };
 
 export async function exchange(login: Login, url: URL, nonce: string, verifier: string, intent: Intent) {
   const config = await login.configuration();
@@ -75,10 +77,14 @@ export async function exchange(login: Login, url: URL, nonce: string, verifier: 
   }
   const scopes = tokens.scope?.split(' ') ?? [];
   const remembered = intent === 'sign-in' && scopes.includes('remember_session');
-  const absolute = authorization.authTime + (remembered ? 7 * 24 : 8) * 3600;
-  const refreshToken = intent === 'sign-in' && login.allowRenewal && scopes.includes('offline_access') ? tokens.refresh_token : undefined;
+  const absolute = authorization.authTime + (remembered ? rememberedLimits : defaultLimits).absolute;
+  const renewable = intent === 'sign-in' && login.allowRenewal && scopes.includes('offline_access');
+  const refreshToken = renewable ? tokens.refresh_token : undefined;
   const profile = await oidc.fetchUserInfo(config, tokens.access_token, authorization.sub);
-  if (authorization.expiresAt <= Date.now() / 1000 || (intent === 'sign-in' && absolute <= Date.now() / 1000)) throw Error('Expired Login authorization');
+  const now = Date.now() / 1000;
+  if (authorization.expiresAt <= now || (intent === 'sign-in' && absolute <= now)) {
+    throw Error('Expired Login authorization');
+  }
   return { ...authorization, intent, remembered, absolute, refreshToken, locale: profile.locale };
 }
 
@@ -100,9 +106,18 @@ function verifyTokens(login: Login, tokens: oidc.TokenEndpointResponse & oidc.To
   return { sub, sid, authTime: auth_time, accessToken: tokens.access_token, expiresAt };
 }
 
-export async function renew(login: Login, token: string, activity: Record<string, string>) {
-  const tokens = await oidc.refreshTokenGrant(await login.configuration(), token, activity);
-  const authorization = verifyTokens(login, tokens);
-  if (!tokens.refresh_token?.trim() || tokens.refresh_token === token) throw Error('Invalid successor');
-  return { ...authorization, refreshToken: tokens.refresh_token };
+type ActivityReport = { first_activity?: string; last_activity: string; user_active: '0' | '1' };
+
+export async function renew(login: Login, token: string, activity: ActivityReport) {
+  // Discovery can be retried safely. Once dispatched, a failed exchange
+  // may have consumed the credential even if no response arrived.
+  const config = await login.configuration();
+  try {
+    const tokens = await oidc.refreshTokenGrant(config, token, activity);
+    const authorization = verifyTokens(login, tokens);
+    if (!tokens.refresh_token?.trim() || tokens.refresh_token === token) return;
+    return { ...authorization, refreshToken: tokens.refresh_token };
+  } catch {
+    return;
+  }
 }

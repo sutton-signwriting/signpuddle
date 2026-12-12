@@ -5,7 +5,7 @@ import type { Request } from 'express';
 import type { Pool, PoolClient } from 'pg';
 import { locales, type Locale } from './catalogs/v1/index.js';
 import { credentials } from './credentials.js';
-import { recentAge, renew, type exchange, type Login } from './login.js';
+import { defaultLimits, rememberedLimits, recentAge, renew, type exchange, type Login } from './login.js';
 
 export const sessionName = '__Host-signpuddle';
 export const digest = (value: string) => createHash('sha256').update(value).digest();
@@ -22,7 +22,8 @@ function preferredLocale(value = 'en') {
 }
 
 function interactive(req: Request) {
-  if (req.method === 'HEAD') return false;
+  const destination = req.get('sec-fetch-dest');
+  if (req.method === 'HEAD' || (destination && destination !== 'document')) return false;
   return !['purpose', 'sec-purpose', 'x-moz'].some(header => req.get(header)?.includes('prefetch'));
 }
 
@@ -51,8 +52,8 @@ interface SessionRow {
 const seconds = (date: Date) => Math.floor(date.getTime() / 1000);
 
 function deadline(row: SessionRow) {
-  return Math.min(seconds(row.signed_in_at) + (row.remembered ? 168 : 8) * 3600,
-    seconds(row.last_activity) + (row.remembered ? 24 : 2) * 3600);
+  const limits = row.remembered ? rememberedLimits : defaultLimits;
+  return Math.min(seconds(row.signed_in_at) + limits.absolute, seconds(row.last_activity) + limits.idle);
 }
 
 async function liveTime(db: PoolClient, id: string, final = false) {
@@ -86,10 +87,11 @@ export class Sessions {
         FROM partner_sessions s, principals p WHERE s.handle_digest = $4 AND s.id = st.session_id
           AND p.id = s.principal_id AND p.issuer = $1 AND s.client_id = $7 AND st.closing_at IS NULL
       ), opened AS (
-      INSERT INTO partner_sessions
-        (handle_digest, principal_id, client_id, sid, signed_in_at, last_activity, access_token, access_expires_at, remembered, id, refresh_ciphertext)
-      SELECT $6, id, $7, $8, to_timestamp($9), $5, $10, to_timestamp($11), $12, $14, $15 FROM principal
-      WHERE clock_timestamp() < least(to_timestamp($11), to_timestamp($13)) RETURNING id
+        INSERT INTO partner_sessions
+          (handle_digest, principal_id, client_id, sid, signed_in_at, last_activity,
+            access_token, access_expires_at, remembered, id, refresh_ciphertext)
+        SELECT $6, id, $7, $8, to_timestamp($9), $5, $10, to_timestamp($11), $12, $14, $15 FROM principal
+        WHERE clock_timestamp() < least(to_timestamp($11), to_timestamp($13)) RETURNING id
       )
       INSERT INTO partner_session_status (session_id) SELECT id FROM opened
     `, [this.login.issuer, sub, locale, previous && digest(previous), new Date(Date.now()),
@@ -150,12 +152,13 @@ export class Sessions {
           SELECT s.id FROM partner_sessions s JOIN principals p ON s.principal_id=p.id
           JOIN partner_session_status st ON st.session_id=s.id
           WHERE p.issuer=$1 AND s.client_id=$2 AND st.closing_at IS NULL
-            AND least(s.signed_in_at + CASE WHEN remembered THEN interval '168 hours' ELSE interval '8 hours' END,
-              s.last_activity + CASE WHEN remembered THEN interval '24 hours' ELSE interval '2 hours' END) <= now()
+            AND least(s.signed_in_at + make_interval(secs => CASE WHEN remembered THEN $3::int ELSE $4::int END),
+              s.last_activity + make_interval(secs => CASE WHEN remembered THEN $5::int ELSE $6::int END)) <= now()
           LIMIT 50 FOR UPDATE OF s SKIP LOCKED
         )
         UPDATE partner_session_status SET closing_at=clock_timestamp() FROM expired WHERE session_id=expired.id
-      `, [this.login.issuer, this.login.clientId]);
+      `, [this.login.issuer, this.login.clientId, rememberedLimits.absolute, defaultLimits.absolute,
+        rememberedLimits.idle, defaultLimits.idle]);
       const { rows } = await this.db.query(`
         SELECT st.session_id FROM partner_session_status st
         JOIN partner_sessions s ON s.id=st.session_id JOIN principals p ON s.principal_id=p.id
@@ -204,15 +207,18 @@ export class Sessions {
     return result;
   }
 
+  private async disable(db: PoolClient, id: string) {
+    await db.query('UPDATE partner_session_status SET closing_at=clock_timestamp() WHERE session_id=$1', [id]);
+    return { closing: id };
+  }
+
   private async prepare(db: PoolClient, row: SessionRow, touch: boolean, authorization?: Authorization) {
     const at = await liveTime(db, row.id);
     if (at === undefined) return { closing: row.id };
     const limit = deadline(row);
-    if (at >= limit) {
-      await db.query('UPDATE partner_session_status SET closing_at=clock_timestamp() WHERE session_id=$1', [row.id]);
-      return { closing: row.id };
-    }
+    if (at >= limit) return this.disable(db, row.id);
     const session = { sessionId: row.id, locale: row.locale };
+    const credential = this.login.allowRenewal && row.refresh_ciphertext;
     if (authorization) {
       if (authorization.sub !== row.subject || authorization.expiresAt <= at) return;
       if (row.sid !== authorization.sid && !row.additional_sids.includes(authorization.sid)) {
@@ -222,40 +228,37 @@ export class Sessions {
         row.recent_auth_time = new Date(authorization.authTime * 1000);
         if (!recent(row.recent_auth_time, at)) return;
       }
-      if (!row.refresh_ciphertext) {
+      if (!credential) {
         row.access_token = authorization.accessToken;
         row.access_expires_at = new Date(authorization.expiresAt * 1000);
       }
     }
     if (at >= seconds(row.access_expires_at)) {
-      if (!row.refresh_ciphertext || !this.login.allowRenewal) return { ...session, id: undefined, recent: false };
-      try {
-        const vault = credentials(this.login, row.id, row.subject);
-        const token = vault.open(row.refresh_ciphertext);
-        const next = await renew(this.login, token, {
-          ...(row.first_activity && { first_activity: String(seconds(row.first_activity)) }),
-          last_activity: String(seconds(row.last_activity)), user_active: touch ? '1' : '0',
-        });
-        if (next.sub !== row.subject || next.sid !== row.sid || next.authTime !== seconds(row.signed_in_at)) {
-          throw Error('Unexpected renewal identity');
-        }
-        row.access_token = next.accessToken;
-        row.access_expires_at = new Date(next.expiresAt * 1000);
-        row.refresh_ciphertext = vault.seal(next.refreshToken);
-        row.first_activity = null;
-      } catch {
-        // Login may already have consumed this credential, even on a transport error.
-        await db.query('DELETE FROM partner_sessions WHERE id=$1', [row.id]);
-        return;
+      if (!credential) return { ...session, id: undefined, recent: false };
+      const vault = credentials(this.login, row.id, row.subject);
+      const token = vault.open(credential);
+      const next = await renew(this.login, token, {
+        ...(row.first_activity && { first_activity: String(seconds(row.first_activity)) }),
+        last_activity: String(seconds(row.last_activity)), user_active: touch ? '1' : '0',
+      });
+      if (!next || next.sub !== row.subject || next.sid !== row.sid || next.authTime !== seconds(row.signed_in_at)) {
+        return this.disable(db, row.id);
       }
+      row.access_token = next.accessToken;
+      row.access_expires_at = new Date(next.expiresAt * 1000);
+      row.refresh_ciphertext = vault.seal(next.refreshToken);
+      row.first_activity = null;
     } else if (touch && row.refresh_ciphertext) {
       row.first_activity ??= new Date(at * 1000);
     }
     const beforeSave = await liveTime(db, row.id, true);
-    if (touch && beforeSave !== undefined && beforeSave < limit && at > seconds(row.last_activity)) row.last_activity = new Date(at * 1000);
+    if (touch && beforeSave !== undefined && beforeSave < limit && at > seconds(row.last_activity)) {
+      row.last_activity = new Date(at * 1000);
+    }
     await db.query(`UPDATE partner_sessions SET access_token=$2, access_expires_at=$3,
       refresh_ciphertext=$4, first_activity=$5, last_activity=$6, additional_sids=$7, recent_auth_time=$8 WHERE id=$1`,
-      [row.id, row.access_token, row.access_expires_at, row.refresh_ciphertext, row.first_activity, row.last_activity, row.additional_sids, row.recent_auth_time]);
+      [row.id, row.access_token, row.access_expires_at, row.refresh_ciphertext,
+        row.first_activity, row.last_activity, row.additional_sids, row.recent_auth_time]);
     // Even if logout won, commit the successor so it can be revoked.
     if (beforeSave === undefined) return { closing: row.id };
     const checkedAt = Math.max(beforeSave, Math.floor(Date.now() / 1000));
