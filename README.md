@@ -20,7 +20,7 @@ npm ci
 npm run typecheck
 npm run build
 DATABASE_URL="$OWNER_URL" npm run migrate
-psql "$OWNER_URL" -v ON_ERROR_STOP=1 -c 'GRANT SELECT ON public_collections TO signpuddle'
+psql "$OWNER_URL" -v ON_ERROR_STOP=1 -c 'GRANT SELECT ON public_collections, public_entries TO signpuddle'
 # Optional synthetic Collections for a fresh local database only
 psql "$OWNER_URL" -v ON_ERROR_STOP=1 -f db/demo.sql
 DATABASE_URL='postgresql://signpuddle:local-password@127.0.0.1:5432/signpuddle' PORT=3000 npm start
@@ -39,3 +39,14 @@ Run `npx playwright install chromium` once, then `npm test` with Docker
 available. The tests build the service and use disposable PostgreSQL 17
 containers with synthetic credentials. They cover database outage recovery,
 Collection visibility, paging and localized browsing with JavaScript disabled.
+
+The demo Entry in Jardim has a sign and a passage. Open either preview
+with FSW selected, or select SWU before pasting Unicode. Copy as SWU
+provides selectable text without JavaScript. Preview never saves changes.
+
+The schema owner needs permission to install pg_trgm. Migration 002 seeds
+the ISWA inventory from the pinned font database. The web role only needs
+the two public views above. Keep the built render-child.js alongside the
+server. Rendering permits 128 symbols per field, 64 passage segments,
+one million pixels and two seconds per image. FSW remains readable when
+an image exceeds the limits.

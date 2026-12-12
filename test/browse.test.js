@@ -18,7 +18,7 @@ before(async (t) => {
   owner = new Client({ connectionString: service.ownerUrl });
   await owner.connect();
   await owner.query(await readFile('db/demo.sql', 'utf8'));
-  await owner.query('GRANT SELECT ON public_collections TO health_probe');
+  await owner.query('GRANT SELECT ON public_collections, public_entries TO health_probe');
 });
 
 test('Collection geography requires a real subdivision of its country', async () => {
@@ -136,7 +136,7 @@ test('read failures return a localized 503 without diagnostics', async () => {
     assert.match(html, /الخدمة غير متاحة/);
     assert.doesNotMatch(html, /public_collections|health_probe/);
   } finally {
-    await owner.query('GRANT SELECT ON public_collections TO health_probe');
+    await owner.query('GRANT SELECT ON public_collections, public_entries TO health_probe');
   }
 });
 
@@ -145,4 +145,104 @@ test('stored sign languages fit the browse filter', async () => {
     await assert.rejects(owner.query('UPDATE collections SET language=$1 WHERE legacy_sgn=42', [language]),
       { code: '23514' });
   }
+});
+
+test('legacy sid belongs to its Collection even after retirement and only FSW is stored', async () => {
+  const insert = (cid, sign) => owner.query(
+    'INSERT INTO entries(collection_id,legacy_sid,sign,deleted_at) VALUES ($1,99,$2,now())', [id + cid, sign]);
+  const sign = 'M520x520S10000490x490';
+  await insert(1, sign);
+  await insert(2, sign);
+  await assert.rejects(insert(1, sign), { code: '23505' });
+  for (const bad of [null, sign + '!', '𝠀񀀒𝠂𝤚𝤚񀀁𝣼𝣼', 'M520x520S38b5f490x490']) {
+    await assert.rejects(insert(3, bad), { code: '23514' });
+  }
+});
+
+const collection = '/en/collections/' + id + '1';
+const entry = collection + '/entries/10000000-0000-4000-8000-000000000001';
+
+test('Collection links to active Entries with ordered terms and escaped public attribution', async () => {
+  await owner.query("UPDATE entries SET attribution='<b>Writer</b>' WHERE legacy_sid=1");
+  const html = await (await fetch(origin + collection)).text();
+  assert.match(html, /Entries \(1\)/);
+  assert.ok(html.includes('href="' + entry + '"'));
+  const detail = await (await fetch(origin + entry)).text();
+  for (const expected of [/Flor.*Flower/s, /A sample passage/, /Demonstration/, /Left and right lanes/,
+    /&lt;b&gt;Writer&lt;\/b&gt;/, /<time/, /AS10011L520x520/, /\/ar\/collections\/.*\/entries\//]) {
+    assert.match(detail, expected);
+  }
+  assert.doesNotMatch(detail, /𝠀/);
+  assert.equal((await fetch(origin + entry.replace(id + '1', id + '2'))).status, 404);
+});
+
+test('no-JS preview converts only explicit SWU and offers selectable copy text', async (t) => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ javaScriptEnabled: false });
+  page.setDefaultTimeout(4000);
+  await page.goto(origin + entry);
+  assert.ok(await page.locator('article img').first().evaluate(img => img.naturalWidth > 0));
+  await page.getByRole('button', { name: 'Copy as SWU' }).first().click();
+  const swu = await page.getByLabel('SWU output').inputValue();
+  assert.equal(swu, '𝠀񀀒𝠂𝤚𝤚񀀁𝣼𝣼');
+  await page.locator('[name=value]').first().fill(swu);
+  await page.getByRole('button', { name: 'Preview' }).first().click();
+  assert.ok(await page.getByRole('alert').isVisible());
+  await page.locator('[name=encoding]').first().selectOption('SWU');
+  await page.getByRole('button', { name: 'Preview' }).first().click();
+  assert.equal(await page.locator('output').innerText(), 'AS10011L520x520S10000490x490');
+  await owner.query('UPDATE collections SET published=false WHERE legacy_sgn=42');
+  try {
+    await page.getByRole('button', { name: 'Preview' }).first().click();
+    assert.equal(await page.locator('h1').innerText(), 'Entry not found');
+    assert.equal((await page.goto(origin + entry)).status(), 404);
+  } finally {
+    await owner.query('UPDATE collections SET published=true WHERE legacy_sgn=42');
+  }
+});
+
+test('renders bounded SVG and PNG and rechecks visibility for every Entry route', async () => {
+  for (const field of ['sign', 'signtext']) {
+    const svg = await fetch(origin + entry + '/' + field + '.svg');
+    assert.equal(svg.headers.get('content-type')?.split(';')[0], 'image/svg+xml');
+    assert.match(await svg.text(), /<path /);
+    const png = await fetch(origin + entry + '/' + field + '.png');
+    assert.equal(png.headers.get('content-type'), 'image/png');
+    assert.equal(Buffer.from(await png.arrayBuffer()).subarray(1,4).toString(), 'PNG');
+  }
+  const post = { method: 'POST', body: new URLSearchParams({
+    field: 'signtext', encoding: 'FSW', value: Array(40).fill('M749x749S10000250x250').join(' '),
+  }) };
+  const fallback = await (await fetch(origin + entry + '/preview', post)).text();
+  assert.match(fallback, /Image unavailable/);
+  assert.match(fallback, /M749x749S10000250x250/);
+  await owner.query('UPDATE collections SET public_level=0 WHERE legacy_sgn=42');
+  try {
+    for (const path of ['', '/preview', '/sign.svg', '/signtext.png']) {
+      const options = path === '/preview' ? post : {};
+      const hidden = await fetch(origin + entry + path, options);
+      const absent = await fetch(origin + entry.slice(0, -1) + '9' + path, options);
+      assert.equal(hidden.status, 404);
+      assert.equal(await hidden.text(), await absent.text());
+    }
+  } finally {
+    await owner.query('UPDATE collections SET public_level=1 WHERE legacy_sgn=42');
+  }
+});
+
+test('Entry paging preserves locale links and keeps internal attribution private', async () => {
+  const { rows: [actor] } = await owner.query(
+    "INSERT INTO principals(issuer, subject) VALUES ('https://issuer.invalid', 'private-key') RETURNING id");
+  await owner.query(`INSERT INTO entries (id, collection_id, sign, created_by, updated_by)
+    SELECT ('20000000-0000-4000-8000-' || lpad(n::text,12,'0'))::uuid, $1, 'M520x520S10000490x490', $2, $2
+    FROM generate_series(1,13) n`, [id + '2', actor.id]);
+  const path = '/en/collections/' + id + '2';
+  const page = await (await fetch(origin + path + '?page=2')).text();
+  assert.match(page, /Entries \(13\)/);
+  assert.equal(page.match(/<li>/g)?.length, 1);
+  assert.ok(page.includes('/ar/collections/' + id + '2?page=2'));
+  const item = await (await fetch(origin + path + '/entries/20000000-0000-4000-8000-000000000001')).text();
+  assert.match(item, /M520x520/);
+  assert.ok(!item.includes(actor.id) && !item.includes('private-key'));
 });

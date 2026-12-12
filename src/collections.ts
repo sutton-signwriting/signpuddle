@@ -29,7 +29,7 @@ export async function listCollections(db: Pool, filters: Filters, page: number) 
     )
     SELECT (SELECT count(*)::integer FROM matches) AS total,
       ARRAY(SELECT row_to_json(item) FROM (
-        SELECT * FROM matches ORDER BY name, id LIMIT $5 OFFSET $6
+        SELECT *, (SELECT count(*) FROM public_entries e WHERE e.collection_id=matches.id) AS entry_count FROM matches ORDER BY name, id LIMIT $5 OFFSET $6
       ) item) AS items,
       ARRAY(SELECT DISTINCT country FROM public_collections ORDER BY country) AS country,
       ARRAY(SELECT DISTINCT region FROM public_collections WHERE region IS NOT NULL ORDER BY region) AS region,
@@ -43,7 +43,14 @@ export function isCollectionId(id: string) {
   return /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id);
 }
 
-export async function findCollection(db: Pool, id: string) {
-  if (!isCollectionId(id)) return [];
-  return (await db.query<Collection>('SELECT * FROM public_collections WHERE id = $1', [id])).rows;
+export async function findCollection(db: Pool, id: string, page: number) {
+  if (!isCollectionId(id)) return { items: [], hasNext: false };
+  type Detail = Collection & { entry_count: number; entries: { id: string; terms: string[] }[] };
+  const { rows } = await db.query<Detail>(`
+    SELECT c.*, (SELECT count(*)::int FROM public_entries WHERE collection_id=c.id) AS entry_count,
+      ARRAY(SELECT json_build_object('id', id, 'terms', terms) FROM public_entries
+        WHERE collection_id=c.id ORDER BY updated_at DESC, id DESC LIMIT $2 OFFSET $3) AS entries
+    FROM public_collections c WHERE c.id=$1
+  `, [id, pageSize, (page - 1) * pageSize]);
+  return { items: rows, hasNext: page * pageSize < rows[0]?.entry_count };
 }

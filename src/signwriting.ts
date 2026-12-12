@@ -1,0 +1,35 @@
+import { convert, fsw } from '@sutton-signwriting/core/core.js';
+import font from '@sutton-signwriting/font-db';
+
+export type Field = 'sign' | 'signtext';
+export const asSwu = convert.fsw2swu;
+export const inventory = new Set((await font.db.query('SELECT symkey FROM symbol')).map(row => row.symkey));
+
+function invalid(): never {
+  throw new RangeError('Invalid SignWriting');
+}
+
+export function canonical(field: Field, input: string, encoding = 'FSW') {
+  if (!input || input.length > 4096 || !['FSW', 'SWU'].includes(encoding)) invalid();
+  const value = encoding === 'SWU' ? convert.swu2fsw(input) : input;
+  if (encoding === 'SWU' && asSwu(value) !== input) invalid();
+  const parts = value.split(' ');
+  if (parts.length > (field === 'sign' ? 1 : 64)) invalid();
+  const symbols = value.match(new RegExp(fsw.re.symbol, 'g')) ?? [];
+  if (value.includes('S00000') || symbols.length > 128 || symbols.some(key => !inventory.has(key))) invalid();
+  for (const [pair] of value.matchAll(new RegExp(fsw.re.coord, 'g'))) {
+    if (convert.fsw2coord(pair).some(n => n < 250 || n > 749)) invalid();
+  }
+  for (const part of parts) {
+    if (field === 'signtext' && part.startsWith('S')) {
+      const p = fsw.parse.symbol(part);
+      if (!p.coord || p.style || !fsw.isType(part, 'punctuation') || fsw.compose.symbol(p) !== part) invalid();
+    } else {
+      const sign = fsw.parse.sign(part);
+      const max = sign.max;
+      if (!max || sign.style || !sign.spatials?.length || fsw.compose.sign(sign) !== part ||
+          sign.spatials.some(s => s.coord.some((n, i) => n >= max[i]))) invalid();
+    }
+  }
+  return value;
+}

@@ -1,20 +1,6 @@
-<!doctype html>
-<html lang="{{ locale }}" dir="{{ dir }}">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="stylesheet" href="/assets/browse.css">
-  <title>{% if missing %}{{ t.missing }}{% elif cid %}{{ items[0].name }}{% else %}{{ t.collections }}{% endif %} · SignPuddle</title>
-</head>
-<body>
-<header><a href="/{{ locale }}/">SignPuddle</a>
-  <nav>
-    {% for link in switches %}
-    <a href="{{ link.href }}" hreflang="{{ link.tag }}" lang="{{ link.tag }}" dir="auto"{% if link.tag == locale %} aria-current="page"{% endif %}>{{ link.name }}</a>
-    {% endfor %}
-  </nav>
-</header>
-<main>
+{% extends "layout.njk" %}
+{% block title %}{% if missing %}{{ t.missing }}{% elif cid %}{{ items[0].name }}{% else %}{{ t.collections }}{% endif %}{% endblock %}
+{% block content %}
   {% if cid %}<a href="/{{ locale }}/">{{ t.browse }}</a>{% endif %}
   {% if missing %}<h1>{{ t.missing }}</h1>
   {% elif not cid %}<h1>{{ t.collections }} ({{ total }})</h1>
@@ -40,15 +26,22 @@
     <p><a href="/{{ locale }}/?country={{ item.country }}">{{ item.place }}</a>{% if item.region %} · <bdi>{{ item.region_name }}</bdi>{% endif %}</p>
     <p>{{ t[item.kind] }} · <bdi>{{ item.language }}</bdi></p>
     <p><bdi>{{ item.description }}</bdi></p>
+    {% if not cid %}<p>{{ t.entries }} ({{ item.entry_count }})</p>{% endif %}
   </article>
+  {% if cid %}
+  <h2>{{ t.entries }} ({{ item.entry_count }})</h2>
+  <ul>
+    {% for row in item.entries %}
+    <li><a href="/{{ locale }}/collections/{{ item.id }}/entries/{{ row.id }}"><bdi>{{ row.terms | join(" · ") or t.entry }}</bdi></a></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
   {% endfor %}
   </section>
-  {% if not cid %}
+  {% if not missing %}
   <nav>
     {% if previous %}<a rel="prev" href="{{ previous }}">{{ t.previous }}</a>{% endif %}
     {% if next %}<a rel="next" href="{{ next }}">{{ t.next }}</a>{% endif %}
   </nav>
   {% endif %}
-</main>
-</body>
-</html>
+{% endblock %}

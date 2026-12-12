@@ -1,0 +1,49 @@
+{% extends "layout.njk" %}
+{% block title %}{% if entry %}{{ entry.terms[0] or t.entry }}{% else %}{{ t.noEntry }}{% endif %}{% endblock %}
+{% block content %}
+{% if not entry %}<h1>{{ t.noEntry }}</h1>
+{% else %}
+<a href="/{{ locale }}/{{ collection }}">{{ t.entries }}</a>
+<article>
+  <h1><bdi>{{ entry.terms | join(" · ") or t.entry }}</bdi></h1>
+  {% for field in ["sign", "signtext"] %}
+    {% if entry[field] %}
+    {% set active = result and result.field == field %}
+    <section id="{{ field }}">
+      <h2>{{ t[field] }}</h2>
+      {% set url = "/" + locale + "/" + destination + "/" + field %}
+      <img src="{{ url }}.svg" alt="{{ t[field] }} · {{ entry[field] }}">
+      <p dir="ltr">{{ entry[field] }}</p>
+      <p><a href="{{ url }}.svg">SVG</a> · <a href="{{ url }}.png">PNG</a></p>
+      <form method="post" action="/{{ locale }}/{{ destination }}/preview#{{ field }}">
+        <input type="hidden" name="field" value="{{ field }}">
+        <label>{{ t.encoding }}
+          <select name="encoding"><option>FSW</option><option{% if active and result.encoding == "SWU" %} selected{% endif %}>SWU</option></select>
+        </label>
+        <label>{{ t[field] }}<textarea dir="ltr" name="value" required maxlength="4096">{% if active %}{{ result.value }}{% else %}{{ entry[field] }}{% endif %}</textarea></label>
+        <button>{{ t.preview }}</button>
+        <button name="action" value="copy">{{ t.copy }}</button>
+      </form>
+      {% if active %}
+        {% if result.invalid %}<p role="alert">{{ t.invalidSign }}</p>
+        {% else %}
+        {% if image %}<img src="data:image/svg+xml;base64,{{ image }}" alt="{{ t.preview }} · {{ result.fsw }}">
+        {% else %}<p>{{ t.noImage }}</p>{% endif %}
+        <p>FSW <output dir="ltr">{{ result.fsw }}</output></p>
+        {% if result.swu %}<label>{{ t.swu }}<textarea readonly dir="ltr">{{ result.swu }}</textarea></label>{% endif %}
+        {% endif %}
+      {% endif %}
+    </section>
+    {% endif %}
+  {% endfor %}
+  <dl>
+    {% for key in ["text", "source", "detail", "attribution"] %}
+      {% if entry[key] %}<dt>{{ t[key] }}</dt><dd dir="auto">{{ entry[key] }}</dd>{% endif %}
+    {% endfor %}
+    {% for key in ["created_at", "updated_at"] %}
+      <dt>{{ t[key] }}</dt><dd><time dir="ltr">{{ entry[key].toISOString() }}</time></dd>
+    {% endfor %}
+  </dl>
+</article>
+{% endif %}
+{% endblock %}

@@ -19,6 +19,12 @@ try {
       [await readFile('vendor/iso-codes/iso_3166-2.json', 'utf8')]);
     await db.query('INSERT INTO schema_migrations VALUES (1)');
   }
+  if (!(await db.query('SELECT version FROM schema_migrations WHERE version = 2')).rowCount) {
+    const { inventory } = await import('./signwriting.js');
+    await db.query(await readFile('db/002-entries.sql', 'utf8'));
+    await db.query('INSERT INTO iswa_symbols SELECT unnest($1::text[])', [[...inventory]]);
+    await db.query('INSERT INTO schema_migrations VALUES (2)');
+  }
   await db.query('COMMIT');
 } catch {
   await db.query('ROLLBACK');
