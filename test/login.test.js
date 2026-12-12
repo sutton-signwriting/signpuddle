@@ -739,7 +739,7 @@ test('signed back-channel logout ends the renewable session and acknowledges ret
   assert.equal((await session(base, cookie)).status, 200);
   const result = await deliver(url, signed);
   assert.equal(result.status, 200);
-  assert.match(result.headers.get('cache-control'), /no-store/);
+  assert.equal(result.headers.get('cache-control'), 'private, no-store');
   assert.equal((await session(base, cookie)).status, 401);
   assert.equal((await deliver(url, signed)).status, 200);
 });

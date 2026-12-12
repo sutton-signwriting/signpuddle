@@ -77,12 +77,16 @@ async function lockSid(db: PoolClient, sid: string) {
 export class Sessions {
   constructor(private db: Pool, private login: Login) {}
 
-  private async accepts(db: PoolClient, { sub, sid }: Authorization) {
+  private sidBinding(sub: string, sid: string) {
+    return [this.login.issuer, this.login.clientId, sub, sid];
+  }
+
+  private async lockAndCheckSid(db: PoolClient, { sub, sid }: Authorization) {
     await lockSid(db, sid);
     const ended = await db.query(`
       SELECT 1 FROM partner_ended_sessions
       WHERE issuer=$1 AND client_id=$2 AND subject=$3 AND sid=$4 AND expires_at > clock_timestamp()
-    `, [this.login.issuer, this.login.clientId, sub, sid]);
+    `, this.sidBinding(sub, sid));
     return !ended.rowCount;
   }
 
@@ -94,7 +98,7 @@ export class Sessions {
     const previous = handle(req);
     const value = randomBytes(32).toString('base64url');
     return this.transaction(async db => {
-      if (!await this.accepts(db, authorization)) return;
+      if (!await this.lockAndCheckSid(db, authorization)) return;
       const result = await db.query(`
         WITH principal AS (
           INSERT INTO principals (issuer, subject, locale) VALUES ($1, $2, $3)
@@ -128,7 +132,7 @@ export class Sessions {
   }
 
   async end(sub: string, sid: string) {
-    const binding = [this.login.issuer, this.login.clientId, sub, sid];
+    const binding = this.sidBinding(sub, sid);
     await this.transaction(async db => {
       await lockSid(db, sid);
       await db.query(`
@@ -228,7 +232,7 @@ export class Sessions {
     const value = handle(req);
     if (!value) return;
     const result = await this.transaction(async db => {
-      if (continuation && !await this.accepts(db, continuation.authorization)) return;
+      if (continuation && !await this.lockAndCheckSid(db, continuation.authorization)) return;
       const { rows: [row] } = await db.query<SessionRow>(`
         SELECT s.*, p.locale, p.subject FROM partner_sessions s
         JOIN partner_session_status st ON st.session_id=s.id, principals p

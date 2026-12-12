@@ -33,17 +33,14 @@ try {
     await db.query('INSERT INTO case_folds SELECT * FROM jsonb_each_text($1)', [folds]);
     await db.query('INSERT INTO schema_migrations VALUES (2)');
   }
-  if (!(await db.query('SELECT version FROM schema_migrations WHERE version = 3')).rowCount) {
-    await db.query(await readFile('db/003-login.sql', 'utf8'));
-    await db.query('INSERT INTO schema_migrations VALUES (3)');
-  }
-  if (!(await db.query('SELECT version FROM schema_migrations WHERE version = 4')).rowCount) {
-    await db.query(await readFile('db/004-renewal.sql', 'utf8'));
-    await db.query('INSERT INTO schema_migrations VALUES (4)');
-  }
-  if (!(await db.query('SELECT version FROM schema_migrations WHERE version = 5')).rowCount) {
-    await db.query(await readFile('db/005-backchannel-logout.sql', 'utf8'));
-    await db.query('INSERT INTO schema_migrations VALUES (5)');
+  for (const [version, file] of [
+    [3, 'db/003-login.sql'],
+    [4, 'db/004-renewal.sql'],
+    [5, 'db/005-backchannel-logout.sql'],
+  ] as const) {
+    if ((await db.query('SELECT version FROM schema_migrations WHERE version = $1', [version])).rowCount) continue;
+    await db.query(await readFile(file, 'utf8'));
+    await db.query('INSERT INTO schema_migrations VALUES ($1)', [version]);
   }
   await db.query('COMMIT');
 } catch {
