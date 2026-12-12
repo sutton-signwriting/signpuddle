@@ -5,6 +5,18 @@
   {% if id %}<p>{{ t.account }} <bdi>{{ id }}</bdi></p>
   {% else %}<p tabindex="-1" autofocus>{{ t.signInRequired }}</p>{% endif %}
   {% if csrf %}
+  {% if id %}
+  {% if recent %}<p>{{ t.confirmed }}</p>{% endif %}
+  <form action="/auth/step-up" method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button>{{ t.confirm }}</button>
+  </form>
+  {% elif canAuthorize %}
+  <form action="/auth/continue" method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button>{{ t.continueSession }}</button>
+  </form>
+  {% endif %}
   <form action="/auth/sign-out" method="post">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <button>{{ t.signOut }}</button>

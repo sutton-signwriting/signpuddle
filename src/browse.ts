@@ -48,7 +48,7 @@ export function browse(db: Pool, sessions?: Sessions) {
       res.status(503).send(templates.render('error.njk', { ...context, message: context.t.unavailable }));
       return;
     }
-    const context = { signedIn: !!principal, ...uiContext(prefix ?? mapped ?? principal?.locale ?? fallback) };
+    const context = { signedIn: !!principal?.id, canContinue: principal && !principal.id, ...uiContext(prefix ?? mapped ?? principal?.locale ?? fallback) };
     const { locale, t } = context;
     if (res.locals.tooLarge) {
       res.status(413).send(templates.render('error.njk', { ...context, message: t.tooLarge }));
@@ -65,7 +65,7 @@ export function browse(db: Pool, sessions?: Sessions) {
       res.vary('Accept-Language').redirect('/' + (switchTo || locale) + '/' + destination);
       return;
     }
-    const signIn = sessions && !principal ? '/auth/sign-in?returnTo=' + encodeURIComponent('/' + locale + '/' + destination) : null;
+    const signIn = sessions && !principal?.id ? '/auth/sign-in?returnTo=' + encodeURIComponent('/' + locale + '/' + destination) : null;
     const switches = (missing: boolean) => locales.map(tag => ({
       tag, name: languages[tag],
       // Relative links keep hidden and absent responses byte-identical.

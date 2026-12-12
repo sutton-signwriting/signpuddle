@@ -39,6 +39,11 @@ export async function login(listen, host) {
   app.get('/.well-known/openid-configuration', (_req, res) => response.unavailable ? res.sendStatus(503) : res.json(metadata));
   const codes = new Map();
   const tokens = new Set();
+  const renewals = new Map();
+  let lastIssued;
+  const exchanges = [];
+  const revocations = [];
+  const basic = 'Basic ' + Buffer.from('synthetic:synthetic%2Dsecret').toString('base64');
   const subject = '9a3efced-f923-4646-8453-21ea37760e26';
   const response = {};
   const keys = () => generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -57,33 +62,51 @@ export async function login(listen, host) {
     codes.set(code, { nonce, code_challenge, redirect_uri });
     res.redirect(redirect_uri + '?' + new URLSearchParams({ state, iss: issuer, code }));
   });
-  app.post('/exchange', express.urlencoded({ extended: false }), (req, res) => {
-    const grant = codes.get(req.body.code);
-    codes.delete(req.body.code);
-    if (!grant || req.body.grant_type !== 'authorization_code' ||
+  app.post('/exchange', express.urlencoded({ extended: false }), async (req, res) => {
+    if (req.headers.authorization !== basic) return res.status(401).json({ error: 'invalid_client' });
+    const refresh = req.body.grant_type === 'refresh_token';
+    const grant = refresh ? renewals.get(req.body.refresh_token) : codes.get(req.body.code);
+    if (refresh) {
+      exchanges.push(req.body);
+      renewals.delete(req.body.refresh_token);
+      if (response.disconnect) return req.socket.destroy();
+      await response.beforeRotation?.();
+    } else {
+      codes.delete(req.body.code);
+    }
+    if (!grant || (!refresh && (req.body.grant_type !== 'authorization_code' ||
         req.body.redirect_uri !== grant.redirect_uri ||
-        req.headers.authorization !== 'Basic ' + Buffer.from('synthetic:synthetic%2Dsecret').toString('base64') ||
-        createHash('sha256').update(req.body.code_verifier).digest('base64url') !== grant.code_challenge) {
+        createHash('sha256').update(req.body.code_verifier).digest('base64url') !== grant.code_challenge))) {
       return res.status(400).json({ error: 'invalid_grant' });
     }
     const access_token = randomUUID();
     tokens.add(access_token);
     const now = Math.floor(Date.now() / 1000);
     const claims = {
-      iss: issuer, sub: subject, aud: 'synthetic', sid: randomUUID(), nonce: grant.nonce,
-      auth_time: now, iat: now, exp: now + 600,
+      iss: issuer, sub: subject, aud: 'synthetic', sid: grant.sid ?? randomUUID(), nonce: grant.nonce,
+      auth_time: grant.auth_time ?? now, iat: now, exp: now + 600,
       at_hash: createHash('sha256').update(access_token).digest().subarray(0, 16).toString('base64url'),
     };
     Object.assign(claims, response.claims);
     const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
     const payload = encode({ alg: response.alg ?? 'RS256', kid }) + '.' + encode(claims);
     const id_token = payload + '.' + sign('RSA-SHA256', Buffer.from(payload), response.signer ?? key.privateKey).toString('base64url');
-    res.json({ id_token, access_token, token_type: 'Bearer', expires_in: response.expiresIn ?? 600, scope: 'openid profile' });
+    const refresh_token = (refresh || response.renew) && !response.noSuccessor ? randomUUID() : undefined;
+    if (refresh_token) lastIssued = refresh_token;
+    if (refresh_token) renewals.set(refresh_token, claims);
+    res.json({ refresh_token, id_token, access_token, token_type: 'Bearer', expires_in: response.expiresIn ?? 600, scope: response.scope ?? (refresh_token ? 'openid profile offline_access' : undefined) });
+  });
+  app.post('/revoke', express.urlencoded({ extended: false }), (req, res) => {
+    if (req.headers.authorization !== basic || req.body.token_type_hint !== 'refresh_token') return res.sendStatus(400);
+    revocations.push(req.body.token);
+    if (response.revokeUnavailable) return res.sendStatus(503);
+    renewals.delete(req.body.token);
+    res.status(200).end();
   });
   app.get('/end', (req, res) => res.redirect(req.query.post_logout_redirect_uri));
   app.get('/me', (req, res) => {
     if (!tokens.has(req.headers.authorization?.replace(/^Bearer /, ''))) return res.sendStatus(401);
     res.json({ sub: subject, locale: 'pt-BR', ...response.profile });
   });
-  return { issuer, metadata, response, rotate, get signer() { return key.privateKey; } };
+  return { issuer, metadata, response, renewals, exchanges, revocations, rotate, get lastIssued() { return lastIssued; }, get signer() { return key.privateKey; } };
 }

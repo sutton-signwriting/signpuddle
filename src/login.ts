@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { partnerKey } from './credentials.js';
 import { isUuid } from './collections.js';
 import * as oidc from 'openid-client';
 
@@ -23,6 +24,8 @@ export function configureLogin(env: NodeJS.ProcessEnv) {
       (preset && (issuer !== preset.issuer || clientId !== preset.clientId || site !== new URL(origin).hostname))) {
     throw Error('Invalid Login registration');
   }
+  const allowRenewal = env.OIDC_ALLOW_RENEWAL === 'true';
+  const tokenKey = partnerKey(env, allowRenewal);
   const callback = origin + '/auth/callback';
   const signedOut = origin + '/signed-out';
   let pending: Promise<oidc.Configuration> | undefined;
@@ -33,14 +36,14 @@ export function configureLogin(env: NodeJS.ProcessEnv) {
     }, oidc.ClientSecretBasic(secret), { timeout: 5, execute: [oidc.enableNonRepudiationChecks] });
     const metadata = config.serverMetadata();
     if (metadata.issuer !== issuer || [metadata.authorization_endpoint, metadata.token_endpoint,
-      metadata.userinfo_endpoint, metadata.jwks_uri, metadata.end_session_endpoint]
+      metadata.userinfo_endpoint, metadata.jwks_uri, metadata.end_session_endpoint, metadata.revocation_endpoint]
       .some(endpoint => !endpoint || new URL(endpoint).origin !== issuer)) {
       throw Error('Invalid Login discovery');
     }
     return config;
   };
   return {
-    issuer, clientId, origin, callback, signedOut,
+    issuer, clientId, origin, callback, signedOut, allowRenewal, tokenKey,
     configuration: () => pending ??= discover().catch(error => {
       pending = undefined;
       throw error;
@@ -55,26 +58,51 @@ function bound(claim: unknown, value: string) {
   return claim === undefined || claim === createHash('sha256').update(value).digest().subarray(0, 16).toString('base64url');
 }
 
-export async function exchange(login: Login, url: URL, nonce: string, verifier: string) {
+export type Intent = 'sign-in' | 'continue' | 'step-up';
+export const recentAge = 900;
+
+export async function exchange(login: Login, url: URL, nonce: string, verifier: string, intent: Intent) {
   const config = await login.configuration();
   const tokens = await oidc.authorizationCodeGrant(config, url, {
+    ...(intent === 'step-up' ? { maxAge: recentAge } : {}),
     expectedState: url.searchParams.get('state')!, expectedNonce: nonce,
     pkceCodeVerifier: verifier, idTokenExpected: true,
   });
+  const authorization = verifyTokens(login, tokens);
   const claims = tokens.claims()!;
+  if (!bound(claims.c_hash, url.searchParams.get('code')!) || !bound(claims.s_hash, url.searchParams.get('state')!)) {
+    throw Error('Invalid Login bindings');
+  }
+  const scopes = tokens.scope?.split(' ') ?? [];
+  const remembered = intent === 'sign-in' && scopes.includes('remember_session');
+  const absolute = authorization.authTime + (remembered ? 7 * 24 : 8) * 3600;
+  const refreshToken = intent === 'sign-in' && login.allowRenewal && scopes.includes('offline_access') ? tokens.refresh_token : undefined;
+  const profile = await oidc.fetchUserInfo(config, tokens.access_token, authorization.sub);
+  if (authorization.expiresAt <= Date.now() / 1000 || (intent === 'sign-in' && absolute <= Date.now() / 1000)) throw Error('Expired Login authorization');
+  return { ...authorization, intent, remembered, absolute, refreshToken, locale: profile.locale };
+}
+
+function verifyTokens(login: Login, tokens: oidc.TokenEndpointResponse & oidc.TokenEndpointResponseHelpers) {
+  const claims = tokens.claims();
+  if (!claims) throw Error('Missing Login ID token');
   const { iss, sub, sid, auth_time, iat, exp } = claims;
   const now = Math.floor(Date.now() / 1000);
   if ((claims.azp !== undefined && claims.azp !== login.clientId) ||
-      !bound(claims.at_hash, tokens.access_token) || !bound(claims.c_hash, url.searchParams.get('code')!) ||
-      !bound(claims.s_hash, url.searchParams.get('state')!) ||
+      !bound(claims.at_hash, tokens.access_token) ||
       typeof auth_time !== 'number' || !Number.isSafeInteger(auth_time) || auth_time > iat ||
       typeof sid !== 'string' || !sid.trim() || !isUuid(sub) || iss !== login.issuer ||
-      !Number.isSafeInteger(iat) || iat > now || !Number.isSafeInteger(exp) ||
-      now >= auth_time + 8 * 3600 || tokens.token_type !== 'bearer') {
+      !Number.isSafeInteger(iat) || iat > now || !Number.isSafeInteger(exp) || exp <= now ||
+      !tokens.expires_in || !Number.isSafeInteger(tokens.expires_in) || tokens.expires_in < 0 ||
+      tokens.token_type !== 'bearer') {
     throw Error('Invalid Login claims');
   }
-  const expiresAt = Math.min(exp, now + (tokens.expires_in ?? 0));
-  const profile = await oidc.fetchUserInfo(config, tokens.access_token, sub);
-  if (expiresAt <= Date.now() / 1000) throw Error('Expired Login authorization');
-  return { sub, sid, authTime: auth_time, locale: profile.locale, accessToken: tokens.access_token, expiresAt };
+  const expiresAt = Math.min(exp, now + tokens.expires_in);
+  return { sub, sid, authTime: auth_time, accessToken: tokens.access_token, expiresAt };
+}
+
+export async function renew(login: Login, token: string, activity: Record<string, string>) {
+  const tokens = await oidc.refreshTokenGrant(await login.configuration(), token, activity);
+  const authorization = verifyTokens(login, tokens);
+  if (!tokens.refresh_token?.trim() || tokens.refresh_token === token) throw Error('Invalid successor');
+  return { ...authorization, refreshToken: tokens.refresh_token };
 }

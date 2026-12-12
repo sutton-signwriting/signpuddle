@@ -1,9 +1,11 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { tokenRevocation } from 'openid-client';
 import { parseCookie } from 'cookie';
 import type { Request } from 'express';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { locales, type Locale } from './catalogs/v1/index.js';
-import type { exchange, Login } from './login.js';
+import { credentials } from './credentials.js';
+import { recentAge, renew, type exchange, type Login } from './login.js';
 
 export const sessionName = '__Host-signpuddle';
 export const digest = (value: string) => createHash('sha256').update(value).digest();
@@ -28,12 +30,51 @@ const matchesSession = `
   s.handle_digest = $1 AND s.principal_id = p.id AND p.issuer = $2 AND s.client_id = $3
 `;
 
+type Authorization = Awaited<ReturnType<typeof exchange>>;
+interface SessionRow {
+  id: string;
+  principal_id: string;
+  subject: string;
+  locale: Locale;
+  sid: string;
+  additional_sids: string[];
+  signed_in_at: Date;
+  remembered: boolean;
+  recent_auth_time: Date | null;
+  last_activity: Date;
+  first_activity: Date | null;
+  access_token: string;
+  access_expires_at: Date;
+  refresh_ciphertext: Buffer | null;
+}
+
+const seconds = (date: Date) => Math.floor(date.getTime() / 1000);
+
+function deadline(row: SessionRow) {
+  return Math.min(seconds(row.signed_in_at) + (row.remembered ? 168 : 8) * 3600,
+    seconds(row.last_activity) + (row.remembered ? 24 : 2) * 3600);
+}
+
+async function liveTime(db: PoolClient, id: string, final = false) {
+  const { rows: [clock] } = await db.query(
+    `SELECT clock_timestamp() AS time FROM partner_session_status
+     WHERE session_id=$1 AND closing_at IS NULL ${final ? 'FOR SHARE' : ''}`, [id]);
+  if (!clock) return;
+  return Math.max(seconds(clock.time), Math.floor(Date.now() / 1000));
+}
+
+function recent(time: Date | null, at: number) {
+  return time !== null && seconds(time) <= at && at - seconds(time) <= recentAge;
+}
+
 export class Sessions {
   constructor(private db: Pool, private login: Login) {}
 
-  async open(req: Request, authorization: Awaited<ReturnType<typeof exchange>>) {
-    const { sub, sid, authTime, accessToken, expiresAt } = authorization;
+  async open(req: Request, authorization: Authorization) {
+    const { sub, sid, authTime, accessToken, expiresAt, remembered, absolute } = authorization;
     const locale = preferredLocale(authorization.locale);
+    const id = randomUUID();
+    const ciphertext = authorization.refreshToken && credentials(this.login, id, sub).seal(authorization.refreshToken);
     const previous = handle(req);
     const value = randomBytes(32).toString('base64url');
     const result = await this.db.query(`
@@ -41,21 +82,25 @@ export class Sessions {
         INSERT INTO principals (issuer, subject, locale) VALUES ($1, $2, $3)
         ON CONFLICT (issuer, subject) DO UPDATE SET locale = excluded.locale RETURNING id
       ), retired AS (
-        DELETE FROM partner_sessions WHERE handle_digest = $4 OR access_expires_at <= $5
-      )
+        UPDATE partner_session_status st SET closing_at = clock_timestamp()
+        FROM partner_sessions s, principals p WHERE s.handle_digest = $4 AND s.id = st.session_id
+          AND p.id = s.principal_id AND p.issuer = $1 AND s.client_id = $7 AND st.closing_at IS NULL
+      ), opened AS (
       INSERT INTO partner_sessions
-        (handle_digest, principal_id, client_id, sid, signed_in_at, last_activity, access_token, access_expires_at)
-      SELECT $6, id, $7, $8, to_timestamp($9), $5, $10, to_timestamp($11) FROM principal
-      WHERE clock_timestamp() < least(to_timestamp($11), to_timestamp($9) + interval '8 hours')
+        (handle_digest, principal_id, client_id, sid, signed_in_at, last_activity, access_token, access_expires_at, remembered, id, refresh_ciphertext)
+      SELECT $6, id, $7, $8, to_timestamp($9), $5, $10, to_timestamp($11), $12, $14, $15 FROM principal
+      WHERE clock_timestamp() < least(to_timestamp($11), to_timestamp($13)) RETURNING id
+      )
+      INSERT INTO partner_session_status (session_id) SELECT id FROM opened
     `, [this.login.issuer, sub, locale, previous && digest(previous), new Date(Date.now()),
-      digest(value), this.login.clientId, sid, authTime, accessToken, expiresAt]);
+      digest(value), this.login.clientId, sid, authTime, accessToken, expiresAt, remembered, absolute, id, ciphertext]);
     if (!result.rowCount) throw Error('Expired Login authorization');
-    return { value, locale };
+    return { value, locale, maxAge: remembered ? absolute * 1000 - Date.now() : undefined };
   }
 
-  logoutToken(req: Request) {
+  csrfToken(req: Request) {
     const value = handle(req);
-    return value && digest('sign-out:' + value).toString('base64url');
+    return value && digest('session:' + value).toString('base64url');
   }
 
   private binding(value: string) {
@@ -65,32 +110,158 @@ export class Sessions {
   async close(req: Request) {
     const value = handle(req);
     if (!value) return;
-    await this.db.query(`
-      DELETE FROM partner_sessions s USING principals p WHERE ${matchesSession}
+    const { rows: [closing] } = await this.db.query(`
+      UPDATE partner_session_status st SET closing_at = clock_timestamp()
+      FROM partner_sessions s, principals p WHERE ${matchesSession} AND st.session_id = s.id
+      RETURNING st.session_id
     `, this.binding(value));
+    if (closing) await this.revoke(closing.session_id);
   }
 
-  async use(req: Request) {
+  private async revoke(id: string) {
+    await this.transaction(async db => {
+      const { rows: [row] } = await db.query<SessionRow>(`
+        SELECT s.id, s.refresh_ciphertext, p.subject
+        FROM partner_sessions s JOIN principals p ON s.principal_id=p.id
+        JOIN partner_session_status st ON st.session_id=s.id
+        WHERE s.id=$1 AND p.issuer=$2 AND s.client_id=$3 AND st.closing_at IS NOT NULL
+        FOR UPDATE OF s SKIP LOCKED
+      `, [id, this.login.issuer, this.login.clientId]);
+      if (!row) return;
+      if (row.refresh_ciphertext) {
+        try {
+          const token = credentials(this.login, id, row.subject).open(row.refresh_ciphertext);
+          await tokenRevocation(await this.login.configuration(), token, { token_type_hint: 'refresh_token' });
+        } catch {
+          // Retain the disabled credential and move it behind other pending attempts.
+          await db.query('UPDATE partner_session_status SET closing_at=clock_timestamp() WHERE session_id=$1', [id]);
+          return;
+        }
+      }
+      await db.query('DELETE FROM partner_sessions WHERE id=$1', [id]);
+    });
+  }
+
+  async retryClosures() {
+    if (this.db.ending || this.db.ended) return;
+    try {
+      await this.db.query(`
+        WITH expired AS (
+          SELECT s.id FROM partner_sessions s JOIN principals p ON s.principal_id=p.id
+          JOIN partner_session_status st ON st.session_id=s.id
+          WHERE p.issuer=$1 AND s.client_id=$2 AND st.closing_at IS NULL
+            AND least(s.signed_in_at + CASE WHEN remembered THEN interval '168 hours' ELSE interval '8 hours' END,
+              s.last_activity + CASE WHEN remembered THEN interval '24 hours' ELSE interval '2 hours' END) <= now()
+          LIMIT 50 FOR UPDATE OF s SKIP LOCKED
+        )
+        UPDATE partner_session_status SET closing_at=clock_timestamp() FROM expired WHERE session_id=expired.id
+      `, [this.login.issuer, this.login.clientId]);
+      const { rows } = await this.db.query(`
+        SELECT st.session_id FROM partner_session_status st
+        JOIN partner_sessions s ON s.id=st.session_id JOIN principals p ON s.principal_id=p.id
+        WHERE st.closing_at IS NOT NULL AND p.issuer=$1 AND s.client_id=$2
+        ORDER BY st.closing_at LIMIT 50
+      `, [this.login.issuer, this.login.clientId]);
+      for (const row of rows) await this.revoke(row.session_id);
+    } catch {
+      console.error('Session cleanup unavailable');
+    }
+    setTimeout(() => this.retryClosures(), 60_000).unref();
+  }
+
+  private async transaction<T>(operation: (db: PoolClient) => Promise<T>) {
+    const db = await this.db.connect();
+    try {
+      await db.query('BEGIN');
+      const result = await operation(db);
+      await db.query('COMMIT');
+      return result;
+    } catch (error) {
+      await db.query('ROLLBACK');
+      throw error;
+    } finally {
+      db.release();
+    }
+  }
+
+  async use(req: Request, activity: 'user' | 'background' = interactive(req) ? 'user' : 'background',
+    continuation?: { sessionId: string; authorization: Authorization }) {
     const value = handle(req);
     if (!value) return;
-    const touch = interactive(req);
-    // Materialize the locked row before sampling the database clock. Either
-    // the application or database clock can disallow an expired session.
-    const { rows } = await this.db.query<{ id: string; locale: Locale }>(`
-      WITH selected AS MATERIALIZED (
-        SELECT s.id, s.principal_id, p.locale,
-          least(s.access_expires_at, s.signed_in_at + interval '8 hours',
-            s.last_activity + interval '2 hours') AS deadline
-        FROM partner_sessions s, principals p
-        WHERE ${matchesSession}
-        ${touch ? 'FOR UPDATE OF s' : ''}
-      ), live AS (
-        SELECT * FROM selected WHERE greatest(clock_timestamp(), $4::timestamptz) < deadline
-      )
-      ${touch ? `UPDATE partner_sessions s SET last_activity = greatest(last_activity, clock_timestamp(), $4)
-        FROM live WHERE s.id = live.id RETURNING live.principal_id AS id, live.locale`
-        : 'SELECT principal_id AS id, locale FROM live'}
-    `, [...this.binding(value), new Date(Date.now())]);
-    return rows[0];
+    const result = await this.transaction(async db => {
+      const { rows: [row] } = await db.query<SessionRow>(`
+        SELECT s.*, p.locale, p.subject FROM partner_sessions s
+        JOIN partner_session_status st ON st.session_id=s.id, principals p
+        WHERE ${matchesSession} AND st.closing_at IS NULL FOR UPDATE OF s
+      `, this.binding(value));
+      if (!row || (continuation && continuation.sessionId !== row.id)) return;
+      return this.prepare(db, row, activity === 'user', continuation?.authorization);
+    });
+    if (result?.closing !== undefined) {
+      await this.revoke(result.closing);
+      return;
+    }
+    return result;
+  }
+
+  private async prepare(db: PoolClient, row: SessionRow, touch: boolean, authorization?: Authorization) {
+    const at = await liveTime(db, row.id);
+    if (at === undefined) return { closing: row.id };
+    const limit = deadline(row);
+    if (at >= limit) {
+      await db.query('UPDATE partner_session_status SET closing_at=clock_timestamp() WHERE session_id=$1', [row.id]);
+      return { closing: row.id };
+    }
+    const session = { sessionId: row.id, locale: row.locale };
+    if (authorization) {
+      if (authorization.sub !== row.subject || authorization.expiresAt <= at) return;
+      if (row.sid !== authorization.sid && !row.additional_sids.includes(authorization.sid)) {
+        row.additional_sids.push(authorization.sid);
+      }
+      if (authorization.intent === 'step-up') {
+        row.recent_auth_time = new Date(authorization.authTime * 1000);
+        if (!recent(row.recent_auth_time, at)) return;
+      }
+      if (!row.refresh_ciphertext) {
+        row.access_token = authorization.accessToken;
+        row.access_expires_at = new Date(authorization.expiresAt * 1000);
+      }
+    }
+    if (at >= seconds(row.access_expires_at)) {
+      if (!row.refresh_ciphertext || !this.login.allowRenewal) return { ...session, id: undefined, recent: false };
+      try {
+        const vault = credentials(this.login, row.id, row.subject);
+        const token = vault.open(row.refresh_ciphertext);
+        const next = await renew(this.login, token, {
+          ...(row.first_activity && { first_activity: String(seconds(row.first_activity)) }),
+          last_activity: String(seconds(row.last_activity)), user_active: touch ? '1' : '0',
+        });
+        if (next.sub !== row.subject || next.sid !== row.sid || next.authTime !== seconds(row.signed_in_at)) {
+          throw Error('Unexpected renewal identity');
+        }
+        row.access_token = next.accessToken;
+        row.access_expires_at = new Date(next.expiresAt * 1000);
+        row.refresh_ciphertext = vault.seal(next.refreshToken);
+        row.first_activity = null;
+      } catch {
+        // Login may already have consumed this credential, even on a transport error.
+        await db.query('DELETE FROM partner_sessions WHERE id=$1', [row.id]);
+        return;
+      }
+    } else if (touch && row.refresh_ciphertext) {
+      row.first_activity ??= new Date(at * 1000);
+    }
+    const beforeSave = await liveTime(db, row.id, true);
+    if (touch && beforeSave !== undefined && beforeSave < limit && at > seconds(row.last_activity)) row.last_activity = new Date(at * 1000);
+    await db.query(`UPDATE partner_sessions SET access_token=$2, access_expires_at=$3,
+      refresh_ciphertext=$4, first_activity=$5, last_activity=$6, additional_sids=$7, recent_auth_time=$8 WHERE id=$1`,
+      [row.id, row.access_token, row.access_expires_at, row.refresh_ciphertext, row.first_activity, row.last_activity, row.additional_sids, row.recent_auth_time]);
+    // Even if logout won, commit the successor so it can be revoked.
+    if (beforeSave === undefined) return { closing: row.id };
+    const checkedAt = Math.max(beforeSave, Math.floor(Date.now() / 1000));
+    if (checkedAt >= Math.min(limit, seconds(row.access_expires_at))) return;
+    const confirmed = recent(row.recent_auth_time, checkedAt);
+    if (authorization?.intent === 'step-up' && !confirmed) return;
+    return { ...session, id: row.principal_id, recent: confirmed };
   }
 }

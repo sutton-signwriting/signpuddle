@@ -54,12 +54,14 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migration 003 and grant the web role the following additional permissions.
+migrations through 004 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
 GRANT SELECT, INSERT, UPDATE (locale) ON principals TO signpuddle;
-GRANT SELECT, INSERT, DELETE, UPDATE (last_activity) ON partner_sessions TO signpuddle;
+GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, first_activity, refresh_ciphertext,
+  access_token, access_expires_at, recent_auth_time, additional_sids) ON partner_sessions TO signpuddle;
+GRANT SELECT, INSERT, UPDATE (closing_at) ON partner_session_status TO signpuddle;
 ```
 
 Set `SIGNPUDDLE_ORIGIN` to the exact HTTPS origin below and supply a distinct
@@ -78,10 +80,38 @@ per instance. Keep proxy logs free of query strings, cookies, headers and
 bodies, disable database parameter logging and bypass caching on auth routes
 and personalized pages.
 
-Use **Sign in** on a Collection. **My session** shows the local account ID
-and sign-out form. Access ends at the earliest token deadline, eight hours
-after authentication or two hours after the last interaction. Sign in again
-when access expires. This flow requests only `openid profile`.
+Use **Sign in** on a Collection. Login offers eligible writers a device
+choice. The default session ends after eight hours or two hours idle.
+A granted `remember_session` changes those limits to seven days and
+24 hours idle. The persistent cookie expires at the original absolute
+deadline. **My session** offers **Confirm recent sign-in** for a 15-minute
+confirmation and **Sign out**. When access expires without renewal,
+**Continue session** tries silent authorization with Login. If Login
+requires interaction, choose **Sign in**.
+
+### Optional renewal
+
+Only after the Login operator enables `allowRenewal: true` on this client,
+set `OIDC_ALLOW_RENEWAL=true` to request `offline_access` with consent at
+initial sign-in. Generate a separate random 32-byte key per instance.
+Keep it stable across restarts and share it only among that instance's
+workers. For example, create a new private file as the service user
+in a protected directory outside the checkout.
+
+```sh
+(umask 077; set -C; node -e "console.log('PARTNER_TOKEN_KEY=' + require('node:crypto').randomBytes(32).toString('base64url'))" > /etc/signpuddle/staging/renewal.env)
+```
+
+Set `PARTNER_TOKEN_KEY_FILE` to the absolute path of this mode-600 file on
+Linux. Alternatively, have systemd load the same file with `EnvironmentFile=`
+to supply `PARTNER_TOKEN_KEY` directly. In that case the operator must verify
+file permissions. Configure only one source. Keep the key available until
+all renewable sessions and pending revocations have been retired.
+
+Sign-out disables the handle before contacting Login. Workers retry pending
+revocations on startup and after each one-minute wait, in batches of up to
+50. Monitor the count of rows with a non-null `closing_at` in
+`partner_session_status` without logging session or credential values.
 
 Login tests require OpenSSL and a current Node.js LTS patch release. They
 create temporary HTTPS certificates and two synthetic Login issuers.

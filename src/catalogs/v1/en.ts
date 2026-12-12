@@ -1,5 +1,7 @@
 export default {
   signInRequired: 'Sign in to see your session.', authFailed: 'Unable to complete this request. Please try again.',
+  continueSession: 'Continue session',
+  confirm: 'Confirm recent sign-in', confirmed: 'Recent sign-in confirmed.',
   signOut: 'Sign out', session: 'My session', account: 'Account', signIn: 'Sign in',
   tooLarge: 'Preview input is too large.',
   noImage: 'Image unavailable',

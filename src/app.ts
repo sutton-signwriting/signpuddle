@@ -25,7 +25,10 @@ export function createApp(db: Pool, env: NodeJS.ProcessEnv) {
   app.use('/assets', express.static('public'));
   const registration = configureLogin(env);
   const sessions = registration && new Sessions(db, registration);
-  if (registration && sessions) app.use(authentication(db, registration, sessions));
+  if (registration && sessions) {
+    void sessions.retryClosures();
+    app.use(authentication(db, registration, sessions));
+  }
   app.use(browse(db, sessions));
   app.use((_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     res.status(503).send("Service unavailable");
