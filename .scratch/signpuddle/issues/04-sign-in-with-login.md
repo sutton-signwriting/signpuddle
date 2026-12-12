@@ -6,6 +6,8 @@
 
 **Status:** resolved
 
+**Model used:** `gpt-6.3-astra` (reasoning effort: high, `-p astra` — security-critical OIDC sign-in and session establishment)
+
 **Model tier recommendation:** astra-high
 
 **Spec:** [Registration and sign-in](../../../docs/spec.md#registration-and-sign-in)
