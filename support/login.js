@@ -53,7 +53,19 @@ export async function login(listen, host) {
     key = keys();
     kid = randomUUID();
   }
-  app.get('/keys', (_req, res) => res.json({ keys: [
+  function jwt(claims, header, signer = key.privateKey) {
+    const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const payload = encode({ alg: 'RS256', kid, ...header }) + '.' + encode(claims);
+    return payload + '.' + sign('RSA-SHA256', Buffer.from(payload), signer).toString('base64url');
+  }
+  function logoutToken(sid, claims, header, signer) {
+    const now = Math.floor(Date.now() / 1000);
+    return jwt({
+      iss: issuer, aud: 'synthetic', sub: subject, sid, jti: randomUUID(), iat: now, exp: now + 120,
+      events: { 'http://schemas.openid.net/event/backchannel-logout': {} }, ...claims,
+    }, { typ: 'logout+jwt', ...header }, signer);
+  }
+  app.get('/keys', (_req, res) => response.keysUnavailable ? res.sendStatus(503) : res.json({ keys: [
     { ...key.publicKey.export({ format: 'jwk' }), kid, alg: 'RS256', use: 'sig' },
   ] }));
   app.get('/authorize', (req, res) => {
@@ -90,9 +102,7 @@ export async function login(listen, host) {
       at_hash: createHash('sha256').update(access_token).digest().subarray(0, 16).toString('base64url'),
     };
     Object.assign(claims, response.claims);
-    const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
-    const payload = encode({ alg: response.alg ?? 'RS256', kid }) + '.' + encode(claims);
-    const id_token = payload + '.' + sign('RSA-SHA256', Buffer.from(payload), response.signer ?? key.privateKey).toString('base64url');
+    const id_token = jwt(claims, { alg: response.alg ?? 'RS256' }, response.signer);
     const refresh_token = (refresh || response.renew) && !response.noSuccessor ? randomUUID() : undefined;
     if (refresh_token) lastIssued = refresh_token;
     if (refresh_token) renewals.set(refresh_token, claims);
@@ -110,5 +120,5 @@ export async function login(listen, host) {
     if (!tokens.has(req.headers.authorization?.replace(/^Bearer /, ''))) return res.sendStatus(401);
     res.json({ sub: subject, locale: 'pt-BR', ...response.profile });
   });
-  return { issuer, metadata, response, renewals, exchanges, revocations, rotate, get lastIssued() { return lastIssued; }, get signer() { return key.privateKey; } };
+  return { issuer, metadata, logoutToken, response, renewals, exchanges, revocations, rotate, get lastIssued() { return lastIssued; }, get signer() { return key.privateKey; } };
 }

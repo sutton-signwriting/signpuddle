@@ -4,8 +4,8 @@ import { isUuid } from './collections.js';
 import * as oidc from 'openid-client';
 
 const nexus = new Map([
-  ['https://signpuddle.org', { issuer: 'https://login.signwriting.org', clientId: 'signpuddle' }],
-  ['https://test.signpuddle.org', { issuer: 'https://login-test.signwriting.org', clientId: 'signpuddle-test' }],
+  ['https://signpuddle.org', { issuer: 'https://login.signwriting.org', clientId: 'signpuddle', logoutPort: 3100 }],
+  ['https://test.signpuddle.org', { issuer: 'https://login-test.signwriting.org', clientId: 'signpuddle-test', logoutPort: 3101 }],
 ]);
 
 function httpsOrigin(value: string | undefined): value is string {
@@ -44,6 +44,7 @@ export function configureLogin(env: NodeJS.ProcessEnv) {
   };
   return {
     issuer, clientId, origin, callback, signedOut, allowRenewal, tokenKey,
+    logoutPort: preset?.logoutPort ?? (Number(env.PORT) || undefined),
     configuration: () => pending ??= discover().catch(error => {
       pending = undefined;
       throw error;

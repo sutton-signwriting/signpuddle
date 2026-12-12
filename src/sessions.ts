@@ -68,8 +68,23 @@ function recent(time: Date | null, at: number) {
   return time !== null && seconds(time) <= at && at - seconds(time) <= recentAge;
 }
 
+// Take this lock before any session row lock. The next statement gets a
+// fresh snapshot after a concurrent logout or authorization commits.
+async function lockSid(db: PoolClient, sid: string) {
+  await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [sid]);
+}
+
 export class Sessions {
   constructor(private db: Pool, private login: Login) {}
+
+  private async accepts(db: PoolClient, { sub, sid }: Authorization) {
+    await lockSid(db, sid);
+    const ended = await db.query(`
+      SELECT 1 FROM partner_ended_sessions
+      WHERE issuer=$1 AND client_id=$2 AND subject=$3 AND sid=$4 AND expires_at > clock_timestamp()
+    `, [this.login.issuer, this.login.clientId, sub, sid]);
+    return !ended.rowCount;
+  }
 
   async open(req: Request, authorization: Authorization) {
     const { sub, sid, authTime, accessToken, expiresAt, remembered, absolute } = authorization;
@@ -78,26 +93,29 @@ export class Sessions {
     const ciphertext = authorization.refreshToken && credentials(this.login, id, sub).seal(authorization.refreshToken);
     const previous = handle(req);
     const value = randomBytes(32).toString('base64url');
-    const result = await this.db.query(`
-      WITH principal AS (
-        INSERT INTO principals (issuer, subject, locale) VALUES ($1, $2, $3)
-        ON CONFLICT (issuer, subject) DO UPDATE SET locale = excluded.locale RETURNING id
-      ), retired AS (
-        UPDATE partner_session_status st SET closing_at = clock_timestamp()
-        FROM partner_sessions s, principals p WHERE s.handle_digest = $4 AND s.id = st.session_id
-          AND p.id = s.principal_id AND p.issuer = $1 AND s.client_id = $7 AND st.closing_at IS NULL
-      ), opened AS (
-        INSERT INTO partner_sessions
-          (handle_digest, principal_id, client_id, sid, signed_in_at, last_activity,
-            access_token, access_expires_at, remembered, id, refresh_ciphertext)
-        SELECT $6, id, $7, $8, to_timestamp($9), $5, $10, to_timestamp($11), $12, $14, $15 FROM principal
-        WHERE clock_timestamp() < least(to_timestamp($11), to_timestamp($13)) RETURNING id
-      )
-      INSERT INTO partner_session_status (session_id) SELECT id FROM opened
-    `, [this.login.issuer, sub, locale, previous && digest(previous), new Date(Date.now()),
-      digest(value), this.login.clientId, sid, authTime, accessToken, expiresAt, remembered, absolute, id, ciphertext]);
-    if (!result.rowCount) throw Error('Expired Login authorization');
-    return { value, locale, maxAge: remembered ? absolute * 1000 - Date.now() : undefined };
+    return this.transaction(async db => {
+      if (!await this.accepts(db, authorization)) return;
+      const result = await db.query(`
+        WITH principal AS (
+          INSERT INTO principals (issuer, subject, locale) VALUES ($1, $2, $3)
+          ON CONFLICT (issuer, subject) DO UPDATE SET locale = excluded.locale RETURNING id
+        ), retired AS (
+          UPDATE partner_session_status st SET closing_at = clock_timestamp()
+          FROM partner_sessions s, principals p WHERE s.handle_digest = $4 AND s.id = st.session_id
+            AND p.id = s.principal_id AND p.issuer = $1 AND s.client_id = $7 AND st.closing_at IS NULL
+        ), opened AS (
+          INSERT INTO partner_sessions
+            (handle_digest, principal_id, client_id, sid, signed_in_at, last_activity,
+              access_token, access_expires_at, remembered, id, refresh_ciphertext)
+          SELECT $6, id, $7, $8, to_timestamp($9), $5, $10, to_timestamp($11), $12, $14, $15 FROM principal
+          WHERE clock_timestamp() < least(to_timestamp($11), to_timestamp($13)) RETURNING id
+        )
+        INSERT INTO partner_session_status (session_id) SELECT id FROM opened
+      `, [this.login.issuer, sub, locale, previous && digest(previous), new Date(Date.now()),
+        digest(value), this.login.clientId, sid, authTime, accessToken, expiresAt, remembered, absolute, id, ciphertext]);
+      if (!result.rowCount) throw Error('Expired Login authorization');
+      return { value, locale, maxAge: remembered ? absolute * 1000 - Date.now() : undefined };
+    });
   }
 
   csrfToken(req: Request) {
@@ -107,6 +125,23 @@ export class Sessions {
 
   private binding(value: string) {
     return [digest(value), this.login.issuer, this.login.clientId];
+  }
+
+  async end(sub: string, sid: string) {
+    const binding = [this.login.issuer, this.login.clientId, sub, sid];
+    await this.transaction(async db => {
+      await lockSid(db, sid);
+      await db.query(`
+        DELETE FROM partner_sessions s USING principals p
+        WHERE s.principal_id=p.id AND p.issuer=$1 AND s.client_id=$2 AND p.subject=$3
+          AND (s.sid=$4 OR $4=ANY(s.additional_sids))
+      `, binding);
+      await db.query(`
+        INSERT INTO partner_ended_sessions (issuer, client_id, subject, sid, expires_at)
+        VALUES ($1, $2, $3, $4, clock_timestamp() + interval '10 minutes')
+        ON CONFLICT (issuer, client_id, subject, sid) DO UPDATE SET expires_at=excluded.expires_at
+      `, binding);
+    });
   }
 
   async close(req: Request) {
@@ -147,6 +182,7 @@ export class Sessions {
   async retryClosures() {
     if (this.db.ending || this.db.ended) return;
     try {
+      await this.db.query('DELETE FROM partner_ended_sessions WHERE expires_at <= now()');
       await this.db.query(`
         WITH expired AS (
           SELECT s.id FROM partner_sessions s JOIN principals p ON s.principal_id=p.id
@@ -192,6 +228,7 @@ export class Sessions {
     const value = handle(req);
     if (!value) return;
     const result = await this.transaction(async db => {
+      if (continuation && !await this.accepts(db, continuation.authorization)) return;
       const { rows: [row] } = await db.query<SessionRow>(`
         SELECT s.*, p.locale, p.subject FROM partner_sessions s
         JOIN partner_session_status st ON st.session_id=s.id, principals p

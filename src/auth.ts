@@ -117,6 +117,7 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
       return res.redirect(303, sessionPath);
     }
     const session = await sessions.open(req, authorization);
+    if (!session) return failure(res, 403);
     res.cookie(sessionName, session.value, { ...cookie, maxAge: session.maxAge })
       .redirect(303, target.locale ? target.path : '/' + session.locale + target.path);
   });

@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
@@ -29,6 +30,7 @@ before(async t => {
   await owner.query(`
     GRANT SELECT ON public_collections, public_entries TO health_probe;
     GRANT SELECT, INSERT, DELETE ON auth_transactions TO health_probe;
+    GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON partner_ended_sessions TO health_probe;
     GRANT SELECT, INSERT, UPDATE (closing_at) ON partner_session_status TO health_probe;
     GRANT SELECT, INSERT, UPDATE (locale) ON principals TO health_probe;
     GRANT SELECT, INSERT, DELETE, UPDATE (recent_auth_time, additional_sids, last_activity, first_activity, refresh_ciphertext, access_token, access_expires_at) ON partner_sessions TO health_probe;
@@ -710,5 +712,219 @@ test('browser fetch polling renews in the background without extending idle time
   assert.equal(status, 200);
   assert.equal(primary.exchanges.at(-1).user_active, '0');
   t.mock.timers.tick(6600000);
+  assert.equal((await session(base, cookie)).status, 401);
+});
+
+async function logoutEndpoint(t, options = {}) {
+  const app = createApp(db, {
+    SIGNPUDDLE_ORIGIN: origin, OIDC_ISSUER: primary.issuer, OIDC_CLIENT_ID: 'synthetic',
+    OIDC_CLIENT_SECRET: 'synthetic-secret', ...options,
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server[Symbol.asyncDispose]());
+  return 'http://127.0.0.1:' + server.address().port + '/oidc/backchannel-logout';
+}
+
+function deliver(url, token, headers) {
+  return fetch(url, { method: 'POST', headers, body: new URLSearchParams({ logout_token: token }) });
+}
+
+test('signed back-channel logout ends the renewable session and acknowledges retries', async t => {
+  const url = await logoutEndpoint(t);
+  const { base, cookie, token } = await renewableSession();
+  const { sid } = primary.renewals.get(token);
+  const signed = primary.logoutToken(sid);
+  assert.equal((await deliver(url, primary.logoutToken(sid, {}, {}, second.signer))).status, 400);
+  assert.equal((await session(base, cookie)).status, 200);
+  const result = await deliver(url, signed);
+  assert.equal(result.status, 200);
+  assert.match(result.headers.get('cache-control'), /no-store/);
+  assert.equal((await session(base, cookie)).status, 401);
+  assert.equal((await deliver(url, signed)).status, 200);
+});
+
+test('back-channel logout accepts only a direct loopback form POST at the registered path', async t => {
+  const url = await logoutEndpoint(t);
+  const token = primary.logoutToken('direct-only');
+  for (const headers of [
+    { 'x-forwarded-for': '127.0.0.1' }, { 'x-forwarded-host': 'test.signpuddle.org' },
+    { 'x-forwarded-proto': 'https' }, { forwarded: 'for=192.0.2.1' }, { 'x-real-ip': '192.0.2.1' },
+  ]) {
+    assert.equal((await deliver(url, token, headers)).status, 404);
+  }
+  for (const path of [url + '/', url + '?proxy', url.replace('/oidc/', '/OIDC/')]) {
+    assert.equal((await deliver(path, token)).status, 404);
+  }
+  assert.equal((await fetch(url)).status, 404);
+  const staging = await logoutEndpoint(t, {
+    SIGNPUDDLE_ORIGIN: 'https://test.signpuddle.org', OIDC_CLIENT_ID: 'signpuddle-test',
+    OIDC_ISSUER: 'https://login-test.signwriting.org',
+  });
+  assert.equal((await deliver(staging, 'invalid')).status, 404);
+  for (const body of [
+    JSON.stringify({ logout_token: token }), 'logout_token=' + token, new URLSearchParams(),
+    new URLSearchParams([['logout_token', token], ['logout_token', token]]),
+    new URLSearchParams({ logout_token: 'x'.repeat(20000) }),
+  ]) {
+    const result = await fetch(url, { method: 'POST', body });
+    assert.equal(result.status, 400);
+    assert.equal(await result.text(), '');
+  }
+});
+
+test('back-channel logout requires a fresh signed Login event for this issuer and client', async t => {
+  const now = startClock(t);
+  const url = await logoutEndpoint(t);
+  const { base, cookie, token } = await renewableSession();
+  const { sid } = primary.renewals.get(token);
+  const event = 'http://schemas.openid.net/event/backchannel-logout';
+  for (const change of [
+    { iss: second.issuer }, { aud: 'another-client' }, { exp: now }, { exp: undefined },
+    { iat: now + 1 }, { iat: now - 121 }, { iat: undefined }, { nonce: null },
+    { sid: undefined }, { sid: '' }, { sub: 123 }, { sub: '' }, { jti: undefined }, { jti: '' },
+    { events: { other: {} } }, { events: { [event]: null } }, { events: { [event]: [] } },
+    { events: { [event]: 'wrong' } }, { events: undefined }, { sid: 'invalid\0sid' },
+  ]) {
+    assert.equal((await deliver(url, primary.logoutToken(sid, change))).status, 400, Object.keys(change)[0]);
+  }
+  for (const header of [{ typ: 'JWT' }, { typ: undefined }, { alg: 'RS512' }, { kid: 'unknown' }]) {
+    assert.equal((await deliver(url, primary.logoutToken(sid, {}, header))).status, 400);
+  }
+  assert.equal((await deliver(url, 'invalid')).status, 400);
+  assert.equal((await session(base, cookie)).status, 200);
+  assert.equal((await deliver(url, primary.logoutToken(sid, { iat: now - 120 }))).status, 200);
+  assert.equal((await session(base, cookie)).status, 401);
+});
+
+async function finishWithSid(flow, sid, extras = {}) {
+  Object.assign(primary.response, { claims: { sid }, ...extras });
+  try {
+    return await flow.finish();
+  } finally {
+    delete primary.response.claims;
+    for (const key of Object.keys(extras)) delete primary.response[key];
+  }
+}
+
+test('back-channel logout during initial authorization blocks the delayed callback across workers', async t => {
+  const url = await logoutEndpoint(t);
+  const base = await partner(primary);
+  const previous = sessionCookie(await (await authorize(base)).finish());
+  const flow = await authorize(base, undefined, previous);
+  const sid = 'delayed-sign-in';
+  const ended = await deliver(url, primary.logoutToken(sid));
+  assert.equal(ended.status, 200);
+  const result = await finishWithSid(flow, sid);
+  assert.equal(result.status, 403);
+  assert.equal(sessionCookie(result), undefined);
+  assert.equal((await session(base, previous)).status, 200);
+});
+
+test('a remembered session rejects a delayed continuation and ends on a later verified sid', async t => {
+  startClock(t);
+  const url = await logoutEndpoint(t);
+  const base = await partner(primary);
+  const cookie = sessionCookie(await finishWithSid(await authorize(base), 'original', { scope: 'openid remember_session' }));
+  t.mock.timers.tick(3 * 3600_000);
+  const expired = await session(base, cookie);
+  assert.equal(expired.status, 401);
+  const csrf = csrfOf(await expired.text());
+  const continuation = async () => follow(await post(base, cookie, 'continue', csrf), cookie);
+  const pending = await continuation();
+  assert.equal((await deliver(url, primary.logoutToken('ended'))).status, 200);
+  assert.equal((await finishWithSid(pending, 'ended')).status, 403);
+  assert.equal((await session(base, cookie)).status, 401);
+  assert.equal((await finishWithSid(await continuation(), 'later')).status, 303);
+  assert.equal((await session(base, cookie)).status, 200);
+  const other = sessionCookie(await finishWithSid(await authorize(base), 'later'));
+  assert.equal((await deliver(url, primary.logoutToken('later'))).status, 200);
+  for (const handle of [cookie, other]) {
+    assert.equal((await session(base, handle)).status, 401);
+  }
+});
+
+test('back-channel logout retries key and storage outages without partially closing a session', async t => {
+  const url = await logoutEndpoint(t);
+  const { base, cookie, token } = await renewableSession();
+  const signed = primary.logoutToken(primary.renewals.get(token).sid);
+  for (const outage of ['unavailable', 'keysUnavailable']) {
+    primary.response[outage] = true;
+    try {
+      assert.equal((await deliver(url, signed)).status, 503);
+    } finally {
+      delete primary.response[outage];
+    }
+    assert.equal((await session(base, cookie)).status, 200);
+  }
+  await owner.query('REVOKE INSERT ON partner_ended_sessions FROM health_probe');
+  try {
+    assert.equal((await deliver(url, signed)).status, 503);
+  } finally {
+    await owner.query('GRANT INSERT ON partner_ended_sessions TO health_probe');
+  }
+  assert.equal((await session(base, cookie)).status, 200);
+  assert.equal((await deliver(url, signed)).status, 200);
+  assert.equal((await session(base, cookie)).status, 401);
+});
+
+test('back-channel logout isolates identical sids across subjects, clients and issuers', async t => {
+  const url = await logoutEndpoint(t);
+  const otherClient = await logoutEndpoint(t, { OIDC_CLIENT_ID: 'another' });
+  const otherIssuer = await logoutEndpoint(t, { OIDC_ISSUER: second.issuer });
+  const sid = 'shared';
+  const base = await partner(primary);
+  const cookie = sessionCookie(await finishWithSid(await authorize(base), sid));
+  const deliveries = [
+    [url, primary.logoutToken(sid, { sub: '9a3efced-f923-4646-8453-21ea37760e27' })],
+    [url, primary.logoutToken('other-device')],
+    [otherClient, primary.logoutToken(sid, { aud: 'another' })],
+    [otherIssuer, second.logoutToken(sid)],
+  ];
+  for (const [endpoint, token] of deliveries) {
+    assert.equal((await deliver(endpoint, token)).status, 200);
+  }
+  assert.equal((await session(base, cookie)).status, 200);
+  const next = await finishWithSid(await authorize(base), sid);
+  assert.equal(next.status, 303);
+  assert.equal((await deliver(url, primary.logoutToken(sid))).status, 200);
+  assert.equal((await session(base, cookie)).status, 401);
+  assert.equal((await session(base, sessionCookie(next))).status, 401);
+});
+
+test('an ended sid blocks sign-in for ten minutes, even on a restarted worker', async t => {
+  const url = await logoutEndpoint(t);
+  const sid = 'ten-minute-window';
+  assert.equal((await deliver(url, primary.logoutToken(sid))).status, 200);
+  const base = await partner(primary);
+  // Age the fixture against PostgreSQL's clock, independently of token issuance.
+  const age = minutes => owner.query(`UPDATE partner_ended_sessions
+    SET expires_at=expires_at - make_interval(mins => $1) WHERE sid=$2`, [minutes, sid]);
+  await age(9);
+  assert.equal((await finishWithSid(await authorize(base), sid)).status, 403);
+  await age(1);
+  assert.equal((await finishWithSid(await authorize(base), sid)).status, 303);
+});
+
+test('logout racing a step-up that is still renewing cannot miss the new sid', async t => {
+  startClock(t);
+  const url = await logoutEndpoint(t);
+  const { base, cookie } = await renewableSession();
+  const csrf = csrfOf(await (await session(base, cookie)).text());
+  const step = await follow(await post(base, cookie, 'step-up', csrf), cookie);
+  t.mock.timers.tick(600000);
+  const sid = 'step-up-in-flight';
+  const token = primary.logoutToken(sid);
+  let delivery;
+  const result = await finishWithSid(step, sid, {
+    async onRefreshRequest() {
+      // The step-up has a new sid. Renewal still uses the original grant.
+      delete primary.response.claims;
+      delivery = deliver(url, token);
+      await Promise.race([delivery, new Promise(resolve => setTimeout(resolve, 100))]);
+    },
+  });
+  assert.equal(result.status, 303);
+  assert.equal((await delivery).status, 200);
   assert.equal((await session(base, cookie)).status, 401);
 });

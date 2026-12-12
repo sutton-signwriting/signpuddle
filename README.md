@@ -54,7 +54,7 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 004 and grant the web role the following additional permissions.
+migrations through 005 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
@@ -62,6 +62,7 @@ GRANT SELECT, INSERT, UPDATE (locale) ON principals TO signpuddle;
 GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, first_activity, refresh_ciphertext,
   access_token, access_expires_at, recent_auth_time, additional_sids) ON partner_sessions TO signpuddle;
 GRANT SELECT, INSERT, UPDATE (closing_at) ON partner_session_status TO signpuddle;
+GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON partner_ended_sessions TO signpuddle;
 ```
 
 Set `SIGNPUDDLE_ORIGIN` to the exact HTTPS origin below and supply a distinct
@@ -88,6 +89,30 @@ deadline. **My session** offers **Confirm recent sign-in** for a 15-minute
 confirmation and **Sign out**. When access expires without renewal,
 **Continue session** tries silent authorization with Login. If Login
 requires interaction, choose **Sign in**.
+
+### Back-Channel Logout
+
+Set `PORT` and register the matching private `backchannelLogoutUri` with Login.
+The listener is the same SignPuddle service used by nginx.
+
+| Client ID | PORT | backchannelLogoutUri |
+| --- | --- | --- |
+| signpuddle-test | 3101 | http://127.0.0.1:3101/oidc/backchannel-logout |
+| signpuddle | 3100 | http://127.0.0.1:3100/oidc/backchannel-logout |
+
+Independent installations use their own listener port on `127.0.0.1`.
+Include [deny-backchannel.conf](deploy/nginx/deny-backchannel.conf) in
+every public nginx server block and run `nginx -t` before reloading.
+For proxied requests overwrite Host, X-Forwarded-For and X-Forwarded-Proto.
+The logout endpoint requires a direct loopback POST with the listener's
+Host header and no forwarding headers. Keep form bodies out of all logs.
+
+Login sends a signed `logout_token` as form data. A successful delivery
+or retry returns 200. Invalid input returns 400. Discovery, key service
+or database outages return 503 so Login can retry. SignPuddle removes
+matching sessions and their stored credentials together, and blocks
+delayed callbacks for the same issuer, client, subject and sid for ten
+minutes. The session cleanup task purges expired records.
 
 ### Optional renewal
 

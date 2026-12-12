@@ -1,3 +1,4 @@
+import { backchannelLogout } from './backchannel.js';
 import { browse } from './browse.js';
 import { configureLogin } from './login.js';
 import { authentication } from './auth.js';
@@ -27,6 +28,7 @@ export function createApp(db: Pool, env: NodeJS.ProcessEnv) {
   const sessions = registration && new Sessions(db, registration);
   if (registration && sessions) {
     void sessions.retryClosures();
+    app.use(backchannelLogout(registration, sessions));
     app.use(authentication(db, registration, sessions));
   }
   app.use(browse(db, sessions));

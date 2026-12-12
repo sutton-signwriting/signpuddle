@@ -41,6 +41,10 @@ try {
     await db.query(await readFile('db/004-renewal.sql', 'utf8'));
     await db.query('INSERT INTO schema_migrations VALUES (4)');
   }
+  if (!(await db.query('SELECT version FROM schema_migrations WHERE version = 5')).rowCount) {
+    await db.query(await readFile('db/005-backchannel-logout.sql', 'utf8'));
+    await db.query('INSERT INTO schema_migrations VALUES (5)');
+  }
   await db.query('COMMIT');
 } catch {
   await db.query('ROLLBACK');
