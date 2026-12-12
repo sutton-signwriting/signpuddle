@@ -1,0 +1,96 @@
+{% extends "layout.njk" %}
+{% set heading = t.settings if settings else (t.recover if recover else t.createCollection) %}
+{% macro binding() %}
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% if revision %}<input type="hidden" name="revision" value="{{ revision }}">{% endif %}
+{% endmacro %}
+{% macro policyFields() %}
+  <p class="full">{{ t.privateHelp }}</p>
+  <label>{{ t.country }} (US)<input name="country" value="{{ item.country or '' }}" maxlength="2" required></label>
+  <label>{{ t.region }} (US-CA)<input name="region" value="{{ item.region or '' }}" maxlength="6"></label>
+  {% for field, max in [['public_level',1],['registered_level',3]] %}
+  <label>{{ t[field] }}<select name="{{ field }}">
+    <option value="0">{{ t['none'] }}</option>
+    {% for role in roles %}{% if loop.index <= max %}
+    <option value="{{ loop.index }}"{% if item[field] == loop.index %} selected{% endif %}>{{ t[role] }}</option>
+    {% endif %}{% endfor %}
+  </select></label>
+  {% endfor %}
+{% endmacro %}
+{% block title %}{{ heading }}{% endblock %}
+{% block content %}
+<h1>{{ heading }}</h1>
+{% if settings %}<p><a href="/{{ locale }}/collections/{{ item.id }}"><bdi>{{ item.name }}</bdi></a></p>{% endif %}
+{% if recover %}<p>{{ t.collectionId }} <bdi>{{ cid }}</bdi></p>{% endif %}
+<article>
+<form method="post" action="{{ path }}">
+  {{ binding() }}
+  {% if not recent %}
+  <button>{{ t.confirm }}</button>
+  {% elif recover %}
+  <button>{{ t.recover }}</button>
+  {% else %}
+  <label>{{ t.name }}<input name="name" maxlength="200" value="{{ item.name or '' }}" required></label>
+  <label>{{ t.language }}<input name="language" maxlength="100" value="{{ item.language or '' }}" required></label>
+  <label>{{ t.kind }}<select name="kind">
+    {% for kind in ['dictionary','literature','encyclopedia'] %}
+    <option value="{{ kind }}"{% if item.kind == kind %} selected{% endif %}>{{ t[kind] }}</option>
+    {% endfor %}
+  </select></label>
+  <label>{{ t.icon }}<select name="icon">
+    {% for icon in ['📘','📚','🌐'] %}
+    <option{% if item.icon == icon %} selected{% endif %}>{{ icon }}</option>
+    {% endfor %}
+  </select></label>
+  <label class="full">{{ t.description }}<textarea name="description" maxlength="4000">{{ item.description or '' }}</textarea></label>
+  {% if settings %}
+  <button name="action" value="metadata">{{ t.saveDetails }}</button>
+  {% else %}
+  {{ policyFields() }}
+  <button>{{ heading }}</button>
+  {% endif %}
+  {% endif %}
+</form>
+</article>
+{% if settings and recent and item.level == 5 %}
+<h2>{{ t.access }}</h2>
+<article>
+<form method="post" action="{{ path }}">
+  {{ binding() }}
+  {{ policyFields() }}
+  <button name="action" value="policy">{{ t.saveAccess }}</button>
+</form>
+</article>
+<h2>{{ t.grants }}</h2>
+<article>
+<ul>
+{% for grant in grants %}
+  <li><bdi>{{ grant.principal_id }}</bdi> · {{ t[roles[grant.level - 1]] }}</li>
+{% endfor %}
+</ul>
+<form method="post" action="{{ path }}">
+  {{ binding() }}
+  <p class="full">{{ t.accountHelp }}</p>
+  <label>{{ t.account }}<input name="account" required></label>
+  <label>{{ t.level }}<select name="level">
+    <option value="0">{{ t.revoke }}</option>
+    {% for role in roles %}<option value="{{ loop.index }}">{{ t[role] }}</option>{% endfor %}
+  </select></label>
+  <button name="action" value="grant">{{ t.saveGrant }}</button>
+</form>
+</article>
+<h2>{{ t.archive }}</h2>
+<p>{{ t.archiveHelp }}</p>
+<form method="post" action="{{ path }}">
+  {{ binding() }}
+  <button name="action" value="archive">{{ t.archive }}</button>
+</form>
+{% endif %}
+{% if not recover and not settings %}
+<h2>{{ t.recover }}</h2>
+<form method="get" action="{{ path }}">
+  <label>{{ t.collectionId }}<input name="recover" required></label>
+  <button>{{ t.next }}</button>
+</form>
+{% endif %}
+{% endblock %}

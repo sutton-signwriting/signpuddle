@@ -54,15 +54,20 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 005 and grant the web role the following additional permissions.
+migrations through 006 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
 GRANT SELECT, INSERT, UPDATE (locale) ON principals TO signpuddle;
 GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, first_activity, refresh_ciphertext,
   access_token, access_expires_at, recent_auth_time, additional_sids) ON partner_sessions TO signpuddle;
-GRANT SELECT, INSERT, UPDATE (closing_at) ON partner_session_status TO signpuddle;
+GRANT SELECT, INSERT, UPDATE (closing_at, grant_cache) ON partner_session_status TO signpuddle;
 GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON partner_ended_sessions TO signpuddle;
+GRANT SELECT ON collections, collection_grants, subdivisions, active_entries TO signpuddle;
+GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region,
+  public_level, registered_level, policy_revision, archived_at) ON collections TO signpuddle;
+GRANT INSERT, UPDATE, DELETE ON collection_grants TO signpuddle;
+GRANT INSERT ON audit_events TO signpuddle;
 ```
 
 Set `SIGNPUDDLE_ORIGIN` to the exact HTTPS origin below and supply a distinct
@@ -89,6 +94,30 @@ deadline. **My session** offers **Confirm recent sign-in** for a 15-minute
 confirmation and **Sign out**. When access expires without renewal,
 **Continue session** tries silent authorization with Login. If Login
 requires interaction, choose **Sign in**.
+
+### Collection administration
+
+An applicable global admin can choose **Create a Collection** from the
+browse page. Confirm recent sign-in with Login and enter a two-letter
+country code and optional full subdivision code (for example, BR and BR-SP).
+Both defaults start at **None** for a private Collection. Creation grants
+the creator explicit admin access. To recover administration, use the
+Collection ID from its URL in the recovery form on the creation page.
+Recovery requires a separate grant to yourself before private content opens.
+
+Open **Collection settings** to edit descriptive details at manage level.
+Admins can change location and access, delegate or revoke a grant using
+the recipient's **Account** ID from **My session**, or archive the Collection.
+Grant another account admin access before removing the last administrator.
+The browser may display global admin links for up to 45 seconds after a
+change. Every administrative submission checks fresh UserInfo. If Login
+requests reauthorization, review the form and submit again.
+
+The web role can append audit events. Review them as the schema owner.
+The application currently serves no static Collection files. When enabling
+media or export publishing, supply the withdrawal function to `createApp`.
+It must remove all public paths for the given Collection before returning,
+throw on failure and share the Collection row lock with publishers.
 
 ### Back-Channel Logout
 

@@ -10,7 +10,7 @@ import { before, test } from 'node:test';
 import express from 'express';
 import { Client, Pool } from 'pg';
 import { startDatabase } from '../support/service.js';
-import { httpsFixture, login } from '../support/login.js';
+import { httpsFixture, login, grantWebAccess } from '../support/login.js';
 import { createApp } from '../dist/app.js';
 
 const renewal = { OIDC_ALLOW_RENEWAL: 'true', PARTNER_TOKEN_KEY: randomBytes(32).toString('base64url') };
@@ -27,14 +27,7 @@ before(async t => {
   owner = new Client({ connectionString: ownerUrl });
   await owner.connect();
   await owner.query(await readFile('db/demo.sql', 'utf8'));
-  await owner.query(`
-    GRANT SELECT ON public_collections, public_entries TO health_probe;
-    GRANT SELECT, INSERT, DELETE ON auth_transactions TO health_probe;
-    GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON partner_ended_sessions TO health_probe;
-    GRANT SELECT, INSERT, UPDATE (closing_at) ON partner_session_status TO health_probe;
-    GRANT SELECT, INSERT, UPDATE (locale) ON principals TO health_probe;
-    GRANT SELECT, INSERT, DELETE, UPDATE (recent_auth_time, additional_sids, last_activity, first_activity, refresh_ciphertext, access_token, access_expires_at) ON partner_sessions TO health_probe;
-  `);
+  await grantWebAccess(owner);
   db = new Pool({ connectionString: webUrl });
   const listen = await httpsFixture(t);
   primary = await login(listen, '127.0.0.2');

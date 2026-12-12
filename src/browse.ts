@@ -1,3 +1,4 @@
+import { covers } from './policy.js';
 import { parseBrowseQuery, browseQuery } from './browse-paths.js';
 import type { Sessions } from './sessions.js';
 import { render } from './render.js';
@@ -41,8 +42,18 @@ export function browse(db: Pool, sessions?: Sessions) {
     const accepted = req.acceptsLanguages(...locales);
     const fallback = locales.find(tag => tag === accepted) ?? 'en';
     let principal;
+    let canCreate = false;
     try {
       principal = await sessions?.use(req);
+      if (!cid && prefix && sessions && principal?.id) {
+        try {
+          canCreate = covers(await sessions.readSiteGrants(principal), 'admin');
+        } catch {
+          // Keep browsing during an issuer outage, but recheck local access
+          // in case logout or expiry won while we were waiting for Login.
+          principal = await sessions.use(req, 'background');
+        }
+      }
     } catch {
       const context = uiContext(prefix ?? mapped ?? fallback);
       res.status(503).send(templates.render('error.njk', { ...context, message: context.t.unavailable }));
@@ -74,14 +85,14 @@ export function browse(db: Pool, sessions?: Sessions) {
     let result;
     try {
       if (cid && eid) {
-        const entry = await findEntry(db, cid, eid);
+        const entry = await findEntry(db, cid, eid, principal?.id);
         const previewResult = entry && req.method === 'POST' ? preview(req.body) : null;
         res.status(!entry ? 404 : previewResult?.invalid ? 422 : 200).send(await entryPage(entry, previewResult, {
           ...context, signIn: entry && signIn, collection, destination, switches: switches(!entry),
         }));
         return;
       }
-      result = cid ? await findCollection(db, cid, page) : await listCollections(db, filters, page);
+      result = cid ? await findCollection(db, cid, page, principal?.id) : await listCollections(db, filters, page, principal?.id);
     } catch {
       res.status(503).send(templates.render('error.njk', { ...context, message: t.unavailable }));
       return;
@@ -99,7 +110,7 @@ export function browse(db: Pool, sessions?: Sessions) {
     res.status(missing ? 404 : 200).send(templates.render('browse.njk', {
       ...context,
       signIn: !missing && signIn, switches: switches(!!missing),
-      items, cid, missing, controls, total: listing?.total,
+      items, cid, missing, canCreate, controls, total: listing?.total,
       previous: page > 1 ? '/' + locale + '/' + collection + query(page - 1) : null,
       next: result.hasNext ? '/' + locale + '/' + collection + query(page + 1) : null,
     }));
@@ -114,7 +125,7 @@ export function browse(db: Pool, sessions?: Sessions) {
     });
   }, show);
   routes.get('/:locale' + entryPath + '/:field.:format', async (req, res) => {
-    res.set('Cache-Control', 'no-store');
+    res.set('Cache-Control', sessions ? 'private, no-store' : 'no-store');
     res.set('X-Content-Type-Options', 'nosniff');
     res.set('Content-Security-Policy', "default-src 'none'; sandbox");
     const { locale, cid, eid, field, format } = req.params;
@@ -125,7 +136,8 @@ export function browse(db: Pool, sessions?: Sessions) {
         (field !== 'sign' && field !== 'signtext') || (format !== 'svg' && format !== 'png')) {
       return res.status(404).type('text').send(t.noEntry);
     }
-    const value = (await findEntry(db, cid, eid))?.[field];
+    const principal = await sessions?.use(req, 'background');
+    const value = (await findEntry(db, cid, eid, principal?.id))?.[field];
     if (!value) return res.status(404).type('text').send(t.noEntry);
     const bytes = await render(field, value, format);
     if (!bytes) return res.status(503).type('text').send([t.noImage, t[field], value].join('\n'));

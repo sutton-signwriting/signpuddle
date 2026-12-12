@@ -1,3 +1,4 @@
+import type { Withdraw } from './administration.js';
 import { backchannelLogout } from './backchannel.js';
 import { browse } from './browse.js';
 import { configureLogin } from './login.js';
@@ -6,7 +7,8 @@ import { Sessions } from './sessions.js';
 import express from 'express';
 import type { Pool } from 'pg';
 
-export function createApp(db: Pool, env: NodeJS.ProcessEnv) {
+// No static Collection files exist until the media and export publishers are installed.
+export function createApp(db: Pool, env: NodeJS.ProcessEnv, withdraw: Withdraw = async () => {}) {
   const app = express();
 
   app.set('trust proxy', '127.0.0.1');
@@ -29,7 +31,7 @@ export function createApp(db: Pool, env: NodeJS.ProcessEnv) {
   if (registration && sessions) {
     void sessions.retryClosures();
     app.use(backchannelLogout(registration, sessions));
-    app.use(authentication(db, registration, sessions));
+    app.use(authentication(db, registration, sessions, withdraw));
   }
   app.use(browse(db, sessions));
   app.use((_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {

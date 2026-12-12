@@ -1,0 +1,366 @@
+import { findCollection } from '../dist/collections.js';
+import { chromium } from 'playwright';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { before, beforeEach, test } from 'node:test';
+import express from 'express';
+import { Client, Pool } from 'pg';
+import { createApp } from '../dist/app.js';
+import { startDatabase } from '../support/service.js';
+import { httpsFixture, login, grantWebAccess } from '../support/login.js';
+
+let origin, provider, owner, db, withdraw;
+const collection = '/en/collections/00000000-0000-4000-8000-000000000001';
+const entry = collection + '/entries/10000000-0000-4000-8000-000000000001';
+const get = (path, cookie = '') => fetch(origin + path, { headers: { cookie }, redirect: 'manual' });
+const location = response => response.headers.get('location');
+const post = (path, cookie, data, source = origin) => fetch(origin + path, {
+  method: 'POST', redirect: 'manual', headers: { cookie, origin: source }, body: new URLSearchParams(data),
+});
+const globalAdmin = { role: 'admin', site: 'synthetic.test', scope: 'global' };
+
+before(async t => {
+  t.after(() => owner?.end());
+  t.after(() => db?.end());
+  const { ownerUrl, webUrl } = await startDatabase(t);
+  execFileSync(process.execPath, ['dist/migrate.js'], { env: { DATABASE_URL: ownerUrl } });
+  owner = new Client({ connectionString: ownerUrl });
+  await owner.connect();
+  await grantWebAccess(owner);
+  db = new Pool({ connectionString: webUrl });
+  const listen = await httpsFixture(t);
+  provider = await login(listen, '127.0.0.2');
+  const app = express();
+  origin = await listen('127.0.0.1', app);
+  app.use(createApp(db, {
+    SIGNPUDDLE_ORIGIN: origin, OIDC_ISSUER: provider.issuer, OIDC_SITE: 'synthetic.test',
+    OIDC_CLIENT_ID: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-secret',
+  }, id => withdraw(id)));
+});
+
+beforeEach(async () => {
+  for (const key of Object.keys(provider.response)) delete provider.response[key];
+  provider.response.profile = { site_grants: [] };
+  withdraw = async () => {};
+  await owner.query('TRUNCATE collections, principals CASCADE');
+  await owner.query(await readFile('db/demo.sql', 'utf8'));
+});
+
+async function finish(response, previous = '') {
+  assert.equal(response.status, 303);
+  const redirect = await fetch(location(response), { redirect: 'manual' });
+  const cookie = response.headers.get('set-cookie').split(';')[0] + '; ' + previous;
+  return fetch(location(redirect), { headers: { cookie }, redirect: 'manual' });
+}
+
+async function signIn(sub = randomUUID()) {
+  provider.response.claims = { sub };
+  provider.response.profile.sub = sub;
+  const done = await finish(await get('/auth/sign-in'));
+  assert.equal(done.status, 303);
+  const cookie = done.headers.getSetCookie().find(item => item.startsWith('__Host-signpuddle=')).split(';')[0];
+  const html = await (await get('/auth/session', cookie)).text();
+  const csrf = /name="csrf" value="([\w-]+)"/.exec(html)[1];
+  const id = /<bdi>([a-f0-9-]{36})<\/bdi>/.exec(html)[1];
+  return { cookie, id, csrf, sub };
+}
+
+test('Collection Grants scope private counts, filters, Entries, previews and images to the exact principal', async () => {
+  const { cookie, id } = await signIn();
+  await owner.query('UPDATE collections SET public_level=0 WHERE legacy_sgn=42');
+  await owner.query(`INSERT INTO collection_grants (collection_id, principal_id, level, grantor_id, origin)
+    SELECT id, $1, 1, $1, 'manual' FROM collections WHERE legacy_sgn=42`, [id]);
+  const other = await signIn();
+  for (const visitor of ['', other.cookie]) {
+    assert.doesNotMatch(await (await get('/en/', visitor)).text(), /Libras|Jardim/);
+    for (const path of [collection, entry, entry + '/sign.svg']) assert.equal((await get(path, visitor)).status, 404);
+    assert.equal((await post(entry + '/preview', visitor, {})).status, 404);
+  }
+  assert.match(await (await get('/en/?language=Libras', cookie)).text(), /Collections \(1\)[\s\S]+Entries \(1\)/);
+  assert.match(await (await get(collection, cookie)).text(), /Flor/);
+  assert.match(await (await get(entry, cookie)).text(), /A sample passage/);
+  assert.equal((await get(entry + '/sign.svg', cookie)).status, 200);
+  assert.equal((await post(entry + '/preview', cookie, {})).status, 422);
+  assert.equal((await get(entry.replace('000001/', '000003/'), cookie)).status, 404);
+  await owner.query('DELETE FROM collection_grants');
+  assert.equal((await get(entry + '/sign.svg', cookie)).status, 404);
+});
+
+const create = '/en/collections/new';
+test('the global creation link caches applicable Site Grants per session for at most 45 seconds', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60000 });
+  provider.response.profile.site_grants = [globalAdmin];
+  const { cookie, sub } = await signIn();
+  const link = /href="\/en\/collections\/new"/;
+  assert.match(await (await get('/en/', cookie)).text(), link);
+  provider.response.profile.site_grants = [];
+  const second = await signIn(sub);
+  assert.doesNotMatch(await (await get('/en/', second.cookie)).text(), link);
+  t.mock.timers.tick(44000);
+  assert.match(await (await get('/en/', cookie)).text(), link);
+  t.mock.timers.tick(1000);
+  assert.doesNotMatch(await (await get('/en/', cookie)).text(), link);
+});
+
+const metadata = { name: 'New signs', description: 'My dictionary', language: 'ASL', kind: 'dictionary', icon: '📘' };
+const creation = { ...metadata, country: 'US', region: 'US-CA', public_level: '0', registered_level: '0' };
+
+test('a global admin confirms recent authentication and creates a private Collection with an audited grant', async () => {
+  provider.response.profile.site_grants = [globalAdmin];
+  const { cookie, csrf, id } = await signIn();
+  const page = await (await get(create, cookie)).text();
+  assert.match(page, /Confirm recent sign-in/);
+  const step = await post(create, cookie, { csrf, ...creation });
+  assert.equal(new URL(location(step)).searchParams.get('max_age'), '900');
+  assert.equal(location(await finish(step, cookie)), create);
+  assert.match(await (await get(create, cookie)).text(), /name="country"/);
+  assert.equal((await post(create, cookie, { csrf, ...creation, region: 'BR-SP' })).status, 422);
+  assert.equal((await post(create, cookie, { csrf, ...creation, registered_level: '1' })).status, 422);
+  assert.equal((await post(create, cookie, { ...creation, csrf: 'invalid' })).status, 403);
+  assert.equal((await post(create, cookie, { csrf, ...creation }, 'https://other.test')).status, 403);
+  const response = await post(create, cookie, { csrf, ...creation });
+  assert.equal(response.status, 303);
+  const path = location(response);
+  assert.match(path, /^\/en\/collections\/[0-9a-f-]{36}$/);
+  assert.match(await (await get(path, cookie)).text(), /New signs/);
+  assert.equal((await get(path)).status, 404);
+  const { rows } = await owner.query('SELECT actor_id, action, revision, new_policy FROM audit_events');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].actor_id, id);
+  assert.equal(rows[0].revision, 1);
+  assert.equal(rows[0].new_policy.grant.level, 5);
+});
+
+async function confirmed() {
+  const actor = await signIn();
+  const { cookie, csrf } = actor;
+  const step = await post('/auth/step-up', cookie, { csrf });
+  assert.equal((await finish(step, cookie)).status, 303);
+  return actor;
+}
+
+test('fresh UserInfo overrides warm navigation, defers on outage and reauthorizes only an invalid token', async () => {
+  const response = provider.response;
+  response.profile.site_grants = [globalAdmin];
+  const { cookie, csrf, sub } = await confirmed();
+  const submit = () => post(create, cookie, { csrf, ...creation });
+  assert.equal((await get(create, cookie)).status, 200);
+  for (const grants of [[], [{ ...globalAdmin, site: 'other.test' }], [{ ...globalAdmin, role: 'manage' }],
+    [{ ...globalAdmin, scope: 'country', country: 'US' }]]) {
+    response.profile.site_grants = grants;
+    assert.equal((await submit()).status, 403);
+  }
+  response.profile.site_grants = [globalAdmin, null];
+  assert.equal((await submit()).status, 503);
+  response.profile = { sub: randomUUID(), site_grants: [globalAdmin] };
+  assert.equal((await submit()).status, 503);
+  response.profile.sub = sub;
+  response.userInfoUnavailable = true;
+  assert.equal((await submit()).status, 503);
+  assert.equal((await get(collection, cookie)).status, 200);
+  response.userInfoUnavailable = false;
+  response.invalidToken = true;
+  const challenge = await submit();
+  assert.equal(challenge.status, 303);
+  assert.equal(new URL(location(challenge)).searchParams.get('prompt'), 'none');
+  response.invalidToken = false;
+  assert.equal(location(await finish(challenge, cookie)), create);
+  assert.doesNotMatch(await (await get('/en/', cookie)).text(), /New signs/);
+  response.profile.site_grants = [];
+  assert.equal((await submit()).status, 403);
+});
+
+const hidden = collection.slice(0, -1) + '3';
+const revisionOf = html => /name="revision" value="(\d+)"/.exec(html)?.[1];
+test('global recovery requires an explicit fresh self-grant before any private content is disclosed', async () => {
+  const grants = provider.response.profile;
+  grants.site_grants = [{ ...globalAdmin, country: 'BR', scope: 'country' }];
+  const { cookie, csrf, id } = await confirmed();
+  const path = hidden + '/recover';
+  assert.equal((await get(path, cookie)).status, 404);
+  grants.site_grants = [{ ...globalAdmin, site: '*' }];
+  const step = await post('/auth/step-up', cookie, { csrf });
+  await finish(step, cookie);
+  assert.equal((await get(hidden, cookie)).status, 404);
+  assert.equal((await get(hidden + '/admin', cookie)).status, 404);
+  const prompt = await (await get(path, cookie)).text();
+  assert.doesNotMatch(prompt, /Private garden/);
+  const revision = revisionOf(prompt);
+  assert.equal(revision, '1');
+  grants.site_grants = [];
+  assert.equal((await post(path, cookie, { csrf, revision })).status, 404);
+  grants.site_grants = [globalAdmin];
+  assert.equal((await post(path, cookie, { csrf, revision })).status, 303);
+  assert.match(await (await get(hidden, cookie)).text(), /Private garden/);
+  assert.equal((await post(path, cookie, { csrf, revision })).status, 409);
+  const { rows: [event] } = await owner.query('SELECT * FROM audit_events');
+  assert.equal(event.action, 'recover');
+  assert.equal(event.new_policy.grant.principal_id, id);
+});
+
+async function createPrivate() {
+  provider.response.profile.site_grants = [globalAdmin];
+  const actor = await confirmed();
+  const result = await post(create, actor.cookie, { csrf: actor.csrf, ...creation });
+  assert.equal(result.status, 303);
+  provider.response.profile.site_grants = [];
+  const path = location(result);
+  const admin = path + '/admin';
+  const submit = async (data, revision) => {
+    provider.response.profile.sub = actor.sub;
+    revision ??= revisionOf(await (await get(admin, actor.cookie)).text());
+    return post(admin, actor.cookie, { csrf: actor.csrf, revision, ...data });
+  };
+  return { actor, path, admin, submit };
+}
+
+test('delegation is cumulative, local, revisioned and protects the last admin', async () => {
+  const { actor, path, admin, submit } = await createPrivate();
+  const other = await confirmed();
+  const grant = (account, level, revision) => submit({ action: 'grant', account, level }, revision);
+  assert.equal((await grant(actor.id, 4)).status, 409);
+  assert.equal((await grant(actor.id, 0)).status, 409);
+  assert.equal((await grant(other.id, 6)).status, 422);
+  assert.equal((await grant(other.id, 1, '1')).status, 303);
+  assert.equal((await grant(other.id, 0, '1')).status, 409);
+  for (let level = 1; level <= 5; level++) {
+    if (level > 1) assert.equal((await grant(other.id, level)).status, 303);
+    assert.equal((await get(hidden, other.cookie)).status, 404);
+    const page = await get(path, other.cookie);
+    assert.equal(page.status, 200);
+    assert.equal((await page.text()).includes(admin), level >= 4);
+    const settings = await get(admin, other.cookie);
+    assert.equal(settings.status, level >= 4 ? 200 : 403);
+    const html = await settings.text();
+    assert.equal(html.includes('name="account"'), level === 5);
+    if (level === 4) {
+      provider.response.profile.sub = other.sub;
+      const fields = { csrf: other.csrf, revision: revisionOf(html) };
+      assert.equal((await post(admin, other.cookie, { ...fields, action: 'grant', account: other.id, level: 5 })).status, 403);
+      assert.equal((await post(admin, other.cookie, { ...fields, action: 'metadata', ...metadata, name: 'Revised', public_level: 1 })).status, 303);
+      assert.equal((await get(path)).status, 404);
+      assert.match(await (await get(path, actor.cookie)).text(), /Revised/);
+    }
+  }
+  assert.equal((await grant(other.id, 0)).status, 303);
+  assert.equal((await get(path, other.cookie)).status, 404);
+  const { rows: [event] } = await owner.query('SELECT * FROM audit_events ORDER BY revision DESC LIMIT 1');
+  assert.equal(event.old_policy.grant.level, 5);
+  assert.equal(event.new_policy.grant.level, 0);
+});
+
+test('changing geography and defaults withdraws public files before restriction or archive and fails closed', async () => {
+  const { path, submit, actor } = await createPrivate();
+  const publish = { action: 'policy', country: 'BR', region: 'BR-SP', public_level: 1, registered_level: 3 };
+  const restrict = { ...publish, public_level: 0, registered_level: 0 };
+  assert.equal((await submit(publish)).status, 303);
+  assert.match(await (await get(path)).text(), /São Paulo/);
+  const calls = [];
+  withdraw = async id => {
+    calls.push([id, (await get(path)).status]);
+    throw Error('storage unavailable');
+  };
+  assert.equal((await submit(restrict)).status, 503);
+  assert.equal((await get(path)).status, 200);
+  withdraw = async id => { calls.push([id, (await get(path)).status]); };
+  assert.equal((await submit(restrict)).status, 303);
+  assert.equal((await get(path)).status, 404);
+  assert.equal((await submit(publish)).status, 303);
+  assert.equal((await submit({ action: 'archive' })).status, 303);
+  assert.equal((await get(path, actor.cookie)).status, 404);
+  assert.deepEqual(calls, Array(3).fill([path.split('/').at(-1), 200]));
+});
+
+test('geography, grant removal and logout during UserInfo prevent a stale write', async () => {
+  const { actor, submit, path } = await createPrivate();
+  const edit = { ...metadata, name: 'Stale edit', action: 'metadata' };
+  const cid = path.split('/').at(-1);
+  provider.response.onUserInfo = () => owner.query("UPDATE collections SET region='US-NY' WHERE id=$1", [cid]);
+  assert.equal((await submit(edit)).status, 409);
+  provider.response.onUserInfo = () => owner.query('UPDATE collection_grants SET level=1 WHERE collection_id=$1', [cid]);
+  assert.equal((await submit(edit)).status, 403);
+  await owner.query('UPDATE collection_grants SET level=5 WHERE collection_id=$1', [cid]);
+  provider.response.onUserInfo = () => post('/auth/sign-out', actor.cookie, { csrf: actor.csrf });
+  assert.equal((await submit(edit)).status, 401);
+  assert.equal((await get(path, actor.cookie)).status, 404);
+  delete provider.response.onUserInfo;
+  const again = await signIn(actor.sub);
+  assert.match(await (await get(path, again.cookie)).text(), /New signs/);
+});
+
+test('a confirmed session cannot commit after recent authentication or its token expires', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60000 });
+  const { submit, path } = await createPrivate();
+  const publish = { ...creation, action: 'policy', public_level: 1 };
+  withdraw = async () => t.mock.timers.tick(601000);
+  assert.equal((await submit(publish)).status, 303);
+  const challenge = await submit({ action: 'archive' });
+  assert.equal(challenge.status, 303);
+  assert.equal(new URL(location(challenge)).searchParams.get('prompt'), 'none');
+  assert.equal((await get(path)).status, 200);
+});
+
+test('a browser without JavaScript can create, publish and archive a Collection in Portuguese', async t => {
+  provider.response.profile.site_grants = [globalAdmin];
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false, locale: 'pt-BR' });
+  page.setDefaultTimeout(3000);
+  await page.goto(origin + '/pt-BR/');
+  const click = (role, name) => page.getByRole(role, { name, exact: true }).click();
+  await click('link', 'Entrar');
+  await click('link', 'Criar coleção');
+  await click('button', 'Confirmar início de sessão recente');
+  await page.getByLabel('Nome').fill('Minha coleção');
+  await page.getByLabel('Língua de sinais').fill('Libras');
+  await page.getByLabel('País').fill('BR');
+  await page.getByLabel('Região').fill('BR-SP');
+  await click('button', 'Criar coleção');
+  const url = new URL(page.url()).pathname;
+  assert.equal((await get(url)).status, 404);
+  await click('link', 'Configurações da coleção');
+  await page.getByLabel('Acesso público').selectOption('1');
+  await click('button', 'Salvar acesso');
+  assert.match(await (await get(url)).text(), /Minha coleção/);
+  await click('link', 'Configurações da coleção');
+  await click('button', 'Arquivar coleção');
+  assert.equal((await get(url)).status, 404);
+});
+
+test('an outage during recovery does not distinguish hidden from absent, and logout ends a private listing', async () => {
+  const { actor, path } = await createPrivate();
+  const { cookie, csrf } = actor;
+  provider.response.userInfoUnavailable = true;
+  const recover = url => post(url + '/recover', cookie, { csrf, revision: 1 });
+  const missing = await recover('/en/collections/' + randomUUID());
+  const secret = await recover(hidden);
+  assert.equal(secret.status, missing.status);
+  assert.equal(await secret.text(), await missing.text());
+  provider.response.userInfoUnavailable = false;
+  provider.response.onUserInfo = () => post('/auth/sign-out', cookie, { csrf });
+  const listing = await get('/en/', cookie);
+  assert.ok(!(await listing.text()).includes(path));
+});
+
+test('local access takes the highest applicable level and never crosses issuers or Collections', async () => {
+  const { actor, submit, path } = await createPrivate();
+  const cid = path.split('/').at(-1);
+  const other = await signIn();
+  const { rows: [foreign] } = await owner.query(`
+    INSERT INTO principals (issuer, subject) VALUES ('https://other.test',$1) RETURNING id
+  `, [actor.sub]);
+  const level = async (id, collectionId = cid) => (await findCollection(db, collectionId, 1, id)).items[0]?.level;
+  assert.equal(await level(foreign.id), undefined);
+  assert.equal((await submit({ action: 'grant', account: foreign.id, level: 5 })).status, 422);
+  assert.equal((await submit({ action: 'policy', ...creation, public_level: 1, registered_level: 2 })).status, 303);
+  assert.equal(await level(), 1);
+  assert.equal(await level(other.id), 2);
+  assert.equal(await level(actor.id), 5);
+  for (let n = 1; n <= 5; n++) {
+    assert.equal((await submit({ action: 'grant', account: other.id, level: n })).status, 303);
+    assert.equal(await level(other.id), [2, 2, 3, 4, 5][n - 1]);
+    assert.equal(await level(other.id, hidden.split('/').at(-1)), undefined);
+  }
+});

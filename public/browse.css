@@ -47,3 +47,17 @@ textarea {
 textarea[readonly] { user-select: all; }
 dt { font-weight: 600; }
 dd { margin: 0 0 1rem; white-space: pre-wrap; }
+input:not([type="hidden"]) {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  font: inherit;
+  font-weight: normal;
+  color: inherit;
+  margin-top: .3rem;
+  padding: .65rem;
+  border: 1px solid #708999;
+  border-radius: .5rem;
+}
+form .full { flex-basis: 100%; }
+button[value="archive"] { background: #912f20; margin-block: 1rem; }

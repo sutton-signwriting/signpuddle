@@ -1,3 +1,5 @@
+import type { Withdraw } from './administration.js';
+import { administration } from './admin.js';
 import { destination } from './browse-paths.js';
 import { parseCookie } from 'cookie';
 import { digest, sessionName, type Sessions } from './sessions.js';
@@ -20,7 +22,7 @@ function failure(res: Response, status: number) {
   res.status(status).send(templates.render('error.njk', { ...context, message }));
 }
 
-export function authentication(db: Pool, login: Login, sessions: Sessions) {
+export function authentication(db: Pool, login: Login, sessions: Sessions, withdraw: Withdraw) {
   const routes = Router({ strict: true, caseSensitive: true });
   routes.use(['/auth', '/signed-out'], (req, res, next) => {
     res.locals.locale = req.acceptsLanguages(...locales) || 'en';
@@ -80,6 +82,7 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
       [digest(state), digest(binding), login.issuer, login.clientId, login.callback, intent, nonce, verifier, path, sessionId]);
     res.cookie(bindingName, binding, { ...cookie, maxAge: 600_000 }).redirect(303, url.href);
   }
+  routes.use(administration(db, login, sessions, start, withdraw));
   routes.get('/auth/callback', async (req, res) => {
     const binding = parseCookie(req.headers.cookie ?? '')[bindingName];
     const url = new URL(login.callback);
@@ -114,7 +117,8 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     if (transaction.session_id) {
       const session = await sessions.use(req, 'background', { sessionId: transaction.session_id, authorization });
       if (!session?.id) return failure(res, 403);
-      return res.redirect(303, sessionPath);
+      // Only server-selected admin paths can override the session page.
+      return res.redirect(303, transaction.return_path === '/auth/session' ? sessionPath : transaction.return_path);
     }
     const session = await sessions.open(req, authorization);
     if (!session) return failure(res, 403);

@@ -116,9 +116,27 @@ export async function login(listen, host) {
     res.status(200).end();
   });
   app.get('/end', (req, res) => res.redirect(req.query.post_logout_redirect_uri));
-  app.get('/me', (req, res) => {
+  app.get('/me', async (req, res) => {
+    await response.onUserInfo?.();
+    if (response.invalidToken) return res.set('WWW-Authenticate', 'Bearer error="invalid_token"').sendStatus(401);
+    if (response.userInfoUnavailable) return res.sendStatus(503);
     if (!tokens.has(req.headers.authorization?.replace(/^Bearer /, ''))) return res.sendStatus(401);
-    res.json({ sub: subject, locale: 'pt-BR', ...response.profile });
+    res.json({ sub: subject, locale: 'pt-BR', site_grants: [], ...response.profile });
   });
   return { issuer, metadata, logoutToken, response, renewals, exchanges, revocations, rotate, get lastIssued() { return lastIssued; }, get signer() { return key.privateKey; } };
+}
+
+export async function grantWebAccess(owner) {
+  await owner.query(`
+    GRANT SELECT ON public_collections, public_entries TO health_probe;
+    GRANT SELECT ON collections, collection_grants, subdivisions, active_entries TO health_probe;
+    GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region, public_level, registered_level, policy_revision, archived_at) ON collections TO health_probe;
+    GRANT INSERT, UPDATE, DELETE ON collection_grants TO health_probe;
+    GRANT INSERT ON audit_events TO health_probe;
+    GRANT SELECT, INSERT, DELETE ON auth_transactions TO health_probe;
+    GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON partner_ended_sessions TO health_probe;
+    GRANT SELECT, INSERT, UPDATE (closing_at, grant_cache) ON partner_session_status TO health_probe;
+    GRANT SELECT, INSERT, UPDATE (locale) ON principals TO health_probe;
+    GRANT SELECT, INSERT, DELETE, UPDATE (recent_auth_time, additional_sids, last_activity, first_activity, refresh_ciphertext, access_token, access_expires_at) ON partner_sessions TO health_probe;
+  `);
 }

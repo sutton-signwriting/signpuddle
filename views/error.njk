@@ -8,6 +8,7 @@
 <body>
 <main>
   <h1 tabindex="-1" autofocus>{{ message }}</h1>
+  {% if signIn %}<a href="{{ signIn }}">{{ t.signIn }}</a>{% endif %}
   <a href="/{{ locale }}/">{{ t.browse }}</a>
 </main>
 </body>

@@ -43,7 +43,7 @@ export function configureLogin(env: NodeJS.ProcessEnv) {
     return config;
   };
   return {
-    issuer, clientId, origin, callback, signedOut, allowRenewal, tokenKey,
+    site, issuer, clientId, origin, callback, signedOut, allowRenewal, tokenKey,
     logoutPort: preset?.logoutPort ?? (Number(env.PORT) || undefined),
     configuration: () => pending ??= discover().catch(error => {
       pending = undefined;

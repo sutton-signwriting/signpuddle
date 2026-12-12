@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { tokenRevocation } from 'openid-client';
+import { siteGrants } from './policy.js';
+import { fetchUserInfo, tokenRevocation, WWWAuthenticateChallengeError } from 'openid-client';
 import { parseCookie } from 'cookie';
 import type { Request } from 'express';
 import type { Pool, PoolClient } from 'pg';
@@ -74,8 +75,80 @@ async function lockSid(db: PoolClient, sid: string) {
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [sid]);
 }
 
+export class SessionEnded extends Error {}
+export class ConfirmationRequired extends Error {}
+export class AuthorizationRequired extends Error {}
+type Actor = { sessionId: string; id: string };
+type GrantCache = { site: string; subject: string; grants: ReturnType<typeof siteGrants>; expiresAt: number };
+
 export class Sessions {
   constructor(private db: Pool, private login: Login) {}
+
+  private async actorSession(actor: Actor, db?: PoolClient) {
+    const { rows: [row] } = await (db ?? this.db).query<SessionRow & { grant_cache: GrantCache | null }>(`
+      SELECT s.*, p.subject, st.grant_cache FROM partner_sessions s
+      JOIN principals p ON s.principal_id=p.id JOIN partner_session_status st ON st.session_id=s.id
+      WHERE s.id=$1 AND s.principal_id=$2 AND p.issuer=$3 AND s.client_id=$4 AND st.closing_at IS NULL
+      ${db ? 'FOR UPDATE OF s' : ''}
+    `, [actor.sessionId, actor.id, this.login.issuer, this.login.clientId]);
+    if (!row || Math.floor(Date.now() / 1000) >= deadline(row)) throw new SessionEnded();
+    if (Date.now() >= row.access_expires_at.getTime()) throw new AuthorizationRequired();
+    return row;
+  }
+
+  private async currentGrants(row: SessionRow) {
+    const configuration = await this.login.configuration();
+    try {
+      const profile = await fetchUserInfo(configuration, row.access_token, row.subject);
+      return siteGrants(profile.site_grants, this.login.site);
+    } catch (error) {
+      if (error instanceof WWWAuthenticateChallengeError && error.status === 401 &&
+          error.cause.some(c => c.scheme === 'bearer' && c.parameters.error === 'invalid_token')) {
+        throw new AuthorizationRequired();
+      }
+      throw error;
+    }
+  }
+
+  async readSiteGrants(actor: Actor) {
+    const row = await this.actorSession(actor);
+    const { site } = this.login;
+    const { subject, grant_cache: cache } = row;
+    const at = Math.floor(Date.now() / 1000);
+    if (cache?.subject === subject && cache.site === site && at < cache.expiresAt) return cache.grants;
+    const expiresAt = Math.min(at + 45, deadline(row), seconds(row.access_expires_at));
+    const grants = await this.currentGrants(row);
+    return this.transaction(async db => {
+      const live = await this.actorSession(actor, db);
+      if (live.access_token !== row.access_token || live.subject !== subject) throw new SessionEnded();
+      const saved = await db.query(`UPDATE partner_session_status SET grant_cache=$2
+        WHERE session_id=$1 AND closing_at IS NULL`, [row.id, { site, subject, grants, expiresAt }]);
+      if (!saved.rowCount || Date.now() >= expiresAt * 1000) throw new SessionEnded();
+      return grants;
+    });
+  }
+
+  async privileged<T>(actor: Actor, change: (db: PoolClient, grants: ReturnType<typeof siteGrants>) => Promise<T>) {
+    const checked = await this.actorSession(actor);
+    if (!recent(checked.recent_auth_time, Math.floor(Date.now() / 1000))) throw new ConfirmationRequired();
+    // UserInfo must not hold session or Collection locks. Bind its result to
+    // the very same identity and credential when we reacquire the session.
+    const grants = await this.currentGrants(checked);
+    return this.transaction(async db => {
+      const live = await this.actorSession(actor, db);
+      if (live.subject !== checked.subject || live.access_token !== checked.access_token) throw new SessionEnded();
+      async function confirm(final: boolean) {
+        const at = await liveTime(db, live.id, final);
+        if (at === undefined || at >= deadline(live)) throw new SessionEnded();
+        if (at >= seconds(live.access_expires_at)) throw new AuthorizationRequired();
+        if (!recent(live.recent_auth_time, at)) throw new ConfirmationRequired();
+      }
+      await confirm(false);
+      const result = await change(db, grants);
+      await confirm(true);
+      return result;
+    });
+  }
 
   private sidBinding(sub: string, sid: string) {
     return [this.login.issuer, this.login.clientId, sub, sid];
@@ -269,7 +342,7 @@ export class Sessions {
         row.recent_auth_time = new Date(authorization.authTime * 1000);
         if (!recent(row.recent_auth_time, at)) return;
       }
-      if (!credential) {
+      if (!credential || authorization.intent === 'continue') {
         row.access_token = authorization.accessToken;
         row.access_expires_at = new Date(authorization.expiresAt * 1000);
       }
@@ -291,6 +364,9 @@ export class Sessions {
       row.first_activity = null;
     } else if (touch && row.refresh_ciphertext) {
       row.first_activity ??= new Date(at * 1000);
+    }
+    if (authorization) {
+      await db.query('UPDATE partner_session_status SET grant_cache=NULL WHERE session_id=$1', [row.id]);
     }
     const beforeSave = await liveTime(db, row.id, true);
     if (touch && beforeSave !== undefined && beforeSave < limit && at > seconds(row.last_activity)) {

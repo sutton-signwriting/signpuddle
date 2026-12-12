@@ -6,6 +6,7 @@ export type Field = typeof fields[number];
 export type Filters = Partial<Record<Field, string>>;
 
 type Collection = {
+  level: number;
   id: string;
   name: string;
   description: string;
@@ -18,24 +19,38 @@ type Collection = {
 };
 type Listing = Record<Field, string[]> & { total: number; items: Collection[] };
 
-export async function listCollections(db: Pool, filters: Filters, page: number) {
+// The anonymous deployment retains only SELECT on the two public views.
+// Signed-in reads join the current local policy in the same snapshot as the content.
+export function readScope(actor?: string) {
+  if (!actor) return `WITH visible AS (SELECT *, 1 AS level FROM public_collections WHERE $1::uuid IS NULL),
+    readable AS (SELECT * FROM public_entries)`;
+  return `WITH visible AS (
+    SELECT c.id, c.name, c.description, c.kind, c.icon, c.language, c.country, c.region, s.name AS region_name, a.level
+    FROM collection_access($1) a JOIN collections c USING (id)
+    LEFT JOIN subdivisions s ON (s.country, s.code)=(c.country, c.region) WHERE a.level >= 1
+  ), readable AS (
+    SELECT e.* FROM active_entries e JOIN visible v ON v.id=e.collection_id
+  )`;
+}
+
+export async function listCollections(db: Pool, filters: Filters, page: number, actor?: string) {
   const { rows: [result] } = await db.query<Listing>(`
-    WITH matches AS (
-      SELECT * FROM public_collections
-      WHERE ($1::text IS NULL OR country = $1)
-        AND ($2::text IS NULL OR region = $2)
-        AND ($3::text IS NULL OR language = $3)
-        AND ($4::text IS NULL OR kind = $4)
+    ${readScope(actor)}, matches AS (
+      SELECT * FROM visible
+      WHERE ($2::text IS NULL OR country = $2)
+        AND ($3::text IS NULL OR region = $3)
+        AND ($4::text IS NULL OR language = $4)
+        AND ($5::text IS NULL OR kind = $5)
     )
     SELECT (SELECT count(*)::integer FROM matches) AS total,
       ARRAY(SELECT row_to_json(item) FROM (
-        SELECT *, (SELECT count(*) FROM public_entries e WHERE e.collection_id=matches.id) AS entry_count FROM matches ORDER BY name, id LIMIT $5 OFFSET $6
+        SELECT *, (SELECT count(*) FROM readable e WHERE e.collection_id=matches.id) AS entry_count FROM matches ORDER BY name, id LIMIT $6 OFFSET $7
       ) item) AS items,
-      ARRAY(SELECT DISTINCT country FROM public_collections ORDER BY country) AS country,
-      ARRAY(SELECT DISTINCT region FROM public_collections WHERE region IS NOT NULL ORDER BY region) AS region,
-      ARRAY(SELECT DISTINCT language FROM public_collections ORDER BY language) AS language,
-      ARRAY(SELECT DISTINCT kind FROM public_collections ORDER BY kind) AS kind
-  `, [filters.country, filters.region, filters.language, filters.kind, pageSize, (page - 1) * pageSize]);
+      ARRAY(SELECT DISTINCT country FROM visible ORDER BY country) AS country,
+      ARRAY(SELECT DISTINCT region FROM visible WHERE region IS NOT NULL ORDER BY region) AS region,
+      ARRAY(SELECT DISTINCT language FROM visible ORDER BY language) AS language,
+      ARRAY(SELECT DISTINCT kind FROM visible ORDER BY kind) AS kind
+  `, [actor, filters.country, filters.region, filters.language, filters.kind, pageSize, (page - 1) * pageSize]);
   return { ...result, hasNext: page * pageSize < result.total };
 }
 
@@ -43,14 +58,15 @@ export function isUuid(id: string) {
   return /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id);
 }
 
-export async function findCollection(db: Pool, id: string, page: number) {
+export async function findCollection(db: Pool, id: string, page: number, actor?: string) {
   if (!isUuid(id)) return { items: [], hasNext: false };
   type Detail = Collection & { entry_count: number; entries: { id: string; terms: string[] }[] };
   const { rows } = await db.query<Detail>(`
-    SELECT c.*, (SELECT count(*)::int FROM public_entries WHERE collection_id=c.id) AS entry_count,
-      ARRAY(SELECT json_build_object('id', id, 'terms', terms) FROM public_entries
-        WHERE collection_id=c.id ORDER BY updated_at DESC, id DESC LIMIT $2 OFFSET $3) AS entries
-    FROM public_collections c WHERE c.id=$1
-  `, [id, pageSize, (page - 1) * pageSize]);
+    ${readScope(actor)}
+    SELECT c.*, (SELECT count(*)::int FROM readable WHERE collection_id=c.id) AS entry_count,
+      ARRAY(SELECT json_build_object('id', id, 'terms', terms) FROM readable
+        WHERE collection_id=c.id ORDER BY updated_at DESC, id DESC LIMIT $3 OFFSET $4) AS entries
+    FROM visible c WHERE c.id=$2
+  `, [actor, id, pageSize, (page - 1) * pageSize]);
   return { items: rows, hasNext: page * pageSize < rows[0]?.entry_count };
 }

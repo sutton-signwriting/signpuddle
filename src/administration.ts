@@ -1,0 +1,126 @@
+import { isUuid } from './collections.js';
+import type { Pool, PoolClient } from 'pg';
+import { validPlace } from './policy.js';
+
+export class AdminError extends Error {
+  constructor(readonly status: number, readonly lastAdmin = false) { super(); }
+}
+
+type Form = Record<string, string>;
+
+export function metadata(form: Form) {
+  const name = form.name?.trim();
+  const language = form.language?.trim();
+  const { kind, icon, description = '' } = form;
+  if (!name || name.length > 200 || !language || language.length > 100 || /\p{Cc}/u.test(language) ||
+      description.length > 4000 || !['dictionary', 'literature', 'encyclopedia'].includes(kind) ||
+      !['📘', '📚', '🌐'].includes(icon)) throw new AdminError(422);
+  return { name, description, kind, icon, language };
+}
+
+export function policy(form: Form) {
+  const { country, region, public_level, registered_level } = form;
+  if (!validPlace(country, region || null) || !/^[01]$/.test(public_level) ||
+      !/^[0-3]$/.test(registered_level) || (public_level === '0' && registered_level !== '0')) throw new AdminError(422);
+  return { country, region: region || null, public_level: Number(public_level), registered_level: Number(registered_level) };
+}
+
+export async function audit(db: PoolClient, actor: string, cid: string, action: string,
+  revision: number, before: object | null, after: object) {
+  await db.query(`INSERT INTO audit_events (actor_id, collection_id, action, revision, old_policy, new_policy)
+    VALUES ($1,$2,$3,$4,$5,$6)`, [actor, cid, action, revision, before, after]);
+}
+
+export async function createCollection(db: PoolClient, actor: string, form: Form) {
+  const details = metadata(form);
+  const access = policy(form);
+  const { rows: [created] } = await db.query<{ id: string }>(`
+    INSERT INTO collections (name, description, kind, icon, language, country, region, public_level, registered_level, published)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,true) RETURNING id
+  `, [details.name, details.description, details.kind, details.icon, details.language,
+    access.country, access.region, access.public_level, access.registered_level]);
+  await db.query(`INSERT INTO collection_grants (collection_id, principal_id, level, grantor_id, origin)
+    VALUES ($1,$2,5,$2,'creation')`, [created.id, actor]);
+  await audit(db, actor, created.id, 'create', 1, null,
+    { ...details, ...access, grant: { principal_id: actor, level: 5 } });
+  return created.id;
+}
+
+type Stored = ReturnType<typeof metadata> & ReturnType<typeof policy> & {
+  id: string; policy_revision: number; level: number;
+};
+
+export async function loadPolicy(db: Pool | PoolClient, cid: string, actor: string) {
+  const { rows: [item] } = await db.query<Stored>(`
+    SELECT c.*, a.level FROM collections c JOIN collection_access($2) a USING (id)
+    WHERE c.id=$1`, [cid, actor]);
+  return item as Stored | undefined;
+}
+
+export async function lockPolicy(db: PoolClient, previous: Stored, actor: string, revision: string) {
+  await db.query('SELECT id FROM collections WHERE id=$1 FOR UPDATE', [previous.id]);
+  // Use a new snapshot for grants after waiting behind another administrator.
+  const item = await loadPolicy(db, previous.id, actor);
+  if (!item) throw new AdminError(404);
+  if (String(item.policy_revision) !== revision || item.policy_revision !== previous.policy_revision ||
+      item.country !== previous.country || item.region !== previous.region) throw new AdminError(409);
+  return item;
+}
+
+export async function changeGrant(db: PoolClient, item: Stored, actor: string,
+  target: string, level: number, action: string) {
+  const { rows: [prior] } = await db.query(`
+    SELECT principal_id, level FROM collection_grants WHERE collection_id=$1 AND principal_id=$2
+  `, [item.id, target]);
+  if (prior?.level === 5 && level < 5) {
+    const admins = await db.query(`SELECT 1 FROM collection_grants
+      WHERE collection_id=$1 AND level=5 AND principal_id<>$2`, [item.id, target]);
+    if (!admins.rowCount) throw new AdminError(409, true);
+  }
+  if (level === 0) {
+    if (!prior) throw new AdminError(422);
+    await db.query('DELETE FROM collection_grants WHERE collection_id=$1 AND principal_id=$2', [item.id, target]);
+  } else await db.query(`INSERT INTO collection_grants (collection_id, principal_id, level, grantor_id, origin)
+    VALUES ($1,$2,$3,$4,$5) ON CONFLICT (collection_id, principal_id)
+    DO UPDATE SET level=excluded.level, grantor_id=excluded.grantor_id, origin=excluded.origin, changed_at=clock_timestamp()
+  `, [item.id, target, level, actor, action]);
+  await db.query('UPDATE collections SET policy_revision=policy_revision+1 WHERE id=$1', [item.id]);
+  await audit(db, actor, item.id, action, item.policy_revision + 1, { grant: prior ?? null },
+    { grant: { principal_id: target, level } });
+}
+
+export function requireLevel(item: Stored, minimum: number) {
+  if (item.level < minimum) throw new AdminError(item.level ? 403 : 404);
+}
+
+export type Withdraw = (collectionId: string) => Promise<void>;
+
+export async function administer(db: PoolClient, item: Stored, actor: string, issuer: string, form: Form, withdraw: Withdraw) {
+  requireLevel(item, form.action === 'metadata' ? 4 : 5);
+  if (form.action === 'grant') {
+    if (!form.account || !isUuid(form.account) || !/^[0-5]$/.test(form.level)) throw new AdminError(422);
+    const target = await db.query('SELECT id FROM principals WHERE id=$1 AND issuer=$2', [form.account, issuer]);
+    if (!target.rowCount) throw new AdminError(422);
+    return changeGrant(db, item, actor, target.rows[0].id, Number(form.level), 'grant');
+  }
+  if (form.action === 'policy' || form.action === 'archive') {
+    const { country, region, public_level, registered_level } = item;
+    const previous = { country, region, public_level, registered_level };
+    const archive = form.action === 'archive';
+    const next = archive ? previous : policy(form);
+    // The locked Collection serializes public file switches and withdrawal.
+    // A failed withdrawal aborts the transaction before visibility changes.
+    if (public_level && (archive || !next.public_level)) await withdraw(item.id);
+    await db.query(`UPDATE collections SET country=$2, region=$3, public_level=$4, registered_level=$5,
+      policy_revision=policy_revision+1, archived_at=CASE WHEN $6 THEN clock_timestamp() END WHERE id=$1`,
+      [item.id, next.country, next.region, next.public_level, next.registered_level, archive]);
+    return audit(db, actor, item.id, form.action, item.policy_revision + 1, previous, { ...next, archived: archive });
+  }
+  if (form.action !== 'metadata') throw new AdminError(422);
+  const details = metadata(form);
+  await db.query(`UPDATE collections SET name=$2, description=$3, kind=$4, icon=$5, language=$6,
+    policy_revision=policy_revision+1 WHERE id=$1`,
+    [item.id, details.name, details.description, details.kind, details.icon, details.language]);
+  const { name, description, kind, icon, language } = item;
+  await audit(db, actor, item.id, 'metadata', item.policy_revision + 1, { name, description, kind, icon, language }, details);
+}
