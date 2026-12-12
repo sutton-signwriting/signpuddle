@@ -1,9 +1,6 @@
 {
   "name": "signpuddle",
   "version": "1.0.0",
-  "directories": {
-    "doc": "docs"
-  },
   "scripts": {
     "test": "npm run build && node --test",
     "build": "tsc",

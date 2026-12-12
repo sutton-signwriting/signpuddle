@@ -35,17 +35,23 @@ test('GET /healthz reports PostgreSQL health over loopback', { timeout: 120_000 
 
   const container = await docker(
     'run', '--detach', '--publish', `127.0.0.1:${dbPort}:5432`,
-    '--env', 'POSTGRES_USER=health_test',
-    '--env', 'POSTGRES_PASSWORD=synthetic-password',
+    '--env', 'POSTGRES_DB=health_test',
+    '--env', 'POSTGRES_PASSWORD=synthetic-admin-password',
     'postgres:17',
   );
   t.after(() => docker('rm', '--force', '--volumes', container));
   await waitForPostgres(container);
+  await docker(
+    'exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'health_test',
+    '-c', "CREATE ROLE health_probe LOGIN PASSWORD 'synthetic-probe-password'",
+    '-c', 'REVOKE CONNECT ON DATABASE health_test FROM PUBLIC',
+    '-c', 'GRANT CONNECT ON DATABASE health_test TO health_probe',
+  );
 
   const service = spawn(process.execPath, ['dist/server.js'], {
     env: {
       PORT: '0',
-      DATABASE_URL: `postgres://health_test:synthetic-password@127.0.0.1:${dbPort}/health_test`,
+      DATABASE_URL: `postgres://health_probe:synthetic-probe-password@127.0.0.1:${dbPort}/health_test`,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
