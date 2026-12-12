@@ -1,3 +1,4 @@
+import { browse } from './browse.js';
 import express from 'express';
 import { Pool } from 'pg';
 
@@ -35,6 +36,12 @@ app.get('/healthz', async (_request, response) => {
     return;
   }
   response.status(200).json({ status: 'ok' });
+});
+
+app.use('/assets', express.static('public'));
+app.use(browse(db));
+app.use((_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  res.status(503).send("Service unavailable");
 });
 
 const server = app.listen(port, host, (error) => {

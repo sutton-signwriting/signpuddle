@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="{{ locale }}" dir="{{ dir }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/assets/browse.css">
+  <title>{% if missing %}{{ t.missing }}{% elif cid %}{{ items[0].name }}{% else %}{{ t.collections }}{% endif %} · SignPuddle</title>
+</head>
+<body>
+<header><a href="/{{ locale }}/">SignPuddle</a>
+  <nav>
+    {% for link in switches %}
+    <a href="{{ link.href }}" hreflang="{{ link.tag }}" lang="{{ link.tag }}" dir="auto"{% if link.tag == locale %} aria-current="page"{% endif %}>{{ link.name }}</a>
+    {% endfor %}
+  </nav>
+</header>
+<main>
+  {% if cid %}<a href="/{{ locale }}/">{{ t.browse }}</a>{% endif %}
+  {% if missing %}<h1>{{ t.missing }}</h1>
+  {% elif not cid %}<h1>{{ t.collections }} ({{ total }})</h1>
+  <form method="get">
+    {% for control in controls %}
+    <label>{{ t[control.field] }}
+      <select name="{{ control.field }}">
+        <option value="">{{ t.all }}</option>
+        {% for option in control.options %}
+        <option value="{{ option.value }}"{% if control.selected == option.value %} selected{% endif %}>{{ option.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endfor %}
+    <button>{{ t.filter }}</button>
+  </form>
+  {% endif %}
+  <section{% if not cid %} class="grid"{% endif %}>
+  {% for item in items %}
+  <article>
+    {% if cid %}<h1>{{ item.icon }} <bdi>{{ item.name }}</bdi></h1>
+    {% else %}<h2><a href="/{{ locale }}/collections/{{ item.id }}">{{ item.icon }} <bdi>{{ item.name }}</bdi></a></h2>{% endif %}
+    <p>{{ item.place }}{% if item.region %} · <bdi>{{ item.region_name }}</bdi>{% endif %}</p>
+    <p>{{ t[item.kind] }} · <bdi>{{ item.language }}</bdi></p>
+    <p><bdi>{{ item.description }}</bdi></p>
+  </article>
+  {% endfor %}
+  </section>
+  {% if not cid %}
+  <nav>
+    {% if previous %}<a rel="prev" href="{{ previous }}">{{ t.previous }}</a>{% endif %}
+    {% if next %}<a rel="next" href="{{ next }}">{{ t.next }}</a>{% endif %}
+  </nav>
+  {% endif %}
+</main>
+</body>
+</html>

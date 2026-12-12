@@ -5,7 +5,8 @@
     "test": "npm run build && node --test",
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "start": "node dist/server.js"
+    "start": "node dist/server.js",
+    "migrate": "node dist/migrate.js"
   },
   "private": true,
   "type": "module",
@@ -14,12 +15,15 @@
   },
   "dependencies": {
     "express": "^5.3.0",
+    "nunjucks": "^3.2.4",
     "pg": "^8.23.1"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
     "@types/node": "^22.20.8",
+    "@types/nunjucks": "^3.2.7",
     "@types/pg": "^8.23.1",
+    "playwright": "^1.66.0",
     "typescript": "^5.9.3"
   }
 }
