@@ -6,6 +6,8 @@
 
 **Status:** resolved
 
+**Model used:** `gpt-6.2-sol` (reasoning effort: low, `-p quick`)
+
 **Model tier recommendation:** quick
 
 **Spec:** [Service boundaries](../../../docs/spec.md#service-boundaries)
