@@ -9,7 +9,7 @@ import { startDatabase } from '../support/service.js';
 import { httpsFixture, login } from '../support/login.js';
 import { createApp } from '../dist/app.js';
 
-let origin, otherOrigin, primary, second;
+let origin, otherOrigin, primary, second, owner, db;
 const collection = '/ar/collections/00000000-0000-4000-8000-000000000001';
 const get = (path, cookie = '') => fetch(origin + path, { headers: { cookie }, redirect: 'manual' });
 const location = response => response.headers.get('location');
@@ -17,7 +17,6 @@ const location = response => response.headers.get('location');
 before(async t => {
   t.after(() => owner?.end());
   t.after(() => db?.end());
-  let owner, db;
   const { ownerUrl, webUrl } = await startDatabase(t);
   execFileSync(process.execPath, ['dist/migrate.js'], { env: { DATABASE_URL: ownerUrl } });
   owner = new Client({ connectionString: ownerUrl });
@@ -253,8 +252,82 @@ test('session access ends at the first token, idle or original authentication de
     assert.equal((await get('/auth/session', cookie)).status, 401);
   }
   t.mock.timers.setTime((now + 7199) * 1000);
+  for (const path of ['/auth/session', '/en/']) {
+    const head = await fetch(origin + path, { method: 'HEAD', headers: { cookie: idle } });
+    assert.equal(head.status, 200);
+    const prefetch = await fetch(origin + path, { headers: { cookie: idle, 'sec-purpose': 'prefetch' } });
+    assert.equal(prefetch.status, 200);
+  }
   assert.equal((await get('/auth/session', active)).status, 200);
   t.mock.timers.setTime((now + 7200) * 1000);
   assert.equal((await get('/auth/session', idle)).status, 401);
   assert.equal((await get('/auth/session', active)).status, 200);
+});
+
+test('an expired browser can sign in again or finish signing out after local cleanup', async t => {
+  const cookie = sessionCookie(await (await authorize()).finish());
+  const old = await (await get('/auth/session', cookie)).text();
+  const token = /name="csrf" value="([\w-]+)"/.exec(old)[1];
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 601_000 });
+  await (await authorize()).finish();
+  const expired = await get('/auth/session', cookie);
+  assert.equal(expired.status, 401);
+  const page = await expired.text();
+  assert.match(page, /href="\/auth\/sign-in"/);
+  assert.match(page, /action="\/auth\/sign-out"/);
+  assert.doesNotMatch(page, /<bdi>/);
+  const end = await fetch(origin + '/auth/sign-out', {
+    method: 'POST', headers: { cookie, origin }, redirect: 'manual',
+    body: new URLSearchParams({ csrf: token }),
+  });
+  assert.equal(end.status, 303);
+  assert.equal(new URL(location(end)).origin, primary.issuer);
+  assert.match(end.headers.get('set-cookie'), /^__Host-signpuddle=;/);
+});
+
+test('a session storage failure produces a private localized browse error', async () => {
+  const cookie = sessionCookie(await (await authorize()).finish());
+  await owner.query('REVOKE SELECT ON partner_sessions FROM health_probe');
+  try {
+    const result = await get(collection, cookie);
+    assert.equal(result.status, 503);
+    assert.equal(result.headers.get('cache-control'), 'private, no-store');
+    assert.match(await result.text(), /الخدمة غير متاحة/);
+    assert.equal((await get(collection)).status, 200);
+  } finally {
+    await owner.query('GRANT SELECT ON partner_sessions TO health_probe');
+  }
+});
+
+test('a request waiting for the session lock cannot use an expired token', async () => {
+  primary.response.expiresIn = 2;
+  const cookie = sessionCookie(await (await authorize()).finish());
+  delete primary.response.expiresIn;
+  assert.equal((await get('/auth/session', cookie)).status, 200);
+  await owner.query('BEGIN');
+  let request;
+  try {
+    await owner.query('SELECT id FROM partner_sessions FOR UPDATE');
+    request = get('/auth/session', cookie);
+    await owner.query('SELECT pg_sleep(2)');
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+  assert.equal((await request).status, 401);
+});
+
+test('startup checks the registered Nexus environment and requires a literal site and HTTPS issuer', () => {
+  const staging = { SIGNPUDDLE_ORIGIN: 'https://test.signpuddle.org', OIDC_CLIENT_SECRET: 'synthetic-secret' };
+  const independent = { ...staging, SIGNPUDDLE_ORIGIN: origin, OIDC_ISSUER: primary.issuer, OIDC_CLIENT_ID: 'synthetic' };
+  for (const registration of [
+    { ...staging, OIDC_CLIENT_SECRET: '' },
+    { ...staging, OIDC_ISSUER: 'https://login.signwriting.org' },
+    { ...staging, OIDC_CLIENT_ID: 'signpuddle' },
+    { ...staging, OIDC_SITE: 'signpuddle.org' },
+    { ...independent, OIDC_ISSUER: 'http://example.org' },
+    { ...independent, OIDC_SITE: '*' },
+    { ...independent, OIDC_SITE: ' synthetic.test' },
+  ]) {
+    assert.throws(() => createApp(db, registration), /Login registration/);
+  }
 });

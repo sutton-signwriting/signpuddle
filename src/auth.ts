@@ -1,3 +1,4 @@
+import { destination } from './browse-paths.js';
 import { parseCookie } from 'cookie';
 import { digest, sessionName, type Sessions } from './sessions.js';
 import { exchange, type Login } from './login.js';
@@ -6,32 +7,17 @@ import { Router, urlencoded, type ErrorRequestHandler, type Response } from 'exp
 import { rateLimit } from 'express-rate-limit';
 import * as oidc from 'openid-client';
 import type { Pool } from 'pg';
-import { locales, messages, type Locale } from './catalogs/v1/index.js';
+import { locales, uiContext, type Locale } from './catalogs/v1/index.js';
 
 const cookie = { secure: true, httpOnly: true, sameSite: 'lax', path: '/' } as const;
 const bindingName = '__Host-signpuddle-login';
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
-function destination(value: unknown) {
-  if (typeof value !== 'string' || value.length > 2048 || /[\\#\s]/.test(value)) return;
-  const [path, query] = value.split('?');
-  const locale = locales.find(tag => path.startsWith('/' + tag + '/'));
-  const route = locale ? path.slice(locale.length + 1) : path;
-  if (route !== '/' && !/^\/collections\/[a-f\d-]{36}(?:\/entries\/[a-f\d-]{36})?$/i.test(route)) return;
-  const params = new URLSearchParams(query);
-  for (const key of params.keys()) {
-    if (!['country', 'region', 'language', 'kind', 'page'].includes(key)) return;
-  }
-  return { locale, path: path + (params.size ? '?' + params : '') };
-}
-
 function failure(res: Response, status: number) {
   const locale: Locale = res.locals.locale ?? 'en';
-  const t = messages[locale];
-  const message = status === 503 ? t.unavailable : status === 401 ? t.signInRequired : t.authFailed;
-  res.status(status).send(templates.render('error.njk', {
-    locale, t, dir: locale === 'ar' ? 'rtl' : 'ltr', message,
-  }));
+  const context = uiContext(locale);
+  const message = status === 503 ? context.t.unavailable : context.t.authFailed;
+  res.status(status).send(templates.render('error.njk', { ...context, message }));
 }
 
 export function authentication(db: Pool, login: Login, sessions: Sessions) {
@@ -98,19 +84,18 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
       .redirect(303, target.locale ? target.path : '/' + session.locale + target.path);
   });
   routes.get('/auth/session', async (req, res) => {
-    const principal = await sessions.use(req, 'interactive');
-    if (!principal) return failure(res, 401);
+    const principal = await sessions.use(req);
     // A same-origin form POST must retain its Origin for the logout check.
     res.set('Referrer-Policy', 'same-origin');
-    const { id, locale } = principal;
-    res.send(templates.render('session.njk', {
-      id, locale, t: messages[locale], dir: locale === 'ar' ? 'rtl' : 'ltr', csrf: sessions.logoutToken(req),
+    res.status(principal ? 200 : 401).send(templates.render('session.njk', {
+      ...uiContext(principal?.locale ?? res.locals.locale),
+      id: principal?.id, signIn: !principal && '/auth/sign-in', csrf: sessions.logoutToken(req),
     }));
   });
   routes.post('/auth/sign-out', urlencoded({ extended: false, limit: '1kb' }), async (req, res) => {
     const token = sessions.logoutToken(req);
     if (req.get('origin') !== login.origin || !token || req.body?.csrf !== token) return failure(res, 403);
-    if (!await sessions.close(req)) return failure(res, 401);
+    await sessions.close(req);
     res.clearCookie(sessionName, cookie);
     const config = await login.configuration();
     res.redirect(303, oidc.buildEndSessionUrl(config, {

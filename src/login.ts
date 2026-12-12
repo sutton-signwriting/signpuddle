@@ -19,16 +19,16 @@ export function configureLogin(env: NodeJS.ProcessEnv) {
   const issuer = env.OIDC_ISSUER ?? preset?.issuer;
   const clientId = env.OIDC_CLIENT_ID ?? preset?.clientId;
   const site = env.OIDC_SITE ?? new URL(origin).hostname;
-  if (!httpsOrigin(issuer) || !clientId?.trim() || !site.trim() ||
+  if (!httpsOrigin(issuer) || !clientId?.trim() || !site || site !== site.trim() || site === '*' ||
       (preset && (issuer !== preset.issuer || clientId !== preset.clientId || site !== new URL(origin).hostname))) {
     throw Error('Invalid Login registration');
   }
   const callback = origin + '/auth/callback';
   const signedOut = origin + '/signed-out';
   let pending: Promise<oidc.Configuration> | undefined;
-  async function discover() {
-    const config = await oidc.discovery(new URL(issuer!), clientId!, {
-      site, redirect_uris: [callback], post_logout_redirect_uris: [signedOut],
+  const discover = async () => {
+    const config = await oidc.discovery(new URL(issuer), clientId, {
+      site, token_endpoint_auth_method: 'client_secret_basic', redirect_uris: [callback], post_logout_redirect_uris: [signedOut],
       id_token_signed_response_alg: 'RS256', require_auth_time: true, [oidc.clockTolerance]: 0,
     }, oidc.ClientSecretBasic(secret), { timeout: 5, execute: [oidc.enableNonRepudiationChecks] });
     const metadata = config.serverMetadata();
@@ -38,7 +38,7 @@ export function configureLogin(env: NodeJS.ProcessEnv) {
       throw Error('Invalid Login discovery');
     }
     return config;
-  }
+  };
   return {
     issuer, clientId, origin, callback, signedOut,
     configuration: () => pending ??= discover().catch(error => {

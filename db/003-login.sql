@@ -1,5 +1,6 @@
 CREATE TABLE auth_transactions (
-  state_digest bytea PRIMARY KEY,
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  state_digest bytea NOT NULL UNIQUE,
   browser_digest bytea NOT NULL,
   issuer text NOT NULL,
   client_id text NOT NULL,
@@ -13,7 +14,8 @@ CREATE TABLE auth_transactions (
 CREATE INDEX auth_transactions_expiry ON auth_transactions (expires_at);
 
 CREATE TABLE partner_sessions (
-  handle_digest bytea PRIMARY KEY,
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  handle_digest bytea NOT NULL UNIQUE,
   principal_id uuid NOT NULL REFERENCES principals,
   client_id text NOT NULL,
   sid text NOT NULL,

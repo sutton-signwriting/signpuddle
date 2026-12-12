@@ -1,43 +1,18 @@
+import { parseBrowseQuery, browseQuery } from './browse-paths.js';
 import type { Sessions } from './sessions.js';
 import { render } from './render.js';
 import { findEntry, preview } from './entries.js';
-import { fields, findCollection, isUuid, listCollections, type Filters } from './collections.js';
+import { fields, findCollection, isUuid, listCollections } from './collections.js';
 import { Router, urlencoded, type RequestHandler } from 'express';
 import type { Pool } from 'pg';
 import nunjucks from 'nunjucks';
-import { languages, locales, messages, legacyUI } from './catalogs/v1/index.js';
+import { languages, locales, messages, legacyUI, uiContext } from './catalogs/v1/index.js';
 
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
 function place(country: string, locale: string) {
   const flag = Array.from(country, letter => String.fromCodePoint(127397 + letter.charCodeAt(0))).join('');
   return flag + ' ' + new Intl.DisplayNames(locale, { type: 'region' }).of(country);
-}
-
-function parseBrowseQuery(params: Record<string, unknown>) {
-  const filters: Filters = {};
-  const rules = {
-    country: /^[A-Z]{2}$/,
-    region: /^[A-Z]{2}-[A-Z0-9]{1,3}$/,
-    language: /^[^\p{Cc}]{1,100}$/u,
-    kind: /^(dictionary|literature|encyclopedia)$/,
-  };
-  let invalid = false;
-  for (const field of fields) {
-    const value = params[field];
-    if (value === undefined || value === '') continue;
-    if (typeof value === 'string' && rules[field].test(value)) filters[field] = value;
-    else invalid = true;
-  }
-  const page = params.page ?? '1';
-  if (typeof page !== 'string' || !/^[1-9]\d{0,7}$/.test(page)) invalid = true;
-  return { filters, page: invalid ? 1 : Number(page), invalid };
-}
-
-function browseQuery(filters: Filters, page: number) {
-  const params = new URLSearchParams(filters);
-  if (page > 1) params.set('page', String(page));
-  return params.size ? '?' + params : '';
 }
 
 async function entryPage(
@@ -55,8 +30,7 @@ export function browse(db: Pool, sessions?: Sessions) {
   const show: RequestHandler = async (req, res, next) => {
     const prefix = locales.find(tag => tag.toLowerCase() === String(req.params.locale).toLowerCase());
     if (req.params.locale && !prefix) return next();
-    const principal = await sessions?.use(req, 'interactive');
-    res.set('Cache-Control', principal ? 'private, no-store' : 'no-store');
+    res.set('Cache-Control', sessions ? 'private, no-store' : 'no-store');
     res.set('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     const cid = req.params.cid as string | undefined;
     const eid = req.params.eid as string | undefined;
@@ -65,9 +39,17 @@ export function browse(db: Pool, sessions?: Sessions) {
     const ui = req.query.ui;
     const mapped = typeof ui === 'string' && /^[1-9]\d*$/.test(ui) ? legacyUI[Number(ui)] : undefined;
     const accepted = req.acceptsLanguages(...locales);
-    const locale = prefix ?? mapped ?? principal?.locale ?? locales.find(tag => tag === accepted) ?? 'en';
-    const t = messages[locale];
-    const context = { signedIn: !!principal, locale, t, dir: locale === 'ar' ? 'rtl' : 'ltr' };
+    const fallback = locales.find(tag => tag === accepted) ?? 'en';
+    let principal;
+    try {
+      principal = await sessions?.use(req);
+    } catch {
+      const context = uiContext(prefix ?? mapped ?? fallback);
+      res.status(503).send(templates.render('error.njk', { ...context, message: context.t.unavailable }));
+      return;
+    }
+    const context = { signedIn: !!principal, ...uiContext(prefix ?? mapped ?? principal?.locale ?? fallback) };
+    const { locale, t } = context;
     if (res.locals.tooLarge) {
       res.status(413).send(templates.render('error.njk', { ...context, message: t.tooLarge }));
       return;

@@ -19,6 +19,15 @@ function preferredLocale(value = 'en') {
     locales.find(locale => locale === tag.split('-')[0]) ?? 'en';
 }
 
+function interactive(req: Request) {
+  if (req.method === 'HEAD') return false;
+  return !['purpose', 'sec-purpose', 'x-moz'].some(header => req.get(header)?.includes('prefetch'));
+}
+
+const matchesSession = `
+  s.handle_digest = $1 AND s.principal_id = p.id AND p.issuer = $2 AND s.client_id = $3
+`;
+
 export class Sessions {
   constructor(private db: Pool, private login: Login) {}
 
@@ -27,7 +36,7 @@ export class Sessions {
     const locale = preferredLocale(authorization.locale);
     const previous = handle(req);
     const value = randomBytes(32).toString('base64url');
-    await this.db.query(`
+    const result = await this.db.query(`
       WITH principal AS (
         INSERT INTO principals (issuer, subject, locale) VALUES ($1, $2, $3)
         ON CONFLICT (issuer, subject) DO UPDATE SET locale = excluded.locale RETURNING id
@@ -37,8 +46,10 @@ export class Sessions {
       INSERT INTO partner_sessions
         (handle_digest, principal_id, client_id, sid, signed_in_at, last_activity, access_token, access_expires_at)
       SELECT $6, id, $7, $8, to_timestamp($9), $5, $10, to_timestamp($11) FROM principal
+      WHERE clock_timestamp() < least(to_timestamp($11), to_timestamp($9) + interval '8 hours')
     `, [this.login.issuer, sub, locale, previous && digest(previous), new Date(Date.now()),
       digest(value), this.login.clientId, sid, authTime, accessToken, expiresAt]);
+    if (!result.rowCount) throw Error('Expired Login authorization');
     return { value, locale };
   }
 
@@ -47,29 +58,39 @@ export class Sessions {
     return value && digest('sign-out:' + value).toString('base64url');
   }
 
-  async close(req: Request) {
-    const value = handle(req);
-    if (!value) return false;
-    const result = await this.db.query(`
-      DELETE FROM partner_sessions s USING principals p
-      WHERE s.handle_digest=$1 AND s.principal_id=p.id AND p.issuer=$2 AND s.client_id=$3
-    `, [digest(value), this.login.issuer, this.login.clientId]);
-    return result.rowCount === 1;
+  private binding(value: string) {
+    return [digest(value), this.login.issuer, this.login.clientId];
   }
 
-  async use(req: Request, activity: 'interactive' | 'background') {
+  async close(req: Request) {
     const value = handle(req);
     if (!value) return;
-    const query = activity === 'interactive'
-      ? 'UPDATE partner_sessions s SET last_activity = greatest(last_activity, $4) FROM principals p'
-      : 'SELECT p.id, p.locale FROM partner_sessions s, principals p';
+    await this.db.query(`
+      DELETE FROM partner_sessions s USING principals p WHERE ${matchesSession}
+    `, this.binding(value));
+  }
+
+  async use(req: Request) {
+    const value = handle(req);
+    if (!value) return;
+    const touch = interactive(req);
+    // Materialize the locked row before sampling the database clock. Either
+    // the application or database clock can disallow an expired session.
     const { rows } = await this.db.query<{ id: string; locale: Locale }>(`
-      ${query}
-      WHERE s.handle_digest = $1 AND s.principal_id = p.id AND p.issuer = $2 AND s.client_id = $3
-        AND $4 < s.access_expires_at AND $4 < s.signed_in_at + interval '8 hours'
-        AND $4 < s.last_activity + interval '2 hours'
-      ${activity === 'interactive' ? 'RETURNING p.id, p.locale' : ''}
-    `, [digest(value), this.login.issuer, this.login.clientId, new Date(Date.now())]);
+      WITH selected AS MATERIALIZED (
+        SELECT s.id, s.principal_id, p.locale,
+          least(s.access_expires_at, s.signed_in_at + interval '8 hours',
+            s.last_activity + interval '2 hours') AS deadline
+        FROM partner_sessions s, principals p
+        WHERE ${matchesSession}
+        ${touch ? 'FOR UPDATE OF s' : ''}
+      ), live AS (
+        SELECT * FROM selected WHERE greatest(clock_timestamp(), $4::timestamptz) < deadline
+      )
+      ${touch ? `UPDATE partner_sessions s SET last_activity = greatest(last_activity, clock_timestamp(), $4)
+        FROM live WHERE s.id = live.id RETURNING live.principal_id AS id, live.locale`
+        : 'SELECT principal_id AS id, locale FROM live'}
+    `, [...this.binding(value), new Date(Date.now())]);
     return rows[0];
   }
 }
