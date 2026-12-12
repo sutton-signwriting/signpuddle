@@ -56,10 +56,11 @@ export async function startService(t) {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const closed = once(service, 'close');
-  t.after(async () => {
-    service.kill();
+  async function shutdown() {
+    if (!service.killed) service.kill();
     await closed;
-  });
+  }
+  t.after(shutdown);
   let diagnostics = '';
   service.stderr.setEncoding('utf8').on('data', (chunk) => { diagnostics += chunk; });
 
@@ -71,8 +72,7 @@ export async function startService(t) {
   return {
     container, ownerUrl, origin: `http://127.0.0.1:${address[1]}`,
     async stop() {
-      service.kill();
-      await closed;
+      await shutdown();
       assert.equal(diagnostics.length, 0, 'Service should emit no connection details');
     },
   };

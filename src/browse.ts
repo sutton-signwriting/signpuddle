@@ -1,4 +1,4 @@
-import { fields, findCollection, listCollections, type Filters } from './collections.js';
+import { fields, findCollection, isCollectionId, listCollections, type Filters } from './collections.js';
 import { Router } from 'express';
 import type { Pool } from 'pg';
 import nunjucks from 'nunjucks';
@@ -11,55 +11,85 @@ function place(country: string, locale: string) {
   return flag + ' ' + new Intl.DisplayNames(locale, { type: 'region' }).of(country);
 }
 
+function parseBrowseQuery(params: Record<string, unknown>) {
+  const filters: Filters = {};
+  const rules = {
+    country: /^[A-Z]{2}$/,
+    region: /^[A-Z]{2}-[A-Z0-9]{1,3}$/,
+    language: /^[^\p{Cc}]{1,100}$/u,
+    kind: /^(dictionary|literature|encyclopedia)$/,
+  };
+  let invalid = false;
+  for (const field of fields) {
+    const value = params[field];
+    if (value === undefined || value === '') continue;
+    if (typeof value === 'string' && rules[field].test(value)) filters[field] = value;
+    else invalid = true;
+  }
+  const page = params.page ?? '1';
+  if (typeof page !== 'string' || !/^[1-9]\d{0,7}$/.test(page)) invalid = true;
+  return { filters, page: invalid ? 1 : Number(page), invalid };
+}
+
+function browseQuery(filters: Filters, page: number) {
+  const params = new URLSearchParams(filters);
+  if (page > 1) params.set('page', String(page));
+  return params.size ? '?' + params : '';
+}
+
 export function browse(db: Pool) {
   const routes = Router();
   routes.get(['/', '/collections/:cid', '/:locale/', '/:locale/collections/:cid'], async (req, res, next) => {
-    const locale = locales.find(tag => tag.toLowerCase() === String(req.params.locale).toLowerCase());
-    if (req.params.locale && !locale) return next();
+    const prefix = locales.find(tag => tag.toLowerCase() === String(req.params.locale).toLowerCase());
+    if (req.params.locale && !prefix) return next();
     res.set('Cache-Control', 'no-store');
     res.set('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     const cid = req.params.cid as string | undefined;
-    const filters: Filters = {};
-    for (const field of fields) {
-      const value = req.query[field];
-      if (typeof value === 'string' && value.length <= 100 && value.trim()) filters[field] = value;
-    }
-    const page = typeof req.query.page === 'string' && /^[1-9]\d{0,7}$/.test(req.query.page)
-      ? Number(req.query.page) : 1;
-    function query(n: number) {
-      const params = new URLSearchParams(filters);
-      if (n > 1) params.set('page', String(n));
-      return params.size ? '?' + params : '';
-    }
-    if (!locale) {
-      const ui = req.query.ui;
-      const mapped = typeof ui === 'string' && /^[1-9]\d*$/.test(ui) ? legacyUI[Number(ui)] : undefined;
-      const preferred = mapped || req.acceptsLanguages(...locales) || 'en';
-      const destination = cid ? 'collections/' + (/^[a-f0-9-]+$/i.test(cid) ? cid : 'missing') : query(page);
-      res.vary('Accept-Language').redirect('/' + preferred + '/' + destination);
+    const { filters, page, invalid } = parseBrowseQuery(cid ? {} : req.query);
+    const query = (n: number) => browseQuery(filters, n);
+    const ui = req.query.ui;
+    const mapped = typeof ui === 'string' && /^[1-9]\d*$/.test(ui) ? legacyUI[Number(ui)] : undefined;
+    const accepted = req.acceptsLanguages(...locales);
+    const locale = prefix ?? mapped ?? locales.find(tag => tag === accepted) ?? 'en';
+    const t = messages[locale];
+    const context = { locale, t, dir: locale === 'ar' ? 'rtl' : 'ltr' };
+    if (invalid) {
+      res.status(422).send(templates.render('error.njk', { ...context, message: t.invalid }));
       return;
     }
-    const t = messages[locale];
-    const result = cid ? { items: await findCollection(db, cid) } : await listCollections(db, filters, page);
-    const items = result.items;
-    for (const item of items) item.place = place(item.country, locale);
-    const controls = cid ? [] : fields.map(field => ({
+    const destination = cid ? 'collections/' + (isCollectionId(cid) ? cid : 'missing') : query(page);
+    const switchTo = cid && locales.find(tag => tag === req.query.switch);
+    if (!prefix || switchTo) {
+      res.vary('Accept-Language').redirect('/' + (switchTo || locale) + '/' + destination);
+      return;
+    }
+    let result;
+    try {
+      result = cid ? { items: await findCollection(db, cid) } : await listCollections(db, filters, page);
+    } catch {
+      res.status(503).send(templates.render('error.njk', { ...context, message: t.unavailable }));
+      return;
+    }
+    const items = result.items.map(item => ({ ...item, place: place(item.country, locale) }));
+    const listing = 'total' in result ? result : null;
+    const controls = !listing ? [] : fields.map(field => ({
       field, selected: filters[field],
-      options: result[field].map((value: string) => ({
+      options: listing[field].map(value => ({
         value, label: field === 'country' ? place(value, locale)
           : field === 'kind' ? t[value as keyof typeof t] : value,
       })),
     }));
     const missing = cid && !items.length;
     res.status(missing ? 404 : 200).send(templates.render('browse.njk', {
-      locale, t, dir: locale === 'ar' ? 'rtl' : 'ltr',
+      ...context,
       switches: locales.map(tag => ({
         tag, name: languages[tag],
-        href: '/' + tag + '/' + (cid && !missing ? 'collections/' + cid : query(page)),
+        // Relative links keep hidden and absent responses byte-identical.
+        href: missing ? '?switch=' + tag : '/' + tag + '/' + destination,
       })),
-      items, cid, missing, controls, total: result.total,
+      items, cid, missing, controls, total: listing?.total,
       previous: page > 1 ? '/' + locale + '/' + query(page - 1) : null,
-      next: result.hasNext ? '/' + locale + '/' + query(page + 1) : null,
+      next: listing?.hasNext ? '/' + locale + '/' + query(page + 1) : null,
     }));
   });
   return routes;

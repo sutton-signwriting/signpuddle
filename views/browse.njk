@@ -37,7 +37,7 @@
   <article>
     {% if cid %}<h1>{{ item.icon }} <bdi>{{ item.name }}</bdi></h1>
     {% else %}<h2><a href="/{{ locale }}/collections/{{ item.id }}">{{ item.icon }} <bdi>{{ item.name }}</bdi></a></h2>{% endif %}
-    <p>{{ item.place }}{% if item.region %} · <bdi>{{ item.region_name }}</bdi>{% endif %}</p>
+    <p><a href="/{{ locale }}/?country={{ item.country }}">{{ item.place }}</a>{% if item.region %} · <bdi>{{ item.region_name }}</bdi>{% endif %}</p>
     <p>{{ t[item.kind] }} · <bdi>{{ item.language }}</bdi></p>
     <p><bdi>{{ item.description }}</bdi></p>
   </article>

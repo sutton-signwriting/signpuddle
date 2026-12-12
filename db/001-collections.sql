@@ -13,7 +13,7 @@ CREATE TABLE collections (
   description text NOT NULL DEFAULT '',
   kind text NOT NULL CHECK (kind IN ('dictionary','literature','encyclopedia')),
   icon text NOT NULL CHECK (icon IN ('📘','📚','🌐')),
-  language text NOT NULL CHECK (btrim(language) <> ''),
+  language text NOT NULL CHECK (btrim(language) <> '' AND char_length(language) <= 100 AND language !~ '[[:cntrl:]]'),
   country text NOT NULL REFERENCES countries,
   region text,
   FOREIGN KEY (country, region) REFERENCES subdivisions,

@@ -35,6 +35,7 @@ test('only published public Collections appear and direct links escape metadata'
   assert.equal(browse.status, 200);
   const html = await browse.text();
   assert.match(html, /Collections \(2\)/);
+  assert.ok(html.includes('href="/en/?country=BR">🇧🇷 Brazil</a>'));
   assert.match(html, /🇧🇷 Brazil/);
   assert.match(html, /São Paulo/);
   assert.ok(html.includes(`href="/en/collections/${id}1"`));
@@ -90,6 +91,10 @@ test('visitors filter and switch interface locale without JavaScript', async (t)
   assert.equal(page.url(), origin + '/ar/collections/' + id + '1');
   assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
   assert.match(await page.locator('article').innerText(), /Libras/);
+  await page.goto(origin + '/en/collections/' + id + '3');
+  await page.locator('[hreflang="ar"]').click();
+  assert.equal(page.url(), origin + '/ar/collections/' + id + '3');
+  assert.match(await page.locator('h1').innerText(), /المجموعة غير موجودة/);
 });
 
 test('unprefixed visits negotiate locale and keep only browse parameters', async () => {
@@ -109,4 +114,35 @@ test('unprefixed visits negotiate locale and keep only browse parameters', async
   assert.match(filtered, /href="\/pt-BR\/\?country=BR&amp;page=2"/);
   assert.doesNotMatch(filtered, /secret/);
   assert.equal((await fetch(origin + '/en/healthz')).status, 404);
+});
+
+test('invalid filter submissions return localized errors without reflecting input', async () => {
+  for (const query of ['language=%00', 'country=US&country=BR', 'page=-1', 'kind=secret']) {
+    const response = await fetch(origin + '/pt-BR/?' + query);
+    assert.equal(response.status, 422);
+    const html = await response.text();
+    assert.match(html, /Filtros inválidos/);
+    assert.doesNotMatch(html, /secret/);
+  }
+});
+
+test('read failures return a localized 503 without diagnostics', async () => {
+  await owner.query('REVOKE SELECT ON public_collections FROM health_probe');
+  try {
+    const response = await fetch(origin + '/ar/');
+    assert.equal(response.status, 503);
+    const html = await response.text();
+    assert.match(html, /lang="ar" dir="rtl"/);
+    assert.match(html, /الخدمة غير متاحة/);
+    assert.doesNotMatch(html, /public_collections|health_probe/);
+  } finally {
+    await owner.query('GRANT SELECT ON public_collections TO health_probe');
+  }
+});
+
+test('stored sign languages fit the browse filter', async () => {
+  for (const language of ['x'.repeat(101), 'a\nb']) {
+    await assert.rejects(owner.query('UPDATE collections SET language=$1 WHERE legacy_sgn=42', [language]),
+      { code: '23514' });
+  }
 });

@@ -29,3 +29,4 @@ Use synthetic fixtures only. Keep real legacy records, credentials and hashes ou
 - Chromium with JavaScript disabled filtered in English, switched to pt-BR (the regional file omits the heading, so it inherited Portuguese), and opened the same Collection in RTL Arabic.
 - HTTP checks covered hidden and missing 404s, escaping, filter counts, tied names across pages, locale negotiation and unprefixed health. PostgreSQL rejected unknown and mismatched subdivisions.
 - Signed-in locale selection follows session integration in ticket 04. Live Nexus checks remain in ticket 23.
+- After review, all nine tests passed, including localized 422 and 503 errors, flag links, language constraints and preserving the hidden ID when switching locales on a 404.
