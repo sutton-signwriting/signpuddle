@@ -6,6 +6,8 @@
 
 **Status:** resolved
 
+**Model used:** `gpt-6.3-astra` (reasoning effort: high, `-p astra` — security-critical OIDC back-channel logout JWT validation and session revocation)
+
 **Model tier recommendation:** astra-high
 
 **Spec:** [Logout](../../../docs/spec.md#logout)
