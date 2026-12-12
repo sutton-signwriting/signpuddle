@@ -6,6 +6,8 @@
 
 **Status:** resolved
 
+**Model used:** `gpt-6.3-astra` (reasoning effort: high, `-p astra` — security-critical rotating refresh tokens and step-up confirmation)
+
 **Model tier recommendation:** astra-high
 
 **Spec:** [Lifetime and renewal](../../../docs/spec.md#lifetime-and-renewal)
