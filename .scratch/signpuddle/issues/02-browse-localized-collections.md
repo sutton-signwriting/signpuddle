@@ -6,6 +6,8 @@
 
 **Status:** resolved
 
+**Model used:** `gpt-6.3-astra` (reasoning effort: medium, default)
+
 **Model tier recommendation:** default
 
 **Spec:** [Browse and SignWriting](../../../docs/spec.md#browse-and-signwriting)
