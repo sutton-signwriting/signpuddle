@@ -12,12 +12,14 @@ import { startDatabase } from '../support/service.js';
 import { httpsFixture, login, grantWebAccess } from '../support/login.js';
 
 let origin, provider, owner, db, withdraw;
+let visitor = 0;
+const headers = cookie => ({ cookie, 'x-forwarded-for': '192.0.2.' + visitor });
 const collection = '/en/collections/00000000-0000-4000-8000-000000000001';
 const entry = collection + '/entries/10000000-0000-4000-8000-000000000001';
-const get = (path, cookie = '') => fetch(origin + path, { headers: { cookie }, redirect: 'manual' });
+const get = (path, cookie = '') => fetch(origin + path, { headers: headers(cookie), redirect: 'manual' });
 const location = response => response.headers.get('location');
 const post = (path, cookie, data, source = origin) => fetch(origin + path, {
-  method: 'POST', redirect: 'manual', headers: { cookie, origin: source }, body: new URLSearchParams(data),
+  method: 'POST', redirect: 'manual', headers: { ...headers(cookie), origin: source }, body: new URLSearchParams(data),
 });
 const globalAdmin = { role: 'admin', site: 'synthetic.test', scope: 'global' };
 
@@ -41,6 +43,7 @@ before(async t => {
 });
 
 beforeEach(async () => {
+  visitor++;
   for (const key of Object.keys(provider.response)) delete provider.response[key];
   provider.response.profile = { site_grants: [] };
   withdraw = async () => {};
@@ -166,7 +169,7 @@ test('fresh UserInfo overrides warm navigation, defers on outage and reauthorize
   assert.equal(challenge.status, 303);
   assert.equal(new URL(location(challenge)).searchParams.get('prompt'), 'none');
   response.invalidToken = false;
-  assert.equal(location(await finish(challenge, cookie)), create);
+  assert.equal(location(await finish(challenge, cookie)), create + '?continued=1');
   assert.doesNotMatch(await (await get('/en/', cookie)).text(), /New signs/);
   response.profile.site_grants = [];
   assert.equal((await submit()).status, 403);
@@ -189,12 +192,15 @@ test('global recovery requires an explicit fresh self-grant before any private c
   assert.doesNotMatch(prompt, /Private garden/);
   const revision = revisionOf(prompt);
   assert.equal(revision, '1');
+  // A confirmation form left open in another tab is never consent to self-grant.
+  assert.equal((await post(path, cookie, { csrf, revision })).status, 422);
+  assert.equal((await get(hidden, cookie)).status, 404);
   grants.site_grants = [];
-  assert.equal((await post(path, cookie, { csrf, revision })).status, 404);
+  assert.equal((await post(path, cookie, { csrf, revision, action: 'recover' })).status, 404);
   grants.site_grants = [globalAdmin];
-  assert.equal((await post(path, cookie, { csrf, revision })).status, 303);
+  assert.equal((await post(path, cookie, { csrf, revision, action: 'recover' })).status, 303);
   assert.match(await (await get(hidden, cookie)).text(), /Private garden/);
-  assert.equal((await post(path, cookie, { csrf, revision })).status, 409);
+  assert.equal((await post(path, cookie, { csrf, revision, action: 'recover' })).status, 409);
   const { rows: [event] } = await owner.query('SELECT * FROM audit_events');
   assert.equal(event.action, 'recover');
   assert.equal(event.new_policy.grant.principal_id, id);
@@ -223,6 +229,7 @@ test('delegation is cumulative, local, revisioned and protects the last admin', 
   assert.equal((await grant(actor.id, 4)).status, 409);
   assert.equal((await grant(actor.id, 0)).status, 409);
   assert.equal((await grant(other.id, 6)).status, 422);
+  assert.equal((await grant(other.id, 1, 'bad')).status, 422);
   assert.equal((await grant(other.id, 1, '1')).status, 303);
   assert.equal((await grant(other.id, 0, '1')).status, 409);
   for (let level = 1; level <= 5; level++) {
@@ -333,7 +340,7 @@ test('an outage during recovery does not distinguish hidden from absent, and log
   const { actor, path } = await createPrivate();
   const { cookie, csrf } = actor;
   provider.response.userInfoUnavailable = true;
-  const recover = url => post(url + '/recover', cookie, { csrf, revision: 1 });
+  const recover = url => post(url + '/recover', cookie, { csrf, revision: 1, action: 'recover' });
   const missing = await recover('/en/collections/' + randomUUID());
   const secret = await recover(hidden);
   assert.equal(secret.status, missing.status);
@@ -363,4 +370,72 @@ test('local access takes the highest applicable level and never crosses issuers 
     assert.equal(await level(other.id), [2, 2, 3, 4, 5][n - 1]);
     assert.equal(await level(other.id, hidden.split('/').at(-1)), undefined);
   }
+});
+
+test('a confirmation expiring behind a Collection lock prevents even the withdrawal step', async t => {
+  const now = Math.floor(Date.now() / 1000) + 60;
+  t.mock.timers.enable({ apis: ['Date'], now: now * 1000 });
+  const { submit, path } = await createPrivate();
+  assert.equal((await submit({ ...creation, action: 'policy', public_level: 1 })).status, 303);
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=to_timestamp($1)', [now - 900]);
+  let withdrawn = false;
+  withdraw = async () => { withdrawn = true; };
+  await owner.query('BEGIN');
+  let request;
+  try {
+    await owner.query('SELECT id FROM collections FOR UPDATE');
+    request = submit({ action: 'archive' });
+    for (let wait = 0; ; wait++) {
+      const blocked = await owner.query(`SELECT 1 FROM pg_stat_activity
+        WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))`);
+      if (blocked.rowCount) break;
+      assert.ok(wait < 150, 'The write should wait on the Collection');
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    t.mock.timers.tick(1000);
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+  const challenge = await request;
+  assert.equal(new URL(location(challenge)).searchParams.get('max_age'), '900');
+  assert.equal(withdrawn, false);
+  assert.equal((await get(path)).status, 200);
+});
+
+test('oversized administration responses retain the selected locale and no-store', async () => {
+  const response = await post('/pt-BR/collections/new', '', { description: 'X'.repeat(34000) });
+  assert.equal(response.status, 413);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  assert.match(await response.text(), /lang="pt-BR"/);
+});
+
+test('invalid navigation tokens get bound reauthorization without extending the idle clock on return', async t => {
+  const now = Math.floor(Date.now() / 1000) + 60;
+  t.mock.timers.enable({ apis: ['Date'], now: now * 1000 });
+  provider.response.profile.site_grants = [globalAdmin];
+  const { cookie } = await signIn();
+  provider.response.invalidToken = true;
+  const start = await get('/en/?country=BR', cookie);
+  assert.equal(start.status, 303);
+  assert.equal(new URL(location(start)).searchParams.get('prompt'), 'none');
+  provider.response.invalidToken = false;
+  t.mock.timers.tick(60000);
+  const callback = await finish(start, cookie);
+  const page = await get(location(callback), cookie);
+  const html = await page.text();
+  assert.match(html, /Create a Collection/);
+  assert.doesNotMatch(html, /Ocean stories/);
+  const { rows: [session] } = await owner.query('SELECT last_activity FROM partner_sessions');
+  assert.equal(session.last_activity.getTime(), now * 1000);
+});
+
+test('administrative confirmation shares the sign-in rate limit', async () => {
+  provider.response.profile.site_grants = [globalAdmin];
+  const { cookie, csrf } = await signIn();
+  for (let i = 0; i < 29; i++) {
+    const start = await post(create, cookie, { csrf });
+    assert.equal(start.status, 303);
+    await start.body.cancel();
+  }
+  assert.equal((await post(create, cookie, { csrf })).status, 429);
 });

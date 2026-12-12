@@ -23,12 +23,12 @@ type Listing = Record<Field, string[]> & { total: number; items: Collection[] };
 // Signed-in reads join the current local policy in the same snapshot as the content.
 export function readScope(actor?: string) {
   if (!actor) return `WITH visible AS (SELECT *, 1 AS level FROM public_collections WHERE $1::uuid IS NULL),
-    readable AS (SELECT * FROM public_entries)`;
+    readable AS NOT MATERIALIZED (SELECT * FROM public_entries)`;
   return `WITH visible AS (
     SELECT c.id, c.name, c.description, c.kind, c.icon, c.language, c.country, c.region, s.name AS region_name, a.level
     FROM collection_access($1) a JOIN collections c USING (id)
     LEFT JOIN subdivisions s ON (s.country, s.code)=(c.country, c.region) WHERE a.level >= 1
-  ), readable AS (
+  ), readable AS NOT MATERIALIZED (
     SELECT e.* FROM active_entries e JOIN visible v ON v.id=e.collection_id
   )`;
 }

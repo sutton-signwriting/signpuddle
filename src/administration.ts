@@ -1,6 +1,6 @@
 import { isUuid } from './collections.js';
 import type { Pool, PoolClient } from 'pg';
-import { validPlace } from './policy.js';
+import { levels, validPlace } from './policy.js';
 
 export class AdminError extends Error {
   constructor(readonly status: number, readonly lastAdmin = false) { super(); }
@@ -8,24 +8,27 @@ export class AdminError extends Error {
 
 type Form = Record<string, string>;
 
-export function metadata(form: Form) {
+export const kinds = ['dictionary', 'literature', 'encyclopedia'];
+export const icons = ['📘', '📚', '🌐'];
+
+function metadata(form: Form) {
   const name = form.name?.trim();
   const language = form.language?.trim();
   const { kind, icon, description = '' } = form;
   if (!name || name.length > 200 || !language || language.length > 100 || /\p{Cc}/u.test(language) ||
-      description.length > 4000 || !['dictionary', 'literature', 'encyclopedia'].includes(kind) ||
-      !['📘', '📚', '🌐'].includes(icon)) throw new AdminError(422);
+      description.length > 4000 || !kinds.includes(kind) ||
+      !icons.includes(icon)) throw new AdminError(422);
   return { name, description, kind, icon, language };
 }
 
-export function policy(form: Form) {
+function policy(form: Form) {
   const { country, region, public_level, registered_level } = form;
   if (!validPlace(country, region || null) || !/^[01]$/.test(public_level) ||
       !/^[0-3]$/.test(registered_level) || (public_level === '0' && registered_level !== '0')) throw new AdminError(422);
   return { country, region: region || null, public_level: Number(public_level), registered_level: Number(registered_level) };
 }
 
-export async function audit(db: PoolClient, actor: string, cid: string, action: string,
+async function audit(db: PoolClient, actor: string, cid: string, action: string,
   revision: number, before: object | null, after: object) {
   await db.query(`INSERT INTO audit_events (actor_id, collection_id, action, revision, old_policy, new_policy)
     VALUES ($1,$2,$3,$4,$5,$6)`, [actor, cid, action, revision, before, after]);
@@ -40,20 +43,25 @@ export async function createCollection(db: PoolClient, actor: string, form: Form
   `, [details.name, details.description, details.kind, details.icon, details.language,
     access.country, access.region, access.public_level, access.registered_level]);
   await db.query(`INSERT INTO collection_grants (collection_id, principal_id, level, grantor_id, origin)
-    VALUES ($1,$2,5,$2,'creation')`, [created.id, actor]);
+    VALUES ($1,$2,$3,$2,'creation')`, [created.id, actor, levels.admin]);
   await audit(db, actor, created.id, 'create', 1, null,
-    { ...details, ...access, grant: { principal_id: actor, level: 5 } });
+    { ...details, ...access, grant: { principal_id: actor, level: levels.admin } });
   return created.id;
 }
 
 type Stored = ReturnType<typeof metadata> & ReturnType<typeof policy> & {
-  id: string; policy_revision: number; level: number;
+  id: string; policy_revision: number; level: number; grants: { principal_id: string; level: number }[] | null;
 };
 
-export async function loadPolicy(db: Pool | PoolClient, cid: string, actor: string) {
+export async function loadPolicy(db: Pool | PoolClient, cid: string, actor: string, includeGrants = false) {
+  // A demotion must not expose grants from a newer snapshot.
   const { rows: [item] } = await db.query<Stored>(`
-    SELECT c.*, a.level FROM collections c JOIN collection_access($2) a USING (id)
-    WHERE c.id=$1`, [cid, actor]);
+    SELECT c.*, a.level, CASE WHEN $3 AND a.level=$4 THEN ARRAY(
+      SELECT json_build_object('principal_id', principal_id, 'level', level)
+      FROM collection_grants WHERE collection_id=c.id ORDER BY principal_id
+    ) END AS grants
+    FROM collections c JOIN collection_access($2) a USING (id)
+    WHERE c.id=$1`, [cid, actor, includeGrants, levels.admin]);
   return item as Stored | undefined;
 }
 
@@ -72,9 +80,9 @@ export async function changeGrant(db: PoolClient, item: Stored, actor: string,
   const { rows: [prior] } = await db.query(`
     SELECT principal_id, level FROM collection_grants WHERE collection_id=$1 AND principal_id=$2
   `, [item.id, target]);
-  if (prior?.level === 5 && level < 5) {
+  if (prior?.level === levels.admin && level < levels.admin) {
     const admins = await db.query(`SELECT 1 FROM collection_grants
-      WHERE collection_id=$1 AND level=5 AND principal_id<>$2`, [item.id, target]);
+      WHERE collection_id=$1 AND level=$3 AND principal_id<>$2`, [item.id, target, levels.admin]);
     if (!admins.rowCount) throw new AdminError(409, true);
   }
   if (level === 0) {
@@ -96,7 +104,7 @@ export function requireLevel(item: Stored, minimum: number) {
 export type Withdraw = (collectionId: string) => Promise<void>;
 
 export async function administer(db: PoolClient, item: Stored, actor: string, issuer: string, form: Form, withdraw: Withdraw) {
-  requireLevel(item, form.action === 'metadata' ? 4 : 5);
+  requireLevel(item, form.action === 'metadata' ? levels.manage : levels.admin);
   if (form.action === 'grant') {
     if (!form.account || !isUuid(form.account) || !/^[0-5]$/.test(form.level)) throw new AdminError(422);
     const target = await db.query('SELECT id FROM principals WHERE id=$1 AND issuer=$2', [form.account, issuer]);

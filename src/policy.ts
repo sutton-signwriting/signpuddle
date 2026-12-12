@@ -9,8 +9,9 @@ export function validPlace(country: string, region: string | null) {
   return countries.has(country) && (region === null || (region.startsWith(country + '-') && regions.has(region)));
 }
 
-export const roles = ['view', 'add', 'edit', 'manage', 'admin'] as const;
-type Role = typeof roles[number];
+export const levels = { view: 1, add: 2, edit: 3, manage: 4, admin: 5 } as const;
+type Role = keyof typeof levels;
+export const roles = Object.keys(levels) as Role[];
 type Geography = { country: string; region: string | null };
 type Grant = { site: string; role: Role } & (
   { scope: 'global' } | { scope: 'country'; country: string } | { scope: 'region'; country: string; region: string }

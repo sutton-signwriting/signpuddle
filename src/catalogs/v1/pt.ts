@@ -1,4 +1,5 @@
 export default {
+  formTooLarge: 'O formulário enviado é muito grande.',
   lastAdmin: 'Conceda acesso administrativo a outra conta antes de remover o último administrador.',
   privateHelp: 'Para uma coleção privada, selecione Nenhum nos dois níveis de acesso.',
   accountHelp: 'Use o ID da conta que aparece na página A minha sessão do destinatário.',

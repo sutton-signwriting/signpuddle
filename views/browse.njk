@@ -27,7 +27,7 @@
     <p><a href="/{{ locale }}/?country={{ item.country }}">{{ item.place }}</a>{% if item.region %} · <bdi>{{ item.region_name }}</bdi>{% endif %}</p>
     <p>{{ t[item.kind] }} · <bdi>{{ item.language }}</bdi></p>
     <p><bdi>{{ item.description }}</bdi></p>
-    {% if item.level >= 4 %}<p><a href="/{{ locale }}/collections/{{ item.id }}/admin">{{ t.settings }}</a></p>{% endif %}
+    {% if item.level >= levels.manage %}<p><a href="/{{ locale }}/collections/{{ item.id }}/admin">{{ t.settings }}</a></p>{% endif %}
     {% if not cid %}<p>{{ t.entries }} ({{ item.entry_count }})</p>{% endif %}
   </article>
   {% if cid %}

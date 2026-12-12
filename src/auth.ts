@@ -1,5 +1,3 @@
-import type { Withdraw } from './administration.js';
-import { administration } from './admin.js';
 import { destination } from './browse-paths.js';
 import { parseCookie } from 'cookie';
 import { digest, sessionName, type Sessions } from './sessions.js';
@@ -22,7 +20,9 @@ function failure(res: Response, status: number) {
   res.status(status).send(templates.render('error.njk', { ...context, message }));
 }
 
-export function authentication(db: Pool, login: Login, sessions: Sessions, withdraw: Withdraw) {
+export type Challenge = (res: Response, path: string, intent: 'step-up' | 'continue', sessionId: string) => void;
+
+export function authentication(db: Pool, login: Login, sessions: Sessions) {
   const routes = Router({ strict: true, caseSensitive: true });
   routes.use(['/auth', '/signed-out'], (req, res, next) => {
     res.locals.locale = req.acceptsLanguages(...locales) || 'en';
@@ -82,7 +82,6 @@ export function authentication(db: Pool, login: Login, sessions: Sessions, withd
       [digest(state), digest(binding), login.issuer, login.clientId, login.callback, intent, nonce, verifier, path, sessionId]);
     res.cookie(bindingName, binding, { ...cookie, maxAge: 600_000 }).redirect(303, url.href);
   }
-  routes.use(administration(db, login, sessions, start, withdraw));
   routes.get('/auth/callback', async (req, res) => {
     const binding = parseCookie(req.headers.cookie ?? '')[bindingName];
     const url = new URL(login.callback);
@@ -117,8 +116,10 @@ export function authentication(db: Pool, login: Login, sessions: Sessions, withd
     if (transaction.session_id) {
       const session = await sessions.use(req, 'background', { sessionId: transaction.session_id, authorization });
       if (!session?.id) return failure(res, 403);
-      // Only server-selected admin paths can override the session page.
-      return res.redirect(303, transaction.return_path === '/auth/session' ? sessionPath : transaction.return_path);
+      // Server-selected destinations must treat a silent return as background activity.
+      const path = transaction.return_path;
+      const marker = transaction.intent === 'continue' ? (path.includes('?') ? '&' : '?') + 'continued=1' : '';
+      return res.redirect(303, path + marker);
     }
     const session = await sessions.open(req, authorization);
     if (!session) return failure(res, 403);
@@ -150,5 +151,11 @@ export function authentication(db: Pool, login: Login, sessions: Sessions, withd
     failure(res, error?.status === 413 ? 413 : 503);
   };
   routes.use(unavailable);
-  return routes;
+  const challenge: Challenge = (res, path, intent, sessionId) => {
+    throttle(res.req, res, error => {
+      if (error) return failure(res, 503);
+      start(res, path, intent, sessionId).catch(() => failure(res, 503));
+    });
+  };
+  return { routes, challenge };
 }

@@ -1,6 +1,7 @@
-import { covers } from './policy.js';
+import { covers, levels } from './policy.js';
 import { parseBrowseQuery, browseQuery } from './browse-paths.js';
-import type { Sessions } from './sessions.js';
+import type { Challenge } from './auth.js';
+import { AuthorizationRequired, type Sessions } from './sessions.js';
 import { render } from './render.js';
 import { findEntry, preview } from './entries.js';
 import { fields, findCollection, isUuid, listCollections } from './collections.js';
@@ -25,7 +26,7 @@ async function entryPage(
   return templates.render('entry.njk', { ...context, entry, result, image: image?.toString('base64') });
 }
 
-export function browse(db: Pool, sessions?: Sessions) {
+export function browse(db: Pool, sessions?: Sessions, challenge?: Challenge) {
   const routes = Router();
   const entryPath = '/collections/:cid/entries/:eid';
   const show: RequestHandler = async (req, res, next) => {
@@ -44,11 +45,16 @@ export function browse(db: Pool, sessions?: Sessions) {
     let principal;
     let canCreate = false;
     try {
-      principal = await sessions?.use(req);
+      const continued = !cid && req.query.continued === '1';
+      principal = await sessions?.use(req, continued ? 'background' : undefined);
       if (!cid && prefix && sessions && principal?.id) {
         try {
           canCreate = covers(await sessions.readSiteGrants(principal), 'admin');
-        } catch {
+        } catch (error) {
+          if (error instanceof AuthorizationRequired && challenge && !continued && !invalid) {
+            res.locals.locale = prefix;
+            return challenge(res, '/' + prefix + '/' + query(page), 'continue', principal.sessionId);
+          }
           // Keep browsing during an issuer outage, but recheck local access
           // in case logout or expiry won while we were waiting for Login.
           principal = await sessions.use(req, 'background');
@@ -110,7 +116,7 @@ export function browse(db: Pool, sessions?: Sessions) {
     res.status(missing ? 404 : 200).send(templates.render('browse.njk', {
       ...context,
       signIn: !missing && signIn, switches: switches(!!missing),
-      items, cid, missing, canCreate, controls, total: listing?.total,
+      items, cid, missing, canCreate, levels, controls, total: listing?.total,
       previous: page > 1 ? '/' + locale + '/' + collection + query(page - 1) : null,
       next: result.hasNext ? '/' + locale + '/' + collection + query(page + 1) : null,
     }));

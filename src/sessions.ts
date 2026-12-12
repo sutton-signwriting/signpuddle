@@ -128,7 +128,9 @@ export class Sessions {
     });
   }
 
-  async privileged<T>(actor: Actor, change: (db: PoolClient, grants: ReturnType<typeof siteGrants>) => Promise<T>) {
+  async privileged<T>(actor: Actor, change: (
+    db: PoolClient, grants: ReturnType<typeof siteGrants>, recheck: () => Promise<void>,
+  ) => Promise<T>) {
     const checked = await this.actorSession(actor);
     if (!recent(checked.recent_auth_time, Math.floor(Date.now() / 1000))) throw new ConfirmationRequired();
     // UserInfo must not hold session or Collection locks. Bind its result to
@@ -144,7 +146,7 @@ export class Sessions {
         if (!recent(live.recent_auth_time, at)) throw new ConfirmationRequired();
       }
       await confirm(false);
-      const result = await change(db, grants);
+      const result = await change(db, grants, () => confirm(false));
       await confirm(true);
       return result;
     });

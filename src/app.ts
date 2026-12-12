@@ -1,3 +1,4 @@
+import { administration } from './admin.js';
 import type { Withdraw } from './administration.js';
 import { backchannelLogout } from './backchannel.js';
 import { browse } from './browse.js';
@@ -28,12 +29,14 @@ export function createApp(db: Pool, env: NodeJS.ProcessEnv, withdraw: Withdraw =
   app.use('/assets', express.static('public'));
   const registration = configureLogin(env);
   const sessions = registration && new Sessions(db, registration);
-  if (registration && sessions) {
+  const auth = registration && sessions && authentication(db, registration, sessions);
+  if (registration && sessions && auth) {
     void sessions.retryClosures();
     app.use(backchannelLogout(registration, sessions));
-    app.use(authentication(db, registration, sessions, withdraw));
+    app.use(auth.routes);
+    app.use(administration(db, registration, sessions, auth.challenge, withdraw));
   }
-  app.use(browse(db, sessions));
+  app.use(browse(db, sessions, auth?.challenge));
   app.use((_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     res.status(503).send("Service unavailable");
   });

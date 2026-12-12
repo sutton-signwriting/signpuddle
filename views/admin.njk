@@ -8,7 +8,7 @@
   <p class="full">{{ t.privateHelp }}</p>
   <label>{{ t.country }} (US)<input name="country" value="{{ item.country or '' }}" maxlength="2" required></label>
   <label>{{ t.region }} (US-CA)<input name="region" value="{{ item.region or '' }}" maxlength="6"></label>
-  {% for field, max in [['public_level',1],['registered_level',3]] %}
+  {% for field, max in [['public_level',levels.view],['registered_level',levels.edit]] %}
   <label>{{ t[field] }}<select name="{{ field }}">
     <option value="0">{{ t['none'] }}</option>
     {% for role in roles %}{% if loop.index <= max %}
@@ -28,17 +28,17 @@
   {% if not recent %}
   <button>{{ t.confirm }}</button>
   {% elif recover %}
-  <button>{{ t.recover }}</button>
+  <button name="action" value="recover">{{ t.recover }}</button>
   {% else %}
   <label>{{ t.name }}<input name="name" maxlength="200" value="{{ item.name or '' }}" required></label>
   <label>{{ t.language }}<input name="language" maxlength="100" value="{{ item.language or '' }}" required></label>
   <label>{{ t.kind }}<select name="kind">
-    {% for kind in ['dictionary','literature','encyclopedia'] %}
+    {% for kind in kinds %}
     <option value="{{ kind }}"{% if item.kind == kind %} selected{% endif %}>{{ t[kind] }}</option>
     {% endfor %}
   </select></label>
   <label>{{ t.icon }}<select name="icon">
-    {% for icon in ['📘','📚','🌐'] %}
+    {% for icon in icons %}
     <option{% if item.icon == icon %} selected{% endif %}>{{ icon }}</option>
     {% endfor %}
   </select></label>
@@ -52,7 +52,7 @@
   {% endif %}
 </form>
 </article>
-{% if settings and recent and item.level == 5 %}
+{% if settings and recent and item.level == levels.admin %}
 <h2>{{ t.access }}</h2>
 <article>
 <form method="post" action="{{ path }}">
@@ -64,7 +64,7 @@
 <h2>{{ t.grants }}</h2>
 <article>
 <ul>
-{% for grant in grants %}
+{% for grant in item.grants %}
   <li><bdi>{{ grant.principal_id }}</bdi> · {{ t[roles[grant.level - 1]] }}</li>
 {% endfor %}
 </ul>

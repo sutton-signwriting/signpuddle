@@ -1,4 +1,5 @@
 export default {
+  formTooLarge: 'The submitted form is too large.',
   lastAdmin: 'Grant admin access to another account before removing the last admin.',
   privateHelp: 'For a private Collection, set both access levels to None.',
   accountHelp: 'Use the account ID shown on the recipient’s My session page.',
