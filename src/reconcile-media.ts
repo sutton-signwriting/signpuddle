@@ -1,4 +1,4 @@
-import { reconcileExports } from './export-worker.js';
+import { reconcileExports } from './static-exports.js';
 import { Pool } from 'pg';
 import { DiskMedia } from './media-storage.js';
 import { reconcileMedia } from './media-publication.js';

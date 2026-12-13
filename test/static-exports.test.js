@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, readdir, readlink, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { before, beforeEach, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool } from 'pg';
-import { exportWorker, reconcileExports } from '../dist/export-worker.js';
+import { reconcileExports, verifyPublication } from '../dist/static-exports.js';
+import { exportWorker } from '../dist/export-worker.js';
 import { grantWebAccess } from '../support/login.js';
 import { startDatabase } from '../support/service.js';
 
@@ -30,6 +31,7 @@ before(async t => {
 });
 
 beforeEach(async () => {
+  await rm(join(root, 'exports'), { recursive: true, force: true });
   await owner.query('TRUNCATE collections CASCADE');
   await owner.query(await readFile('db/demo.sql', 'utf8'));
   await owner.query('UPDATE collections SET published=false WHERE legacy_sgn=43');
@@ -64,6 +66,12 @@ async function interruptRefresh(intervene) {
     await refresh;
   }
 }
+
+test('verification leaves an uninitialized installation untouched', async () => {
+  const empty = await mkdtemp(join(root, 'empty-'));
+  assert.deepEqual(await verifyPublication(db, empty), { expected: 1, verified: 0, unexpected: 0 });
+  assert.deepEqual(await readdir(empty), []);
+});
 
 test('same-size damage to a staged file while waiting to switch preserves the committed download', async () => {
   await work();
@@ -189,6 +197,7 @@ for (const [fault, change] of [
   test('recovery rejects matching manifests with ' + fault, async () => {
     await work();
     await changeManifest(change);
+    await inspect(0);
     await reconcileExports(db, root);
     await assert.rejects(readlink(live), { code: 'ENOENT' });
     const result = await publication();
@@ -210,4 +219,174 @@ test('a queued change of kind preserves the older generation with its original f
   assert.equal(result.status, 'queued');
   assert.equal(result.revision, 2);
   assert.equal(result.generation, previous.generation);
+});
+
+async function inventory(path) {
+  const info = await lstat(path);
+  if (info.isSymbolicLink()) return { target: await readlink(path) };
+  if (info.isFile()) return await readFile(path);
+  const contents = {};
+  for (const name of await readdir(path)) contents[name] = await inventory(join(path, name));
+  return contents;
+}
+
+async function evidence() {
+  const { rows } = await owner.query('SELECT * FROM exports ORDER BY id');
+  return { rows, storage: await inventory(root) };
+}
+
+async function inspect(verified, expected = 1, unexpected = 0) {
+  const before = await evidence();
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN READ ONLY');
+    assert.deepEqual(await verifyPublication(client, root), { expected, verified, unexpected });
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+  }
+  assert.deepEqual(await evidence(), before);
+}
+
+for (const fault of ['missing', 'absolute']) {
+  test('cutover reports ' + fault + ' links and reconciliation restores the exact relative target', async () => {
+    await work();
+    const saved = await publication();
+    await rm(live);
+    if (fault === 'absolute') await symlink(join(root, 'exports/generations', cid, saved.generation), live);
+    await inspect(0);
+    await reconcileExports(db, root);
+    await assertLive(saved);
+    assert.deepEqual(await publication(), saved);
+    await inspect(1);
+  });
+}
+
+for (const [fault, damage] of [
+  ['missing file', () => rm(join(live, 'entries.csv'))],
+  ['extra file', () => writeFile(join(live, 'extra'), 'unexpected')],
+  ['manifest mismatch', () => writeFile(join(live, 'manifest.json'), '{}')],
+  ['missing saved manifest', () => owner.query('UPDATE exports SET manifest=NULL WHERE collection_id=$1', [cid])],
+  ['same-size corruption', async () => {
+    const path = join(live, 'entries.json');
+    const bytes = await readFile(path);
+    bytes[0] ^= 1;
+    await writeFile(path, bytes);
+  }],
+  ['stale job with damaged files', async () => {
+    await owner.query('UPDATE collections SET content_revision=2 WHERE id=$1', [cid]);
+    await owner.query("UPDATE exports SET revision=1, status='succeeded' WHERE collection_id=$1", [cid]);
+    await rm(join(live, 'dictionary.json'));
+  }],
+]) {
+  test(fault + ' blocks cutover until reconciliation and rebuild', async () => {
+    await work();
+    await damage();
+    await inspect(0);
+    await reconcileExports(db, root);
+    await assert.rejects(lstat(live), { code: 'ENOENT' });
+    await assert.rejects(lstat(join(root, 'exports/generations', cid)), { code: 'ENOENT' });
+    const job = await publication();
+    assert.equal(job.status, 'queued');
+    assert.equal(job.generation, null);
+    assert.equal(job.manifest, null);
+    assert.equal(job.attempts, 0);
+    assert.equal(job.progress, 0);
+    await work();
+    await inspect(1);
+  });
+}
+
+for (const [state, hide] of [
+  ['private', 'UPDATE collections SET public_level=0'],
+  ['unpublished', 'UPDATE collections SET published=false'],
+  ['archived', 'UPDATE collections SET archived_at=now()'],
+  ['missing', 'TRUNCATE collections CASCADE'],
+]) {
+  test(state + ' Collection is unexpected at cutover and withdrawn without a rebuild', async () => {
+    await work();
+    await owner.query(hide);
+    await inspect(0, 0, 1);
+    await reconcileExports(db, root);
+    await assert.rejects(lstat(live), { code: 'ENOENT' });
+    await assert.rejects(lstat(join(root, 'exports/generations', cid)), { code: 'ENOENT' });
+    assert.equal(await publication(), undefined);
+    await inspect(0, 0);
+  });
+}
+
+test('a failed switch commit leaves evidence for cutover and a recoverable pending refresh', async () => {
+  await work();
+  const saved = await publication();
+  const generations = join(root, 'exports/generations', cid);
+  const original = await inventory(join(generations, saved.generation));
+  await owner.query(`UPDATE collections SET content_revision=2;
+    CREATE FUNCTION reject_switch() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'simulated commit failure'; END $$;
+    CREATE CONSTRAINT TRIGGER reject_switch AFTER UPDATE ON exports DEFERRABLE INITIALLY DEFERRED
+      FOR EACH ROW WHEN (NEW.status='succeeded') EXECUTE FUNCTION reject_switch()`);
+  try { await work(); } finally { await owner.query('DROP FUNCTION reject_switch() CASCADE'); }
+  const pending = await publication();
+  assert.equal(pending.status, 'queued');
+  assert.equal(pending.failure, 'switch');
+  assert.equal(pending.revision, 2);
+  assert.equal(pending.generation, saved.generation);
+  assert.deepEqual(pending.manifest, saved.manifest);
+  assert.equal(JSON.parse(await readFile(join(live, 'manifest.json'))).revision, 2);
+  assert.deepEqual(await inventory(join(generations, saved.generation)), original);
+  await inspect(0);
+  await reconcileExports(db, root);
+  await assertLive(saved);
+  assert.deepEqual(await readdir(generations), [saved.generation]);
+  assert.deepEqual(await publication(), pending);
+  await inspect(0);
+});
+
+test('unreadable bytes stop verification and reconciliation without withdrawal', {
+  skip: process.getuid() === 0,
+}, async () => {
+  await work();
+  const before = await evidence();
+  const path = join(live, 'entries.csv');
+  await chmod(path, 0);
+  try {
+    await assert.rejects(verifyPublication(db, root), { code: 'EACCES' });
+    await assert.rejects(reconcileExports(db, root), { code: 'EACCES' });
+  } finally {
+    await chmod(path, 0o644);
+  }
+  assert.deepEqual(await evidence(), before);
+});
+
+test('a storage path fault above a generation stops recovery without deleting evidence', async () => {
+  await work();
+  const directory = join(root, 'exports/generations', cid);
+  await rm(directory, { recursive: true });
+  await writeFile(directory, 'storage fault');
+  const before = await evidence();
+  await assert.rejects(verifyPublication(db, root), { code: 'ENOTDIR' });
+  await assert.rejects(reconcileExports(db, root), { code: 'ENOTDIR' });
+  assert.deepEqual(await evidence(), before);
+});
+
+test('reconciliation expires private downloads and cleans only abandoned temporary files', async () => {
+  await work();
+  const { rows: [expired] } = await owner.query(`WITH actor AS (
+      INSERT INTO principals(issuer,subject) VALUES ('fixture','reader') RETURNING id)
+    INSERT INTO exports(collection_id,revision,actor_id,format,policy_revision,expires_at,private_file)
+      SELECT c.id,1,actor.id,'csv',1,now()-interval '1 minute',gen_random_uuid()
+      FROM collections c, actor WHERE legacy_sgn=44 RETURNING private_file`);
+  const dir = join(root, 'export-private');
+  await mkdir(dir, { recursive: true });
+  const download = join(dir, expired.private_file);
+  const old = join(root, 'export-stage', cid);
+  const fresh = join(dir, cid);
+  for (const path of [download, old, fresh]) await writeFile(path, 'fixture');
+  await utimes(old, 1, 1);
+  await writeFile(join(root, 'exports/live', 'unknown'), 'unexpected');
+  await inspect(1, 1, 1);
+  await reconcileExports(db, root);
+  for (const path of [download, old]) await assert.rejects(lstat(path), { code: 'ENOENT' });
+  assert.equal(await readFile(fresh, 'utf8'), 'fixture');
+  assert.equal((await owner.query('SELECT FROM exports WHERE actor_id IS NOT NULL')).rowCount, 0);
 });

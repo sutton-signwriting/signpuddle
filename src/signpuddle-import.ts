@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { DiskMedia } from './media-storage.js';
 import { Pool } from 'pg';
 import { openSnapshot, positive } from './legacy-snapshot.js';
-import { verifyPublication } from './export-worker.js';
+import { verifyPublication } from './static-exports.js';
 import { migrate } from './legacy-import.js';
 
 async function run() {

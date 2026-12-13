@@ -1,12 +1,11 @@
-import { lstat, mkdir, rm } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Pool } from 'pg';
 import { entries, type Format } from './export-data.js';
 import { verify, write } from './export-file.js';
-import { liveDirectory } from './export-paths.js';
-import { inventory, publish, reconcilePublicExports } from './static-exports.js';
-export { verifyPublication } from './static-exports.js';
-import { isUuid } from './collections.js';
+import { expirePrivateExports } from './export-cleanup.js';
+import { publish } from './static-exports.js';
+export { reconcileExports, verifyPublication } from './static-exports.js';
 import { checkStorage } from './media-publication.js';
 import { DiskMedia } from './media-storage.js';
 import { transaction } from './transaction.js';
@@ -48,19 +47,12 @@ async function prepare({ pool, root }: ExportContext, job: PrivateJob, signal: A
   }
 }
 
-async function expire(pool: Pool, root: string) {
-  const { rows } = await pool.query('DELETE FROM exports WHERE expires_at<=clock_timestamp() RETURNING private_file');
-  for (const row of rows) {
-    if (row.private_file) await rm(join(root, 'export-private', row.private_file), { force: true });
-  }
-}
-
 export function exportWorker(pool: Pool, root: string) {
   const store = new DiskMedia(root);
   const context = { pool, store, root };
   return async () => {
     await checkStorage(pool, store);
-    await expire(pool, root);
+    await expirePrivateExports(pool, root);
     await pool.query('UPDATE media_installation SET exports_enabled=true WHERE NOT exports_enabled');
     const job = await queue.claim<Job>(pool);
     if (!job) return false;
@@ -97,21 +89,5 @@ async function processExport(context: ExportContext, job: Job) {
     });
   } finally {
     heartbeat.stop();
-  }
-}
-
-export async function reconcileExports(pool: Pool, root: string) {
-  await reconcilePublicExports(pool, root);
-  const live = liveDirectory(root);
-  await expire(pool, root);
-  for (const dir of [live, join(root, 'export-stage'), join(root, 'export-private')]) {
-    for (const name of await inventory(dir)) {
-      if (dir === live ? !name.startsWith('.') || !isUuid(name.slice(1)) : !isUuid(name)) continue;
-      const path = join(dir, name);
-      const info = await lstat(path).catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-      });
-      if (info && info.mtimeMs < Date.now() - 86_400_000) await rm(path, { recursive: true, force: true });
-    }
   }
 }

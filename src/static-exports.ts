@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import { entries, mappings } from './export-data.js';
 import { verify, write, type FileInfo } from './export-file.js';
-import { exportPaths, generationDirectory, liveDirectory } from './export-paths.js';
+import { expirePrivateExports, removeAbandonedExports } from './export-cleanup.js';
+import { exportPaths, generationDirectory, inventory, liveDirectory } from './export-paths.js';
 import { isUuid } from './collections.js';
 import { checkStorage } from './media-publication.js';
 import { DiskMedia, type MediaStorage } from './media-storage.js';
@@ -117,14 +118,6 @@ async function prune(dir: string, generation: string) {
   }
 }
 
-export async function inventory(path: string) {
-  try { return await readdir(path); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw error;
-  }
-}
-
 async function complete(dir: string, cid: string, manifest: Manifest, collection?: Collection) {
   if (manifest?.version !== 1 || manifest.collection !== cid || !Number.isInteger(manifest.revision) ||
       manifest.revision < 1 || typeof manifest.timestamp !== 'string' || !Number.isFinite(Date.parse(manifest.timestamp)) ||
@@ -149,7 +142,7 @@ async function complete(dir: string, cid: string, manifest: Manifest, collection
     // Missing or corrupt files can be rebuilt. A storage fault or permission
     // failure must stop the operation before it withdraws a valid generation.
     const code = (error as NodeJS.ErrnoException).code;
-    if (error instanceof SyntaxError || code === 'ENOENT' || code === 'ENOTDIR') return false;
+    if (error instanceof SyntaxError || code === 'ENOENT') return false;
     throw error;
   }
 }
@@ -176,7 +169,7 @@ export async function verifyPublication(db: PoolClient, root: string) {
 }
 
 // Run after a restart or restore and periodically alongside media reconciliation.
-export async function reconcilePublicExports(pool: Pool, root: string) {
+export async function reconcileExports(pool: Pool, root: string) {
   const store = new DiskMedia(root);
   await checkStorage(pool, store);
   const live = liveDirectory(root);
@@ -205,11 +198,14 @@ export async function reconcilePublicExports(pool: Pool, root: string) {
           await prune(paths.generations, saved.generation);
         } else {
           await store.withdrawExports(cid);
-          if (saved?.manifest) await db.query(`UPDATE exports SET status='queued', available_at=now(), attempts=0,
+          await db.query(`UPDATE exports SET status='queued', revision=$2, available_at=now(), attempts=0,
             generation=NULL, manifest=NULL, progress=0, failure=NULL, lease=NULL, lease_until=NULL
-            WHERE collection_id=$1 AND actor_id IS NULL`, [cid]);
+            WHERE collection_id=$1 AND actor_id IS NULL
+              AND (generation IS NOT NULL OR manifest IS NOT NULL OR status='succeeded')`, [cid, item.content_revision]);
         }
       });
     });
   }
+  await expirePrivateExports(pool, root);
+  await removeAbandonedExports(root);
 }

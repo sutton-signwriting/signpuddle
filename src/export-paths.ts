@@ -1,3 +1,4 @@
+import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export const liveDirectory = (root: string) => join(root, 'exports/live');
@@ -11,4 +12,12 @@ export function exportPaths(root: string, cid: string) {
     directory: (generation: string) => join(generations, generation),
     target: (generation: string) => '../generations/' + cid + '/' + generation,
   };
+}
+
+export async function inventory(path: string) {
+  try { return await readdir(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
 }
