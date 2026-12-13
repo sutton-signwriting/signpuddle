@@ -52,7 +52,7 @@ export async function createCollection(db: PoolClient, actor: string, form: Form
 }
 
 export type CollectionPolicySnapshot = ReturnType<typeof metadata> & ReturnType<typeof policy> & {
-  id: string; require_site_grant: boolean; policy_revision: number; level: number; grants: { principal_id: string; level: number }[] | null;
+  id: string; require_site_grant: boolean; content_revision: number; policy_revision: number; level: number; grants: { principal_id: string; level: number }[] | null;
 };
 
 export async function loadPolicy(db: Pool | PoolClient, cid: string, actor: string, includeGrants = false) {

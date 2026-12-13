@@ -8,7 +8,8 @@
     "start": "node dist/server.js",
     "migrate": "node dist/migrate.js",
     "reconcile-media": "node dist/reconcile-media.js",
-    "signpuddle-import": "node dist/signpuddle-import.js"
+    "signpuddle-import": "node dist/signpuddle-import.js",
+    "worker": "node dist/worker.js"
   },
   "private": true,
   "type": "module",
@@ -23,12 +24,14 @@
     "argon2": "0.45.3",
     "busboy": "^1.6.0",
     "cookie": "^1.1.1",
+    "csv-parse": "^6.2.1",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.6",
     "jose": "^6.3.1",
     "nunjucks": "^3.2.4",
     "openid-client": "^6.9.1",
     "pg": "^8.23.1",
+    "stream-json": "^3.9.0",
     "unicode-case-folding": "2.1.0"
   },
   "devDependencies": {

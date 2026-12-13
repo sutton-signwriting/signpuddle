@@ -1,4 +1,13 @@
 export default {
+  importRevision: 'مراجعة المجموعة', importSample: 'معاينة أول خمسة مدخلات',
+  expired: 'انتهت المهلة. ارفع الملف مجددًا.',
+  retryable: 'توقفت المعالجة. أعد المحاولة.', retryImport: 'إعادة محاولة الاستيراد',
+  succeeded: 'اكتمل الاستيراد', paused: 'سجّل الدخول مجددًا ووافق للمتابعة.',
+  running: 'قيد المعالجة', previewJob: 'مراجعة الاستيراد', failed: 'فشل الاستيراد', importRow: 'الصف',
+  insertions: 'الإضافات', updates: 'التحديثات', approve: 'الموافقة على الاستيراد',
+  imports: 'استيراد المدخلات', jobStatus: 'تحقق من حالة الاستيراد', queued: 'في الانتظار', importMode: 'العملية',
+  importCreate: 'إنشاء مدخلات جديدة', importUpdate: 'استبدال المدخلات حسب المعرّف', importFormat: 'صيغة الملف',
+  invalidImport: 'تحقق من الملف والترميز وخيارات الاستيراد.',
   replaceMedia: 'استبدال الملف', removeMedia: 'حذف المرفق', confirmMedia: 'تأكيد الحذف',
   media: 'المرفقات', attach: 'إرفاق ملف', invalidMedia: 'اختر صورة PNG أو GIF أو JPEG صالحة حتى 10 ميغابايت أو ملف MP4 حتى 50 ميغابايت.',
   columnmaker: 'صانع الأعمدة', columnWidth: 'عرض العمود (بكسل)', columnHeight: 'ارتفاع العمود (بكسل)', spacing: 'التباعد (بكسل)',

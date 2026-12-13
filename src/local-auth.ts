@@ -50,7 +50,8 @@ export function localAuthentication(origin: string, sessions: LocalSessions) {
       const match = typeof path === 'string' && /^\/([^/]+)\/collections\/(?:new|([^/]+)\/(?:admin|recover))$/.exec(path);
       const target = destination(path);
       const entry = target?.locale && target.path === path && /\/entries\/[a-f0-9-]+(?:\/delete)?$/i.test(path);
-      if (!entry && (!match || !locales.some(tag => tag === match[1]) || (match[2] && !isUuid(match[2])))) {
+      const approval = target?.locale && target.path === path && /\/imports\/[a-f0-9-]+$/i.test(path);
+      if (!approval && !entry && (!match || !locales.some(tag => tag === match[1]) || (match[2] && !isUuid(match[2])))) {
         return failure(res, 400);
       }
     }

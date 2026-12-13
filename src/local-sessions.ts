@@ -63,18 +63,18 @@ export class LocalSessions extends SessionStore {
     if (value) await this.db.query('DELETE FROM local_sessions WHERE handle_digest=$1', [digest(value)]);
   }
 
-  async use(req: Request, activity: 'user' | 'background' = interactive(req) ? 'user' : 'background') {
+  async use(req: Request, activity: 'user' | 'background' | 'poll' = interactive(req) ? 'user' : 'background') {
     const value = handle(req);
     if (!value) return;
     return this.transaction(async db => {
       const { rows: [row] } = await db.query<LocalRow>(`
         SELECT s.* FROM local_sessions s JOIN local_accounts a USING (principal_id)
-        WHERE handle_digest=$1 AND a.enabled FOR UPDATE OF s
+        WHERE handle_digest=$1 AND a.enabled ${activity === 'poll' ? '' : 'FOR UPDATE OF s'}
       `, [digest(value)]);
       if (!row) return;
       const at = await now(db);
       if (at >= deadline(row)) {
-        await db.query('DELETE FROM local_sessions WHERE id=$1', [row.id]);
+        if (activity !== 'poll') await db.query('DELETE FROM local_sessions WHERE id=$1', [row.id]);
         return;
       }
       if (activity === 'user' && at > seconds(row.last_activity)) {

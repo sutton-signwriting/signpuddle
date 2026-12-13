@@ -423,3 +423,39 @@ test('local attachment removal returns to the Entry after a password challenge',
   assert.equal((await post(remove, cookie, fields)).headers.get('location'), entry);
   assert.doesNotMatch(await (await get(entry, cookie)).text(), /photo.png/);
 });
+
+test('a local admin can review, confirm and approve a private import without JS', async t => {
+  const admin = await operator('Importer');
+  const created = await post('/en/collections/new', admin.cookie, {
+    csrf: admin.csrf, name: 'Import example', language: 'ASL', country: 'US',
+    kind: 'dictionary', icon: '📘', public_level: '0', registered_level: '0',
+  });
+  const path = created.headers.get('location');
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ javaScriptEnabled: false, ignoreHTTPSErrors: true });
+  page.setDefaultTimeout(5000);
+  await page.context().addCookies([{ name: '__Host-signpuddle', value: admin.cookie.split('=')[1], url: origin, secure: true }]);
+  await page.goto(origin + path + '/admin');
+  await page.getByRole('link', { name: 'Import Entries' }).click();
+  await page.getByLabel('File format').selectOption('json');
+  await page.getByLabel('UTF-8').setInputFiles({
+    name: 'batch.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ version: 1, encoding: 'FSW', collection: 'synthetic',
+      entries: [{ sign: 'L520x520S10000490x490', terms: ['Orchid'] }] })),
+  });
+  await page.getByRole('button', { name: 'Preview' }).click();
+  const { importWorker } = await import('../dist/import-worker.js');
+  const work = importWorker(db, local);
+  await work();
+  await page.getByRole('link', { name: 'Check import status' }).click();
+  await owner.query('UPDATE local_sessions SET recent_auth_time=NULL WHERE principal_id=$1', [admin.id]);
+  const approve = () => page.getByRole('button', { name: 'Approve import' }).click();
+  await approve();
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: 'Confirm recent sign-in' }).click();
+  await approve();
+  await work();
+  await page.getByRole('link', { name: 'Check import status' }).click();
+  assert.match(await page.textContent('main'), /Import complete/);
+});

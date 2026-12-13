@@ -1,0 +1,82 @@
+import { randomUUID } from 'node:crypto';
+import { Router, urlencoded } from 'express';
+import { rateLimit } from 'express-rate-limit';
+import nunjucks from 'nunjucks';
+import type { Pool } from 'pg';
+import { AdminError, loadPolicy } from './administration.js';
+import { locales, uiContext } from './catalogs/v1/index.js';
+import { isUuid } from './collections.js';
+import { enqueue } from './import-upload.js';
+import { levels } from './policy.js';
+import { approveImport } from './import-approval.js';
+import type { Challenge } from './auth.js';
+import { SessionEnded, ConfirmationRequired, AuthorizationRequired, type SessionStore } from './session-store.js';
+
+const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
+
+export function imports(db: Pool, login: { origin: string; issuer?: string }, sessions: SessionStore, challenge: Challenge) {
+  const routes = Router({ caseSensitive: true, strict: true });
+  const base = '/:locale/collections/:cid/imports';
+  routes.post(base, rateLimit({ limit: 20, windowMs: 60_000 }));
+  routes.post(base + '/:id', urlencoded({ extended: false, limit: '2kb' }));
+  routes.all([base, base + '/:id'], async (req, res, next) => {
+    const locale = locales.find(tag => tag === req.params.locale);
+    if (!locale || !['GET', 'HEAD', 'POST'].includes(req.method)) return next();
+    res.locals.locale = locale;
+    res.set('Cache-Control', 'private, no-store');
+    res.set('Referrer-Policy', 'same-origin');
+    res.set('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' " + (login.issuer ?? ''));
+    const context = uiContext(locale);
+    const { t } = context;
+    const { cid, id } = req.params as { cid: string; id?: string };
+    const path = '/' + locale + '/collections/' + cid + '/imports';
+    const write = req.method === 'POST';
+    const fail = (status: number) => {
+      const messages: Record<number, string> = {
+        401: t.signInRequired, 403: t.forbidden, 404: t.missing, 409: t.conflict,
+        413: t.formTooLarge, 422: t.invalidImport,
+      };
+      res.status(status).send(templates.render('error.njk', {
+        ...context, message: messages[status] ?? t.unavailable, signIn: (status === 401 || (status === 404 && id)) &&
+          '/auth/sign-in?returnTo=' + encodeURIComponent(path + (id ? '/' + id : '')),
+      }));
+    };
+    if (!isUuid(cid) || (id && !isUuid(id))) return fail(404);
+    const csrf = sessions.csrfToken(req);
+    if (write && (!csrf || req.get('origin') !== login.origin)) return fail(403);
+    let sessionId;
+    try {
+      const actor = await sessions.use(req, id && !write ? 'poll' : undefined);
+      if (actor && !actor.id && !write && req.query.continued !== '1') {
+        return challenge(res, path + (id ? '/' + id : ''), 'continue', actor.sessionId);
+      }
+      if (!actor?.id || !csrf) return fail(id ? 404 : 401);
+      sessionId = actor.sessionId;
+      const item = await loadPolicy(db, cid, actor.id);
+      if (item?.level !== levels.admin) return fail(!id && item?.level ? 403 : 404);
+      const view = { ...context, signedIn: true, item, csrf, path };
+      if (write && !id) {
+        const location = path + '/' + await enqueue(db, req, item.id, actor, csrf);
+        return res.status(202).location(location).send(templates.render('imports.njk', { ...view, location }));
+      }
+      if (!id) return res.send(templates.render('imports.njk', { ...view, key: randomUUID() }));
+      const { rows: [job] } = await db.query(`SELECT * FROM jobs WHERE id=$1 AND collection_id=$2
+        AND actor_id=$3 AND kind='import'`, [id, cid, actor.id]);
+      if (!job) return fail(404);
+      if (write) {
+        if (req.body?.csrf !== csrf) return fail(403);
+        await approveImport(sessions, actor, job, req.body);
+        return res.redirect(303, path + '/' + job.id);
+      }
+      const { rows } = await db.query('SELECT payload FROM import_rows WHERE job_id=$1 ORDER BY ordinal LIMIT 5', [job.id]);
+      res.send(templates.render('imports.njk', { ...view, job, samples: rows.map(row => JSON.parse(row.payload)) }));
+    } catch (error) {
+      if (error instanceof SessionEnded) return fail(401);
+      if (sessionId && id && (error instanceof ConfirmationRequired || error instanceof AuthorizationRequired)) {
+        return challenge(res, path + '/' + id, error instanceof ConfirmationRequired ? 'step-up' : 'continue', sessionId);
+      }
+      fail(error instanceof AdminError ? error.status : 503);
+    }
+  });
+  return routes;
+}

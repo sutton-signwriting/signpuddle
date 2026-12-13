@@ -1,3 +1,4 @@
+import { imports } from './imports.js';
 import { publishMedia, withdrawal } from './media-publication.js';
 import { DiskMedia } from './media-storage.js';
 import { mediaRoutes } from './media.js';
@@ -45,6 +46,7 @@ export function createApp(db: Pool, env: NodeJS.ProcessEnv, additional: Withdraw
   };
   if (auth) {
     app.use(auth.routes);
+    app.use(imports(db, auth.registration, auth.sessions, auth.challenge));
     if (media) app.use(mediaRoutes(db, media, auth.registration, auth.sessions, auth.challenge));
     app.use(writing(db, auth.registration, auth.sessions, auth.challenge, withdraw));
     app.use(administration(db, auth.registration, auth.sessions, auth.challenge, withdraw, publishCollectionMedia));

@@ -260,10 +260,26 @@ export class Sessions extends SessionStore {
     setTimeout(() => this.retryClosures(), 60_000).unref();
   }
 
-  async use(req: Request, activity: 'user' | 'background' = interactive(req) ? 'user' : 'background',
+  async use(req: Request, activity: 'user' | 'background' | 'poll' = interactive(req) ? 'user' : 'background',
     continuation?: { sessionId: string; authorization: Authorization }) {
     const value = handle(req);
     if (!value) return;
+    // During a long privileged write a status read can use the committed
+    // session snapshot. Credential rotation still takes the normal lock.
+    if (activity === 'poll' && !continuation) {
+      const { rows: [row] } = await this.db.query<SessionRow & { at: Date }>(`
+        SELECT s.id, s.principal_id, p.locale, s.signed_in_at, s.remembered, s.last_activity,
+          s.access_expires_at, s.recent_auth_time, clock_timestamp() AS at
+        FROM partner_sessions s JOIN partner_session_status st ON st.session_id=s.id, principals p
+        WHERE ${matchesSession} AND st.closing_at IS NULL
+      `, this.binding(value));
+      if (!row) return;
+      const at = Math.max(seconds(row.at), Math.floor(Date.now() / 1000));
+      if (at >= deadline(row)) return;
+      if (at < seconds(row.access_expires_at)) {
+        return { sessionId: row.id, id: row.principal_id, locale: row.locale, recent: recent(row.recent_auth_time, at) };
+      }
+    }
     const result = await this.transaction(async db => {
       if (continuation && !await this.lockAndCheckSid(db, continuation.authorization)) return;
       const { rows: [row] } = await db.query<SessionRow>(`

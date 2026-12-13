@@ -1,4 +1,13 @@
 export default {
+  importRevision: 'Collection revision', importSample: 'Preview of the first five Entries',
+  expired: 'Expired. Upload the file again.',
+  retryable: 'Processing stopped. Try again.', retryImport: 'Retry import',
+  succeeded: 'Import complete', paused: 'Sign in again and approve to continue.',
+  running: 'Processing', previewJob: 'Review import', failed: 'Import failed', importRow: 'Row',
+  insertions: 'Insertions', updates: 'Updates', approve: 'Approve import',
+  imports: 'Import Entries', jobStatus: 'Check import status', queued: 'Queued', importMode: 'Operation',
+  importCreate: 'Create new Entries', importUpdate: 'Replace existing Entries by ID', importFormat: 'File format',
+  invalidImport: 'Check the file, encoding and import options.',
   replaceMedia: 'Replace file', removeMedia: 'Remove attachment', confirmMedia: 'Confirm removal',
   media: 'Attachments', attach: 'Attach file', invalidMedia: 'Choose a valid PNG, GIF or JPEG up to 10 MB, or MP4 up to 50 MB.',
   columnmaker: 'ColumnMaker', columnWidth: 'Column width (px)', columnHeight: 'Column height (px)', spacing: 'Spacing (px)',

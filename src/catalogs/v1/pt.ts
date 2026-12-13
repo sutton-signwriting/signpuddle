@@ -1,4 +1,13 @@
 export default {
+  importRevision: 'Revisão da coleção', importSample: 'Prévia das cinco primeiras entradas',
+  expired: 'Prazo expirado. Envie o arquivo novamente.',
+  retryable: 'O processamento parou. Tente novamente.', retryImport: 'Repetir importação',
+  succeeded: 'Importação concluída', paused: 'Entre novamente e aprove para continuar.',
+  running: 'Processando', previewJob: 'Revisar importação', failed: 'Falha na importação', importRow: 'Linha',
+  insertions: 'Inserções', updates: 'Atualizações', approve: 'Aprovar importação',
+  imports: 'Importar entradas', jobStatus: 'Verificar importação', queued: 'Na fila', importMode: 'Operação',
+  importCreate: 'Criar entradas', importUpdate: 'Substituir entradas pelo ID', importFormat: 'Formato do arquivo',
+  invalidImport: 'Confira o arquivo, a codificação e as opções de importação.',
   replaceMedia: 'Substituir arquivo', removeMedia: 'Remover anexo', confirmMedia: 'Confirmar remoção',
   media: 'Anexos', attach: 'Anexar arquivo', invalidMedia: 'Selecione um PNG, GIF ou JPEG válido de até 10 MB ou um MP4 de até 50 MB.',
   columnmaker: 'ColumnMaker', columnWidth: 'Largura da coluna (px)', columnHeight: 'Altura da coluna (px)', spacing: 'Espaçamento (px)',

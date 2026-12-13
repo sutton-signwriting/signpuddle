@@ -388,6 +388,63 @@ in the same update. This checks fresh UserInfo for the exact add, edit or
 manage role covering the stored location. Leave the flag false on local
 installations, which cannot supply Site Grants.
 
+## Web import
+
+Migrate through 015 and add these permissions to the authenticated role
+used by the web service and worker, alongside the Entry and session grants.
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON jobs TO signpuddle;
+GRANT SELECT, INSERT, DELETE ON import_inputs, import_rows TO signpuddle;
+```
+
+Run `npm run worker` from the built release as a separate supervised process
+with the same instance database and authentication settings as the web
+service. Each process handles one job at a time. Use `npm run worker -- --once`
+for one cleanup and claim cycle. Allow multipart requests of up to 50,065,536
+bytes at the proxy. Keep these routes and request bodies out of caches and logs.
+
+Choose **Import Entries** in Collection settings. Upload a UTF-8 CSV or JSON
+file of up to 50,000,000 bytes and 50,000 Entries. Select FSW or SWU explicitly.
+**Create** assigns new IDs. **Replace** requires distinct active Entry UUIDs in
+this Collection and replaces all editable fields, keeping existing attachments.
+Only the submitting admin can open the status link. Review the sample, counts,
+revision and SHA-256 digest before approving. Stale batches require a new upload.
+If a session expires, sign in again as the same admin and approve again.
+
+JSON v1 example with ordered terms
+
+```json
+{"version":1,"collection":"example","encoding":"FSW","entries":[{"sign":"L520x520S10000490x490","terms":["Flower","Flor"],"media":[]}]}
+```
+
+CSV v1 uses this exact header
+
+```csv
+version,encoding,id,legacy_sid,sign,signtext,terms,text,source,detail,attribution,created_at,updated_at,media
+```
+
+Quote cells and double embedded quotes. Use JSON arrays for terms and media,
+empty cells for absent scalars and ISO UTC timestamps ending in Z. Prefix a
+leading apostrophe, formula character (`=`, `+`, `-`, `@`), tab or line break
+with one apostrophe. Only CSV removes this protective prefix. The worker
+ignores supplied permissions, Collection identity, legacy keys, ownership,
+dates and attachment descriptors. Attribution is display text. Entry limits
+match the writer, including 100 terms of up to 256 characters each and 4,096
+characters for their escaped lines. Keep CSV records and JSON Entries within
+128 KiB and JSON nesting within eight levels.
+
+PostgreSQL stores private chunks transactionally with the receipt. The worker
+renews a 30-second lease every five seconds and retries transient failures
+after five and ten seconds. After three attempts the admin can retry from
+the status page. Cleanup removes inputs and staged rows after 24 hours in a
+non-running, non-queued state. This expires pending approvals and preserves
+the receipt for replay. Successful batches append one `entry-import` audit
+event and advance the Collection content revision once.
+
+After building, run `LONG_IMPORT=1 node --test --test-name-pattern="killed worker" test/web-import.test.js`
+to rehearse a worker crash and a validation exceeding 100 seconds on synthetic data.
+
 ## Offline legacy migration
 
 Build the release, migrate through 014 and grant the web role SELECT on

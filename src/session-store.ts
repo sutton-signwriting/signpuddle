@@ -52,7 +52,7 @@ export type Change<T> = (
 export abstract class SessionStore {
   constructor(protected db: Pool) {}
 
-  abstract use(req: Request, activity?: 'user' | 'background'): Promise<Session | undefined>;
+  abstract use(req: Request, activity?: 'user' | 'background' | 'poll'): Promise<Session | undefined>;
   abstract close(req: Request): Promise<void>;
   abstract canCreateAndRecover(actor: Actor): Promise<boolean>;
   abstract write<T>(actor: Actor, check: WriteCheck, change: Change<T>): Promise<T>;

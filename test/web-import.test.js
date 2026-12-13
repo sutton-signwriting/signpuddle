@@ -1,0 +1,355 @@
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { before, beforeEach, test } from 'node:test';
+import express from 'express';
+import { Client, Pool } from 'pg';
+import { createApp } from '../dist/app.js';
+import { grantWebAccess, httpsFixture, login } from '../support/login.js';
+import { startDatabase } from '../support/service.js';
+
+const cid = '00000000-0000-4000-8000-000000000001';
+const collection = '/en/collections/' + cid;
+const path = collection + '/imports';
+const sign = 'L520x520S10000490x490';
+const json = entries => JSON.stringify({ version: 1, encoding: 'FSW', collection: cid, entries });
+const input = json([{ sign, terms: ['Orchid'] }]);
+let origin, owner, db, cookie, provider, env;
+let visitor = 0;
+before(async t => {
+  t.after(() => Promise.all([owner?.end(), db?.end()]));
+  const { ownerUrl, webUrl } = await startDatabase(t);
+  execFileSync(process.execPath, ['dist/migrate.js'], { env: { DATABASE_URL: ownerUrl } });
+  owner = new Client({ connectionString: ownerUrl });
+  await owner.connect();
+  db = new Pool({ connectionString: webUrl });
+  await grantWebAccess(owner);
+  const listen = await httpsFixture(t);
+  provider = await login(listen, '127.0.0.2');
+  const app = express();
+  origin = await listen('127.0.0.1', app);
+  env = {
+    SIGNPUDDLE_ORIGIN: origin, OIDC_ISSUER: provider.issuer, OIDC_SITE: 'synthetic.test',
+    OIDC_CLIENT_ID: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-secret', DATABASE_URL: webUrl,
+  };
+  app.use(createApp(db, env));
+  const start = await fetch(origin + '/auth/sign-in', { redirect: 'manual' });
+  const redirect = await fetch(start.headers.get('location'), { redirect: 'manual' });
+  const end = await fetch(redirect.headers.get('location'), {
+    redirect: 'manual', headers: { cookie: start.headers.get('set-cookie').split(';')[0] },
+  });
+  cookie = end.headers.getSetCookie().find(item => item.startsWith('__Host-signpuddle=')).split(';')[0];
+});
+
+beforeEach(async () => {
+  visitor++;
+  await owner.query('TRUNCATE collections CASCADE');
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=now()');
+  await owner.query(await readFile('db/demo.sql', 'utf8'));
+  await owner.query('UPDATE collections SET public_level=0 WHERE legacy_sgn=42');
+  await owner.query(`INSERT INTO collection_grants (collection_id, principal_id, level, grantor_id, origin)
+    SELECT $1,id,5,id,'fixture' FROM principals WHERE issuer=$2`, [cid, provider.issuer]);
+});
+
+const get = url => fetch(origin + url, { headers: { cookie } });
+const page = async url => (await get(url)).text();
+const controls = html => Object.fromEntries([...html.matchAll(/name="(\w+)" value="([^"]*)"/g)].map(m => [m[1], m[2]]));
+function post(url, body) {
+  return fetch(origin + url, { method: 'POST', redirect: 'manual', headers: { cookie, origin, 'x-forwarded-for': '192.0.2.' + visitor }, body });
+}
+async function upload(bytes = input, options = {}) {
+  const body = new FormData();
+  for (const [key, value] of Object.entries({
+    ...controls(await page(path)), encoding: 'FSW', mode: 'create', format: 'json', ...options,
+  })) body.set(key, value);
+  body.set('file', new Blob([bytes]), 'ignored.json');
+  return post(path, body);
+}
+
+test('admin submits once and receives a private status link even with the worker offline', async () => {
+  assert.ok((await page(collection + '/admin')).includes(path));
+  const form = controls(await page(path));
+  const ack = await upload(input, form);
+  assert.equal(ack.status, 202);
+  const job = ack.headers.get('location');
+  assert.ok(job.startsWith(path + '/'));
+  assert.ok((await ack.text()).includes('href="' + job + '"'));
+  assert.equal((await upload(input, form)).headers.get('location'), job);
+  assert.equal((await upload(input + ' ', form)).status, 409);
+  assert.equal((await get(job)).headers.get('cache-control'), 'private, no-store');
+  assert.match(await page(job), /Queued/);
+  assert.equal((await fetch(origin + job)).status, 404);
+  await owner.query('UPDATE collection_grants SET level=4');
+  assert.equal((await get(job)).status, 404);
+  assert.equal((await upload(input, form)).status, 403);
+});
+
+test('oversize files and missing encoding never enqueue a job', async () => {
+  const form = controls(await page(path));
+  assert.equal((await upload(input, { ...form, csrf: 'wrong' })).status, 403);
+  assert.equal((await upload(input, { ...form, encoding: '' })).status, 422);
+  assert.equal((await upload(Buffer.alloc(50_000_001), form)).status, 413);
+  assert.equal((await upload(input, form)).status, 202);
+});
+
+async function work() {
+  const { importWorker } = await import('../dist/import-worker.js');
+  await importWorker(db, env)();
+}
+
+test('worker stages an immutable preview and reports only safe row errors', async () => {
+  const job = (await upload()).headers.get('location');
+  await work();
+  const preview = await page(job);
+  assert.match(preview, /Insertions 1/);
+  assert.match(preview, /Updates 0/);
+  assert.match(preview, /Orchid/);
+  assert.match(controls(preview).digest, /^[a-f0-9]{64}$/);
+  assert.ok(controls(preview).revision);
+  assert.doesNotMatch(await page(collection), /Orchid/);
+  const bad = (await upload(json([{ sign, terms: [] }, { sign: 'private invalid sign', terms: [] }]))).headers.get('location');
+  await work();
+  const error = await page(bad);
+  assert.match(error, /Row 2 · sign/);
+  assert.doesNotMatch(error, /private invalid sign|Approve/);
+});
+
+test('update mode validates each ID against the target Collection before approval', async () => {
+  const foreign = '20000000-0000-4000-8000-000000000001';
+  await owner.query('INSERT INTO entries (id,collection_id,sign) SELECT $1,id,$2 FROM collections WHERE legacy_sgn=43', [foreign, sign]);
+  const job = (await upload(json([{ id: foreign, sign, terms: [] }]), { mode: 'update' })).headers.get('location');
+  await work();
+  assert.match(await page(job), /Row 1 · id/);
+});
+
+async function approve(job, changes = {}) {
+  return post(job, new URLSearchParams({ ...controls(await page(job)), ...changes }));
+}
+
+test('only the approved digest and revision publish, once, through word and sign search', async () => {
+  const form = controls(await page(path));
+  const job = (await upload(input, form)).headers.get('location');
+  await work();
+  assert.equal((await approve(job, { digest: '0'.repeat(64) })).status, 409);
+  assert.equal((await approve(job, { revision: '999' })).status, 409);
+  const approval = controls(await page(job));
+  assert.equal((await approve(job)).status, 303);
+  assert.doesNotMatch(await page(collection), /Orchid/);
+  await Promise.all([work(), work()]);
+  assert.match(await page(job), /Import complete/);
+  assert.equal((await upload(input, form)).headers.get('location'), job);
+  assert.equal((await approve(job, approval)).status, 303);
+  await work();
+  const results = await page(collection + '/search?q=orchid');
+  assert.equal(results.match(/Orchid/g)?.length, 1);
+  assert.match(await page(collection + '/search?type=sign&q=' + sign), /Orchid/);
+});
+
+if (process.env.LONG_IMPORT) test('recover a killed worker and keep a long validation leased', async t => {
+  const bytes = json(Array.from({ length: 500 }, (_, i) => ({ sign, terms: ['Orchid' + i] })));
+  const start = performance.now();
+  const ack = await upload(bytes);
+  assert.equal(ack.status, 202);
+  const job = ack.headers.get('location');
+  const elapsed = performance.now() - start;
+  t.diagnostic('Acknowledged in ' + Math.round(elapsed) + ' ms');
+  assert.ok(elapsed < 10000);
+  function worker() {
+    const child = spawn(process.execPath, ['dist/worker.js', '--once'], { env });
+    t.after(() => child.kill());
+    return { child, done: once(child, 'exit') };
+  }
+  await owner.query(`
+    CREATE FUNCTION slow_import() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN PERFORM pg_advisory_xact_lock(19); RETURN NULL; END $$;
+    CREATE TRIGGER slow_import BEFORE INSERT ON import_rows FOR EACH STATEMENT EXECUTE FUNCTION slow_import();
+  `);
+  await owner.query('BEGIN; SELECT pg_advisory_xact_lock(19)');
+  try {
+    const first = worker();
+    for (let attempt = 0; attempt < 30 && !(await page(job)).includes('Processing'); attempt++) await delay(100);
+    assert.match(await page(job), /Processing/);
+    first.child.kill('SIGKILL');
+    await first.done;
+    await delay(31000);
+    const second = worker();
+    // Deliberately hold validation beyond the proxy deadline and three lease periods.
+    await delay(103000);
+    const contender = worker();
+    assert.deepEqual(await Promise.race([contender.done, delay(5000)]), [0, null]);
+    assert.match(await page(job), /Processing/);
+    await owner.query('COMMIT');
+    assert.deepEqual(await second.done, [0, null]);
+    assert.match(await page(job), /Insertions 500/);
+    assert.equal((await approve(job)).status, 303);
+    await work();
+    assert.match(await page(job), /Import complete/);
+  } finally {
+    await owner.query('ROLLBACK; DROP FUNCTION slow_import() CASCADE');
+  }
+});
+
+async function approved() {
+  const job = (await upload()).headers.get('location');
+  await work();
+  assert.equal((await approve(job)).status, 303);
+  return job;
+}
+
+test('recent authentication expires after approval and requires a fresh confirmation', async () => {
+  const job = await approved();
+  await owner.query("UPDATE partner_sessions SET recent_auth_time=now()-interval '16 minutes'");
+  await work();
+  assert.doesNotMatch(await page(collection), /Orchid/);
+  assert.match(await page(job), /approve to continue/);
+  const challenge = await approve(job);
+  assert.equal(new URL(challenge.headers.get('location')).searchParams.get('max_age'), '900');
+  const redirect = await fetch(challenge.headers.get('location'), { redirect: 'manual' });
+  const end = await fetch(redirect.headers.get('location'), { redirect: 'manual', headers: {
+    cookie: cookie + '; ' + challenge.headers.get('set-cookie').split(';')[0],
+  } });
+  assert.equal(end.headers.get('location'), job);
+  assert.equal((await approve(job)).status, 303);
+  await work();
+  assert.match(await page(job), /Import complete/);
+});
+
+test('revoking Collection admin after approval prevents application and status access', async () => {
+  const job = await approved();
+  await owner.query('UPDATE collection_grants SET level=1');
+  await work();
+  assert.equal((await get(job)).status, 404);
+  assert.doesNotMatch(await page(collection), /Orchid/);
+});
+
+test('apply checks fresh Site Grants when required', async t => {
+  await owner.query('UPDATE collections SET require_site_grant=true');
+  provider.response.profile = { site_grants: [{ site: '*', scope: 'country', role: 'admin', country: 'BR' }] };
+  t.after(() => { delete provider.response.profile; });
+  const job = await approved();
+  provider.response.profile.site_grants = [];
+  await work();
+  assert.match(await page(job), /approve to continue/);
+  assert.doesNotMatch(await page(collection), /Orchid/);
+});
+
+test('a stale Collection and a changed staged batch both roll back without partial publication', async () => {
+  const stale = await approved();
+  await owner.query('UPDATE collections SET content_revision=content_revision+1');
+  await work();
+  assert.match(await page(stale), /Import failed/);
+  const job = (await upload(json([{ sign, terms: ['Orchid'] }, { sign, terms: ['Iris'] }]))).headers.get('location');
+  await work();
+  await approve(job);
+  await owner.query("UPDATE import_rows SET payload=replace(payload,'Iris','Daisy') WHERE ordinal=2");
+  await work();
+  assert.match(await page(job), /Import failed/);
+  assert.doesNotMatch(await page(collection), /Orchid|Daisy|Iris/);
+});
+
+test('a transient failure permits bounded retries and manual retry after exhaustion', async t => {
+  const job = await approved();
+  provider.response.userInfoUnavailable = true;
+  t.after(() => { delete provider.response.userInfoUnavailable; });
+  await work();
+  assert.match(await page(job), /Queued/);
+  for (let i = 0; i < 2; i++) {
+    await owner.query('UPDATE jobs SET available_at=now()');
+    await work();
+  }
+  const status = await page(job);
+  assert.match(status, /Retry/);
+  delete provider.response.userInfoUnavailable;
+  assert.equal((await post(job, new URLSearchParams(controls(status)))).status, 303);
+  await work();
+  assert.match(await page(job), /Import complete/);
+});
+
+test('a worker returning after takeover cannot publish the same batch', async t => {
+  const job = await approved();
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  t.after(() => resume.resolve());
+  provider.response.onUserInfo = async () => {
+    delete provider.response.onUserInfo;
+    entered.resolve();
+    await resume.promise;
+  };
+  const first = work();
+  await entered.promise;
+  await owner.query("UPDATE jobs SET lease_until=now()-interval '1 minute'");
+  await work();
+  assert.match(await page(job), /Import complete/);
+  resume.resolve();
+  await first;
+  assert.match(await page(job), /Import complete/);
+  assert.equal((await page(collection)).match(/Orchid/g)?.length, 1);
+});
+
+test('expired previews lose their approval controls and cannot be replayed', async () => {
+  const job = (await upload()).headers.get('location');
+  await work();
+  const form = controls(await page(job));
+  await owner.query("UPDATE jobs SET updated_at=now()-interval '2 days'");
+  await work();
+  const status = await page(job);
+  assert.match(status, /Expired/);
+  assert.doesNotMatch(status, /Orchid|Approve/);
+  assert.equal((await approve(job, form)).status, 409);
+});
+
+test('a CSV update keeps the Entry identity and replaces its terms and search projections', async () => {
+  const eid = '10000000-0000-4000-8000-000000000001';
+  const csv = 'version,encoding,id,legacy_sid,sign,signtext,terms,text,source,detail,attribution,created_at,updated_at,media\n' +
+    `1,FSW,${eid},23,R520x520S10011490x490,,"[""Lily"",""Lírio""]","line 1\nline 2",,,,,,[]\n`;
+  const job = (await upload(csv, { format: 'csv', mode: 'update' })).headers.get('location');
+  await work();
+  assert.match(await page(job), /Updates 1/);
+  await approve(job);
+  await work();
+  assert.match(await page(job), /Import complete/);
+  const entry = await page(collection + '/entries/' + eid);
+  assert.match(entry, /Lily[\s\S]*Lírio/);
+  assert.doesNotMatch(entry, /Flower/);
+  assert.doesNotMatch(await page(collection + '/search?q=flower'), new RegExp(eid));
+  assert.match(await page(collection + '/search?type=sign&q=R520x520S10011490x490'), new RegExp(eid));
+});
+
+test('status polling stays available while a worker holds the session write lock', async () => {
+  const job = await approved();
+  await owner.query('BEGIN; SELECT id FROM partner_sessions FOR UPDATE');
+  try {
+    const response = await fetch(origin + job, { headers: { cookie }, signal: AbortSignal.timeout(1000) });
+    assert.equal(response.status, 200);
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+});
+
+test('the full 50 MB file limit is accepted and malformed UTF-8 fails privately in the worker', async () => {
+  const bytes = Buffer.alloc(50_000_000, ' ');
+  bytes.write(input);
+  bytes[bytes.length - 1] = 255;
+  const ack = await upload(bytes);
+  assert.equal(ack.status, 202);
+  await work();
+  assert.match(await page(ack.headers.get('location')), /Import failed/);
+});
+
+test('even another admin cannot see or approve the owner’s preview', async t => {
+  const job = (await upload()).headers.get('location');
+  await work();
+  const form = controls(await page(job));
+  t.after(() => owner.query(`UPDATE partner_sessions SET principal_id=(
+    SELECT id FROM principals WHERE issuer=$1 AND subject<>'another-admin')`, [provider.issuer]));
+  await owner.query(`WITH other AS (
+    INSERT INTO principals (issuer,subject) VALUES ($1,'another-admin') RETURNING id
+  ), admin AS (
+    INSERT INTO collection_grants (collection_id,principal_id,level,grantor_id,origin)
+    SELECT $2,id,5,id,'fixture' FROM other
+  ) UPDATE partner_sessions SET principal_id=(SELECT id FROM other)`, [provider.issuer, cid]);
+  assert.equal((await get(job)).status, 404);
+  assert.equal((await post(job, new URLSearchParams(form))).status, 404);
+});

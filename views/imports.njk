@@ -1,0 +1,55 @@
+{% extends "layout.njk" %}
+{% block title %}{{ t.imports }}{% endblock %}
+{% block content %}
+<h1>{{ t.imports }}</h1>
+<p><a href="/{{ locale }}/collections/{{ item.id }}"><bdi>{{ item.name }}</bdi></a></p>
+{% if location %}
+<p><a href="{{ location }}">{{ t.jobStatus }}</a></p>
+{% elif job %}
+<h2>{{ t.previewJob if job.status == 'preview' else t[job.status] }}</h2>
+{% if job.error_field %}<p role="alert">{{ t.importRow }} {{ job.error_row }} · {{ job.error_field }}</p>{% endif %}
+{% if job.total %}
+<p>{{ t.insertions }} {{ job.total if job.mode == 'create' else 0 }} · {{ t.updates }} {{ job.total if job.mode == 'update' else 0 }}</p>
+{% endif %}
+{% if job.status == 'running' %}<p>{{ t.importRow }} {{ job.progress }}</p>{% endif %}
+{% if job.status == 'preview' or job.status == 'paused' or job.status == 'retryable' %}
+{% if job.digest %}
+<h3>{{ t.importSample }}</h3>
+<ol>{% for row in samples %}
+  <li>
+    {% if row.id %}<a href="/{{ locale }}/collections/{{ item.id }}/entries/{{ row.id }}">{{ row.id }}</a>{% endif %}
+    <bdi>{{ row.terms | join(', ') }}</bdi> <code>{{ row.sign }} {{ row.signtext }}</code>
+    <dl>{% for field in ['text','source','detail','attribution'] %}
+      {% if row[field] %}<dt>{{ t[field] }}</dt><dd><bdi>{{ row[field] }}</bdi></dd>{% endif %}
+    {% endfor %}</dl>
+  </li>
+{% endfor %}</ol>
+<p>{{ t.importRevision }} {{ job.revision }}</p>
+<p>SHA-256 <code>{{ job.digest }}</code></p>
+{% endif %}
+<form method="post" action="{{ path }}/{{ job.id }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% if job.digest %}
+  <input type="hidden" name="digest" value="{{ job.digest }}">
+  <input type="hidden" name="revision" value="{{ job.revision }}">
+  {% endif %}
+  {% if job.status == 'retryable' %}<button name="action" value="retry">{{ t.retryImport }}</button>
+  {% else %}<button name="action" value="approve">{{ t.approve }}</button>{% endif %}
+</form>
+{% endif %}
+<p><a href="{{ path }}">{{ t.imports }}</a> · <a href="{{ path }}/{{ job.id }}">{{ t.jobStatus }}</a></p>
+{% else %}
+<form method="post" action="{{ path }}" enctype="multipart/form-data">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="key" value="{{ key }}">
+  <label>{{ t.importMode }}<select name="mode">
+    <option value="create">{{ t.importCreate }}</option>
+    <option value="update">{{ t.importUpdate }}</option>
+  </select></label>
+  <label>{{ t.encoding }}<select name="encoding"><option>FSW</option><option>SWU</option></select></label>
+  <label>{{ t.importFormat }}<select name="format"><option value="csv">CSV</option><option value="json">JSON</option></select></label>
+  <label>UTF-8 (50 MB)<input type="file" name="file" accept=".csv,.json" required></label>
+  <button>{{ t.preview }}</button>
+</form>
+{% endif %}
+{% endblock %}
