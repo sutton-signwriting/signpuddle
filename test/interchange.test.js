@@ -47,3 +47,12 @@ test('updates require distinct Entry IDs', async () => {
   await assert.rejects(decode([entry, { ...entry, id: id.toUpperCase() }], update), { row: 2, field: 'id' });
   assert.equal((await decode([entry], update))[0].id, id);
 });
+
+test('the JSON Entry size bound counts UTF-8 bytes independently of metadata order', async () => {
+  const entry = { sign: swu, terms: [], ignored: '🌿'.repeat(34000) };
+  await assert.rejects(decode([entry]), { field: 'entry', row: 1 });
+  const ok = { ...entry, ignored: 'A'.repeat(131000) };
+  const data = JSON.stringify({ version: 1, collection: 'B'.repeat(500), encoding: 'SWU', entries: [ok] });
+  const options = { format: 'json', encoding: 'SWU', mode: 'create' };
+  assert.equal((await Array.fromAsync(interchange([Buffer.from(data)], options))).length, 1);
+});

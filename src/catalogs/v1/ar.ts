@@ -1,4 +1,8 @@
 export default {
+  importFields: {
+    id: 'معرّف المدخل', legacy_sid: 'المعرّف القديم', version: 'إصدار الصيغة', header: 'رأس CSV',
+    collection: 'المجموعة', digest: 'المجموع الاختباري', terms: 'المصطلحات', json: 'JSON', csv: 'CSV',
+  },
   importRevision: 'مراجعة المجموعة', importSample: 'معاينة أول خمسة مدخلات',
   expired: 'انتهت المهلة. ارفع الملف مجددًا.',
   retryable: 'توقفت المعالجة. أعد المحاولة.', retryImport: 'إعادة محاولة الاستيراد',

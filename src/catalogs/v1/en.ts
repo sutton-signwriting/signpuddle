@@ -1,4 +1,8 @@
 export default {
+  importFields: {
+    id: 'Entry ID', legacy_sid: 'Legacy ID', version: 'Format version', header: 'CSV header',
+    collection: 'Collection', digest: 'Checksum', terms: 'Terms', json: 'JSON', csv: 'CSV',
+  },
   importRevision: 'Collection revision', importSample: 'Preview of the first five Entries',
   expired: 'Expired. Upload the file again.',
   retryable: 'Processing stopped. Try again.', retryImport: 'Retry import',

@@ -35,6 +35,7 @@ export function recent(time: Date | null, at: number) {
 export class SessionEnded extends Error {}
 export class ConfirmationRequired extends Error {}
 export class AuthorizationRequired extends Error {}
+export type Activity = 'user' | 'background' | 'poll';
 export type Actor = { sessionId: string; id: string };
 
 type Session = { sessionId: string; locale: Locale; recent: boolean } & ({ id: string } | { id: undefined });
@@ -52,9 +53,12 @@ export type Change<T> = (
 export abstract class SessionStore {
   constructor(protected db: Pool) {}
 
-  abstract use(req: Request, activity?: 'user' | 'background' | 'poll'): Promise<Session | undefined>;
+  abstract use(req: Request, activity?: Activity): Promise<Session | undefined>;
   abstract close(req: Request): Promise<void>;
   abstract canCreateAndRecover(actor: Actor): Promise<boolean>;
+  // An upload may already have uncommitted private chunks. Lock only after
+  // streaming, and bind their enqueue to the same ordinary write transaction.
+  abstract write<T>(actor: Actor, check: 'ordinary', change: Change<T>, client: PoolClient): Promise<T>;
   abstract write<T>(actor: Actor, check: WriteCheck, change: Change<T>): Promise<T>;
 
   privileged<T>(actor: Actor, change: Change<T>) {
@@ -66,7 +70,8 @@ export abstract class SessionStore {
     return value && digest('session:' + value).toString('base64url');
   }
 
-  protected transaction<T>(operation: (db: PoolClient) => Promise<T>) {
+  protected transaction<T>(operation: (db: PoolClient) => Promise<T>, client?: PoolClient) {
+    if (client) return operation(client);
     return transaction(this.db, operation);
   }
 }

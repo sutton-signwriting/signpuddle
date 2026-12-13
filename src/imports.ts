@@ -17,15 +17,25 @@ const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefin
 export function imports(db: Pool, login: { origin: string; issuer?: string }, sessions: SessionStore, challenge: Challenge) {
   const routes = Router({ caseSensitive: true, strict: true });
   const base = '/:locale/collections/:cid/imports';
-  routes.post(base, rateLimit({ limit: 20, windowMs: 60_000 }));
-  routes.post(base + '/:id', urlencoded({ extended: false, limit: '2kb' }));
-  routes.all([base, base + '/:id'], async (req, res, next) => {
+  const parse = urlencoded({ extended: false, limit: '2kb' });
+  const throttle = rateLimit({
+    limit: 20, windowMs: 60_000,
+    handler: (_req, res) => {
+      const context = uiContext(res.locals.locale);
+      res.status(429).send(templates.render('error.njk', { ...context, message: context.t.tooManyRequests }));
+    },
+  });
+  routes.all([base, base + '/:id'], (req, res, next) => {
     const locale = locales.find(tag => tag === req.params.locale);
-    if (!locale || !['GET', 'HEAD', 'POST'].includes(req.method)) return next();
+    if (!locale || !['GET', 'HEAD', 'POST'].includes(req.method)) return next('route');
     res.locals.locale = locale;
     res.set('Cache-Control', 'private, no-store');
     res.set('Referrer-Policy', 'same-origin');
     res.set('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' " + (login.issuer ?? ''));
+    if (req.method === 'POST') return throttle(req, res, next);
+    next();
+  }, async (req, res) => {
+    const locale = res.locals.locale;
     const context = uiContext(locale);
     const { t } = context;
     const { cid, id } = req.params as { cid: string; id?: string };
@@ -46,7 +56,13 @@ export function imports(db: Pool, login: { origin: string; issuer?: string }, se
     if (write && (!csrf || req.get('origin') !== login.origin)) return fail(403);
     let sessionId;
     try {
-      const actor = await sessions.use(req, id && !write ? 'poll' : undefined);
+      if (id && write) {
+        await new Promise<void>((resolve, reject) => parse(req, res, error =>
+          error ? reject(new AdminError(error.status === 413 ? 413 : 422)) : resolve()));
+        if (req.body?.csrf !== csrf) return fail(403);
+      }
+      const activity = id ? 'poll' : req.query.continued === '1' ? 'background' : undefined;
+      const actor = await sessions.use(req, write ? undefined : activity);
       if (actor && !actor.id && !write && req.query.continued !== '1') {
         return challenge(res, path + (id ? '/' + id : ''), 'continue', actor.sessionId);
       }
@@ -56,7 +72,7 @@ export function imports(db: Pool, login: { origin: string; issuer?: string }, se
       if (item?.level !== levels.admin) return fail(!id && item?.level ? 403 : 404);
       const view = { ...context, signedIn: true, item, csrf, path };
       if (write && !id) {
-        const location = path + '/' + await enqueue(db, req, item.id, actor, csrf);
+        const location = path + '/' + await enqueue(db, sessions, req, item.id, actor, csrf);
         return res.status(202).location(location).send(templates.render('imports.njk', { ...view, location }));
       }
       if (!id) return res.send(templates.render('imports.njk', { ...view, key: randomUUID() }));
@@ -64,13 +80,13 @@ export function imports(db: Pool, login: { origin: string; issuer?: string }, se
         AND actor_id=$3 AND kind='import'`, [id, cid, actor.id]);
       if (!job) return fail(404);
       if (write) {
-        if (req.body?.csrf !== csrf) return fail(403);
         await approveImport(sessions, actor, job, req.body);
         return res.redirect(303, path + '/' + job.id);
       }
       const { rows } = await db.query('SELECT payload FROM import_rows WHERE job_id=$1 ORDER BY ordinal LIMIT 5', [job.id]);
       res.send(templates.render('imports.njk', { ...view, job, samples: rows.map(row => JSON.parse(row.payload)) }));
     } catch (error) {
+      if (error instanceof AuthorizationRequired && !id) return fail(401);
       if (error instanceof SessionEnded) return fail(401);
       if (sessionId && id && (error instanceof ConfirmationRequired || error instanceof AuthorizationRequired)) {
         return challenge(res, path + '/' + id, error instanceof ConfirmationRequired ? 'step-up' : 'continue', sessionId);

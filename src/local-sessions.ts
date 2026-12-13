@@ -7,7 +7,7 @@ import { defaultLimits } from './login.js';
 import { lockAccount, loginName, passwordHash, validPassword } from './local-accounts.js';
 import {
   SessionStore, ConfirmationRequired, SessionEnded, deadline, digest, handle, interactive, recent, seconds,
-  type Actor, type Change, type WriteCheck,
+  type Activity, type Actor, type Change, type WriteCheck,
 } from './session-store.js';
 
 interface LocalRow {
@@ -63,7 +63,7 @@ export class LocalSessions extends SessionStore {
     if (value) await this.db.query('DELETE FROM local_sessions WHERE handle_digest=$1', [digest(value)]);
   }
 
-  async use(req: Request, activity: 'user' | 'background' | 'poll' = interactive(req) ? 'user' : 'background') {
+  async use(req: Request, activity: Activity = interactive(req) ? 'user' : 'background') {
     const value = handle(req);
     if (!value) return;
     return this.transaction(async db => {
@@ -115,7 +115,7 @@ export class LocalSessions extends SessionStore {
     });
   }
 
-  async write<T>(actor: Actor, check: WriteCheck, change: Change<T>) {
+  async write<T>(actor: Actor, check: WriteCheck, change: Change<T>, client?: PoolClient) {
     return this.transaction(async db => {
       const row = await this.lock(db, actor);
       if (!row) throw new SessionEnded();
@@ -128,6 +128,6 @@ export class LocalSessions extends SessionStore {
       const result = await change(db, { mode: 'local', grants: [], canCreateAndRecover: row.operator, issuer: row.issuer }, recheck);
       await recheck();
       return result;
-    });
+    }, client);
   }
 }

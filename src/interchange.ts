@@ -7,8 +7,9 @@ import { canonical } from './signwriting.js';
 import { pipeline } from 'node:stream';
 import { parse } from 'csv-parse';
 
-const columns = ['version','encoding','id','legacy_sid','sign','signtext','terms','text','source','detail',
-  'attribution','created_at','updated_at','media'] as const;
+const maxRecord = 128 * 1024;
+const columns = ['version', 'encoding', 'id', 'legacy_sid', 'sign', 'signtext', 'terms', 'text', 'source', 'detail',
+  'attribution', 'created_at', 'updated_at', 'media'] as const;
 const formula = /^[=+\-@'\t\r\n]/;
 export const csvHeader = columns.join(',') + '\r\n';
 
@@ -25,9 +26,19 @@ export function csvRow(entry: Partial<Record<typeof columns[number], unknown>>) 
 type Input = AsyncIterable<Buffer> | Iterable<Buffer>;
 export type Options = { format: 'csv' | 'json'; encoding: 'FSW' | 'SWU'; mode: 'create' | 'update' };
 
+class InputUnavailable extends Error {}
+
+async function* readInput(input: Input) {
+  try { yield* input; }
+  catch (error) {
+    if (error instanceof RowError) throw error;
+    throw new InputUnavailable('Could not read import', { cause: error });
+  }
+}
+
 async function* utf8(input: Input) {
   const decoder = new TextDecoder('utf8', { fatal: true });
-  for await (const data of input) yield decoder.decode(data, { stream: true });
+  for await (const data of readInput(input)) yield decoder.decode(data, { stream: true });
   yield decoder.decode();
 }
 
@@ -41,21 +52,26 @@ function object(value: unknown): value is RecordData {
 }
 
 async function* jsonRecords(input: Input, encoding: string) {
-  const tokens = parser.asStream({ streamValues: false, maxDepth: 8, maxPackedLength: 131072 });
+  const tokens = parser.asStream({ streamValues: false, maxDepth: 8, maxPackedLength: maxRecord });
   const document = new Assembler();
-  let size = 0;
+  let size = 0, row = 0;
   pipeline(utf8(input), tokens, () => {});
   for await (const token of tokens) {
-    size += 1 + (typeof token.value === 'string' ? token.value.length : 0);
-    if (size > 131072 || (token.name === 'keyValue' && Object.hasOwn(document.current!, token.value))) {
+    // Bound the partial object too, before materializing a complete Entry.
+    size += 1 + (typeof token.value === 'string' ? Buffer.byteLength(token.value) : 0);
+    if (size > maxRecord || (token.name === 'keyValue' && Object.hasOwn(document.current!, token.value))) {
+      if (document.path[0] === 'entries') throw new RowError(row + 1, 'entry');
       throw new RowError(0, 'json');
     }
     document.consume(token);
     // Pop complete Entries as they arrive. Metadata may follow the array.
-    if (document.depth === 2 && document.path[0] === 'entries' &&
-        Array.isArray(document.current) && document.current.length) {
-      yield document.current.pop();
+    if (document.depth === 2 && document.path[0] === 'entries' && Array.isArray(document.current)) {
       size = 0;
+      if (!document.current.length) continue;
+      const value = document.current.pop();
+      if (Buffer.byteLength(JSON.stringify(value)) > maxRecord) throw new RowError(row + 1, 'entry');
+      row++;
+      yield value;
     }
   }
   const header = document.current;
@@ -67,7 +83,7 @@ async function* jsonRecords(input: Input, encoding: string) {
 
 async function* csvRecords(input: Input, encoding: string) {
   const csv = parse({
-    max_record_size: 131072,
+    max_record_size: maxRecord, raw: true,
     columns: header => {
       if (header.length !== columns.length || columns.some((key, i) => key !== header[i])) throw new RowError(0, 'header');
       return header;
@@ -79,11 +95,12 @@ async function* csvRecords(input: Input, encoding: string) {
   });
   let n = 0;
   pipeline(utf8(input), csv, () => {});
-  for await (const row of csv) {
+  for await (const { record: row, raw } of csv) {
     n++;
+    if (Buffer.byteLength(raw.replace(/[\r\n]+$/, '')) > maxRecord) throw new RowError(n, 'entry');
     if (row.version !== '1') throw new RowError(n, 'version');
     if (row.encoding !== encoding) throw new RowError(n, 'encoding');
-    for (const field of ['terms','media']) {
+    for (const field of ['terms', 'media']) {
       try { row[field] = JSON.parse(row[field]); }
       catch { throw new RowError(n, field); }
     }
@@ -91,7 +108,7 @@ async function* csvRecords(input: Input, encoding: string) {
   }
 }
 
-function string(value: unknown, max: number): value is string {
+function validString(value: unknown, max: number): value is string {
   return typeof value === 'string' && value.length <= max && !/[\0\p{Cs}]/u.test(value);
 }
 
@@ -99,7 +116,7 @@ function entry(row: unknown, n: number, options: Options, seen: Set<string>) {
   if (!object(row)) throw new RowError(n, 'entry');
   const scalar = (key: keyof typeof limits) => {
     const value = row[key] ?? '';
-    if (!string(value, limits[key])) throw new RowError(n, key);
+    if (!validString(value, limits[key])) throw new RowError(n, key);
     return value;
   };
   const convert = (key: 'sign' | 'signtext') => {
@@ -112,15 +129,15 @@ function entry(row: unknown, n: number, options: Options, seen: Set<string>) {
   if (!sign && !signtext) throw new RowError(n, 'sign');
   const { terms, legacy_sid, media = [] } = row;
   if (!Array.isArray(terms) || terms.length > 100 ||
-      !terms.every(term => string(term, 256) && /[^\p{White_Space}\uFEFF]/u.test(term)) ||
+      !terms.every(term => validString(term, 256) && /[^\p{White_Space}\uFEFF]/u.test(term)) ||
       termLines(terms).length > limits.terms) throw new RowError(n, 'terms');
   if (!Array.isArray(media) || media.length > 100 || !media.every(object)) throw new RowError(n, 'media');
   if (legacy_sid != null && legacy_sid !== '' &&
       (!(options.format === 'csv' ? typeof legacy_sid === 'string' : typeof legacy_sid === 'number') ||
        !/^[1-9]\d{0,9}$/.test(String(legacy_sid)) || Number(legacy_sid) > 2147483647)) throw new RowError(n, 'legacy_sid');
-  for (const field of ['created_at','updated_at']) {
+  for (const field of ['created_at', 'updated_at']) {
     const time = row[field];
-    if (time != null && time !== '' && (!string(time, 30) ||
+    if (time != null && time !== '' && (!validString(time, 30) ||
         !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(time) || !Number.isFinite(Date.parse(time)) ||
         new Date(time).toISOString().slice(0, 19) !== time.slice(0, 19))) throw new RowError(n, field);
   }
@@ -146,7 +163,7 @@ export async function* interchange(input: Input, options: Options) {
     }
     if (!n) throw new RowError(0, 'entries');
   } catch (error) {
-    if (error instanceof RowError) throw error;
+    if (error instanceof RowError || error instanceof InputUnavailable) throw error;
     throw new RowError(n + 1, options.format);
   }
 }

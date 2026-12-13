@@ -1,4 +1,8 @@
 export default {
+  importFields: {
+    id: 'ID da entrada', legacy_sid: 'ID antigo', version: 'Versão do formato', header: 'Cabeçalho CSV',
+    collection: 'Coleção', digest: 'Soma de verificação', terms: 'Termos', json: 'JSON', csv: 'CSV',
+  },
   importRevision: 'Revisão da coleção', importSample: 'Prévia das cinco primeiras entradas',
   expired: 'Prazo expirado. Envie o arquivo novamente.',
   retryable: 'O processamento parou. Tente novamente.', retryImport: 'Repetir importação',

@@ -7,7 +7,16 @@
 <p><a href="{{ location }}">{{ t.jobStatus }}</a></p>
 {% elif job %}
 <h2>{{ t.previewJob if job.status == 'preview' else t[job.status] }}</h2>
-{% if job.error_field %}<p role="alert">{{ t.importRow }} {{ job.error_row }} · {{ job.error_field }}</p>{% endif %}
+{% if job.status == 'failed' %}
+<p role="alert" tabindex="-1" autofocus>
+  {% if job.error_field %}
+    {{ t.invalidImport }}
+    {% if job.error_row %}{{ t.importRow }} {{ job.error_row }} · {% endif %}{{ job.error_field }}
+    {% set label = t.importFields[job.error_field] or t[job.error_field] %}
+    {% if label %}({{ label }}){% endif %}
+  {% else %}{{ t.conflict }}{% endif %}
+</p>
+{% endif %}
 {% if job.total %}
 <p>{{ t.insertions }} {{ job.total if job.mode == 'create' else 0 }} · {{ t.updates }} {{ job.total if job.mode == 'update' else 0 }}</p>
 {% endif %}

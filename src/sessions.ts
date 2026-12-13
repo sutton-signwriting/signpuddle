@@ -3,7 +3,7 @@ import { covers, siteGrants } from './policy.js';
 import { fetchUserInfo, tokenRevocation, WWWAuthenticateChallengeError } from 'openid-client';
 import {
   AuthorizationRequired, ConfirmationRequired, SessionEnded, SessionStore, deadline, digest, handle,
-  interactive, recent, seconds, type Actor, type Change, type WriteCheck,
+  interactive, recent, seconds, type Activity, type Actor, type Change, type WriteCheck,
 } from './session-store.js';
 import type { Request } from 'express';
 import type { Pool, PoolClient } from 'pg';
@@ -106,14 +106,15 @@ export class Sessions extends SessionStore {
     });
   }
 
-  async write<T>(actor: Actor, check: WriteCheck, change: Change<T>) {
-    const checked = await this.actorSession(actor);
+  async write<T>(actor: Actor, check: WriteCheck, change: Change<T>, client?: PoolClient) {
+    if (client && check !== 'ordinary') throw new Error('External checks must precede the transaction');
+    const checked = await this.actorSession(actor, client);
     if (check === 'privileged' && !recent(checked.recent_auth_time, Math.floor(Date.now() / 1000))) throw new ConfirmationRequired();
     // UserInfo must not hold session or Collection locks. Bind its result to
     // the very same identity and credential when we reacquire the session.
     const grants = check !== 'ordinary' ? await this.currentGrants(checked) : [];
     return this.transaction(async db => {
-      const live = await this.actorSession(actor, db);
+      const live = client ? checked : await this.actorSession(actor, db);
       if (live.subject !== checked.subject || live.access_token !== checked.access_token) throw new SessionEnded();
       async function confirm(final: boolean) {
         const at = await liveTime(db, live.id, final);
@@ -127,7 +128,7 @@ export class Sessions extends SessionStore {
       }, () => confirm(false));
       await confirm(true);
       return result;
-    });
+    }, client);
   }
 
   private sidBinding(sub: string, sid: string) {
@@ -260,7 +261,7 @@ export class Sessions extends SessionStore {
     setTimeout(() => this.retryClosures(), 60_000).unref();
   }
 
-  async use(req: Request, activity: 'user' | 'background' | 'poll' = interactive(req) ? 'user' : 'background',
+  async use(req: Request, activity: Activity = interactive(req) ? 'user' : 'background',
     continuation?: { sessionId: string; authorization: Authorization }) {
     const value = handle(req);
     if (!value) return;

@@ -2,8 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { interchange, RowError, type ImportEntry, type Options } from './interchange.js';
 import { transaction } from './transaction.js';
-
-import { authorizeImport } from './import-approval.js';
+import { authorizeImport, type Batch } from './import-approval.js';
 import { AdminError } from './administration.js';
 import { saveEntry } from './publication.js';
 import { configureLogin, localOrigin } from './login.js';
@@ -11,9 +10,8 @@ import { LocalSessions } from './local-sessions.js';
 import { Sessions } from './sessions.js';
 import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type SessionStore } from './session-store.js';
 
-type Job = Options & {
-  id: string; collection_id: string; actor_id: string; session_id: string; input_digest: string;
-  revision: number; policy_revision: number; digest: string; total: number;
+type Job = Options & Batch & {
+  session_id: string; input_digest: string;
   attempts: number; lease: string; progress: number;
 };
 
@@ -92,7 +90,7 @@ async function validate(db: PoolClient, job: Job) {
   if (!saved.rowCount) throw new LeaseLost();
 }
 
-async function apply(sessions: SessionStore, job: Job) {
+async function apply(sessions: SessionStore, job: Job & { digest: string }) {
   const actor = { id: job.actor_id, sessionId: job.session_id };
   await sessions.privileged(actor, async (db, authority, recheck) => {
     await authorizeImport(db, job, authority);
@@ -142,7 +140,7 @@ async function runImport(db: Pool, sessions: SessionStore) {
       WHERE ${owned}`, [job.id, job.lease, job.progress]).catch(() => {});
   }, 5000);
   try {
-    if (job.digest) await apply(sessions, job);
+    if (job.digest !== null) await apply(sessions, job);
     else await transaction(db, client => validate(client, job));
   } catch (error) {
     if (!(error instanceof LeaseLost)) {

@@ -431,8 +431,8 @@ with one apostrophe. Only CSV removes this protective prefix. The worker
 ignores supplied permissions, Collection identity, legacy keys, ownership,
 dates and attachment descriptors. Attribution is display text. Entry limits
 match the writer, including 100 terms of up to 256 characters each and 4,096
-characters for their escaped lines. Keep CSV records and JSON Entries within
-128 KiB and JSON nesting within eight levels.
+characters for their escaped lines. Keep CSV records and compact JSON Entries within
+128 KiB of UTF-8 and JSON nesting within eight levels.
 
 PostgreSQL stores private chunks transactionally with the receipt. The worker
 renews a 30-second lease every five seconds and retries transient failures

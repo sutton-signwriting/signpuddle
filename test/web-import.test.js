@@ -46,7 +46,7 @@ before(async t => {
 beforeEach(async () => {
   visitor++;
   await owner.query('TRUNCATE collections CASCADE');
-  await owner.query('UPDATE partner_sessions SET recent_auth_time=now()');
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=now(), last_activity=now()');
   await owner.query(await readFile('db/demo.sql', 'utf8'));
   await owner.query('UPDATE collections SET public_level=0 WHERE legacy_sgn=42');
   await owner.query(`INSERT INTO collection_grants (collection_id, principal_id, level, grantor_id, origin)
@@ -352,4 +352,41 @@ test('even another admin cannot see or approve the owner’s preview', async t =
   ) UPDATE partner_sessions SET principal_id=(SELECT id FROM other)`, [provider.issuer, cid]);
   assert.equal((await get(job)).status, 404);
   assert.equal((await post(job, new URLSearchParams(form))).status, 404);
+});
+
+test('oversized approval forms and throttled uploads receive private, localized errors', async () => {
+  const job = (await upload()).headers.get('location');
+  const response = await post(job, new URLSearchParams({ digest: 'a'.repeat(3000) }));
+  assert.equal(response.status, 413);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  for (let i = 0; i < 19; i++) await post(path, new URLSearchParams());
+  const limited = await post(path.replace('/en/', '/pt/'), new URLSearchParams());
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get('cache-control'), 'private, no-store');
+  assert.match(await limited.text(), /lang="pt"/);
+});
+
+test('temporary failure to read an input is retried, never blamed on the uploaded file', async t => {
+  const job = (await upload()).headers.get('location');
+  t.after(() => owner.query('GRANT SELECT ON import_inputs TO health_probe'));
+  await owner.query('REVOKE SELECT ON import_inputs FROM health_probe; GRANT SELECT (job_id) ON import_inputs TO health_probe');
+  await work();
+  assert.match(await page(job), /Queued/);
+});
+
+test('admin authority is rechecked after streaming and before enqueue', async t => {
+  // Simulate a demotion between the initial HTTP check and the queue insert.
+  await owner.query(`
+    CREATE FUNCTION demote_uploader() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+    BEGIN UPDATE collection_grants SET level=1; RETURN NULL; END $$;
+    CREATE TRIGGER demote_uploader AFTER INSERT ON import_inputs FOR EACH STATEMENT EXECUTE FUNCTION demote_uploader()`);
+  t.after(() => owner.query('DROP FUNCTION demote_uploader() CASCADE'));
+  assert.equal((await upload()).status, 403);
+});
+
+test('a silent return to the upload form never extends idle time', async () => {
+  await owner.query("UPDATE partner_sessions SET last_activity=now()-interval '119 minutes'");
+  assert.equal((await get(path + '?continued=1')).status, 200);
+  await owner.query("UPDATE partner_sessions SET last_activity=last_activity-interval '2 minutes'");
+  assert.equal((await get(path + '?continued=1')).status, 401);
 });
