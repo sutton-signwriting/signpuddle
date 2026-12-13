@@ -1,0 +1,13 @@
+#!/bin/sh
+# Switch only after writers have stopped and the schema is compatible.
+set -eu
+case "$1" in staging|production) ;; *) exit 2 ;; esac
+case "$2" in ''|*[!a-f0-9]*) exit 2 ;; esac
+[ "${#2}" = 40 ] || exit 2
+cd "/opt/signpuddle/$1"
+release="releases/$2"
+[ "$(cat "$release/REVISION")" = "$2" ]
+test -f "$release/dist/server.js"
+test -f "$release/dist/worker.js"
+ln -s "$release" "next.$$"
+mv -Tf "next.$$" current

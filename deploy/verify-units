@@ -1,0 +1,5 @@
+#!/bin/bash
+set -eu
+export SYSTEMD_UNIT_PATH="$(realpath "$(dirname "$0")/systemd"):"
+systemd-analyze verify signpuddle-{web,worker,activity,reconcile}@{staging,production}.service \
+  signpuddle-{activity,reconcile}@{staging,production}.timer

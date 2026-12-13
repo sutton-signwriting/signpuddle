@@ -22,6 +22,15 @@ export function localOrigin(env: NodeJS.ProcessEnv) {
   return origin;
 }
 
+export function stagingAccess(env: NodeJS.ProcessEnv) {
+  const { CF_ACCESS_CLIENT_ID: id, CF_ACCESS_CLIENT_SECRET: secret } = env;
+  if (id === undefined && secret === undefined) return;
+  if (env.SIGNPUDDLE_ORIGIN !== 'https://test.signpuddle.org' || !id?.trim() || !secret?.trim()) {
+    throw Error('Invalid staging Access configuration');
+  }
+  return { id, secret };
+}
+
 export function activityDestination(env: NodeJS.ProcessEnv) {
   const origin = env.SIGNPUDDLE_ORIGIN;
   if (!httpsOrigin(origin)) throw Error('Invalid activity origin');
@@ -45,6 +54,17 @@ export function configureLogin(env: NodeJS.ProcessEnv) {
       (preset && (issuer !== preset.issuer || clientId !== preset.clientId || site !== new URL(origin).hostname))) {
     throw Error('Invalid Login registration');
   }
+  const access = stagingAccess(env);
+  // openid-client also passes this transport to token verification. The
+  // back-channel verifier reuses it for its own JWKS cache.
+  const request: oidc.CustomFetch | undefined = access && (async (url, options) => {
+    if (new URL(url).origin !== issuer) throw Error('Unexpected staging Login endpoint');
+    const headers = new Headers(options.headers);
+    headers.set('CF-Access-Client-Id', access.id);
+    headers.set('CF-Access-Client-Secret', access.secret);
+    const body = options.body instanceof Uint8Array ? Buffer.from(options.body) : options.body;
+    return fetch(url, { ...options, headers, body, redirect: 'manual' });
+  });
   const allowRenewal = env.OIDC_ALLOW_RENEWAL === 'true';
   const tokenKey = partnerKey(env, allowRenewal);
   const callback = origin + '/auth/callback';
@@ -54,7 +74,7 @@ export function configureLogin(env: NodeJS.ProcessEnv) {
     const config = await oidc.discovery(new URL(issuer), clientId, {
       site, token_endpoint_auth_method: 'client_secret_basic', redirect_uris: [callback], post_logout_redirect_uris: [signedOut],
       id_token_signed_response_alg: 'RS256', require_auth_time: true, [oidc.clockTolerance]: 0,
-    }, oidc.ClientSecretBasic(secret), { timeout: 5, execute: [oidc.enableNonRepudiationChecks] });
+    }, oidc.ClientSecretBasic(secret), { [oidc.customFetch]: request, timeout: 5, execute: [oidc.enableNonRepudiationChecks] });
     const metadata = config.serverMetadata();
     if (metadata.issuer !== issuer || [metadata.authorization_endpoint, metadata.token_endpoint,
       metadata.userinfo_endpoint, metadata.jwks_uri, metadata.end_session_endpoint, metadata.revocation_endpoint]

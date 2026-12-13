@@ -1,0 +1,57 @@
+import * as oidc from 'openid-client';
+import { httpsFixture, login } from '../support/login.js';
+import { exchange, renew } from '../dist/login.js';
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { configureLogin } from '../dist/login.js';
+
+const staging = {
+  SIGNPUDDLE_ORIGIN: 'https://test.signpuddle.org', OIDC_CLIENT_SECRET: 'synthetic-secret',
+  CF_ACCESS_CLIENT_ID: 'synthetic-id', CF_ACCESS_CLIENT_SECRET: 'synthetic-access',
+};
+const issuer = 'https://login-test.signwriting.org';
+
+test('only the staging registration can use Login Access credentials', () => {
+  for (const settings of [
+    { SIGNPUDDLE_ORIGIN: 'https://signpuddle.org' },
+    { SIGNPUDDLE_ORIGIN: 'https://independent.test', OIDC_ISSUER: issuer, OIDC_CLIENT_ID: 'example' },
+    { CF_ACCESS_CLIENT_SECRET: undefined }, { CF_ACCESS_CLIENT_ID: '' },
+  ]) assert.throws(() => configureLogin({ ...staging, ...settings }), /Access/);
+});
+
+test('staging Login gates discovery, JWKS, exchange, UserInfo, renewal and revocation without redirecting credentials', async t => {
+  const listen = await httpsFixture(t);
+  let local;
+  const provider = await login(async (host, app) => {
+    local = await listen(host, app);
+    return issuer;
+  }, '127.0.0.2', 'signpuddle-test');
+  provider.response.renew = true;
+  const request = fetch;
+  const paths = new Set();
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    const target = new URL(url);
+    assert.equal(target.origin, issuer);
+    assert.equal(options.redirect, 'manual');
+    const headers = new Headers(options.headers);
+    assert.equal(headers.get('cf-access-client-id'), 'synthetic-id');
+    assert.equal(headers.get('cf-access-client-secret'), 'synthetic-access');
+    paths.add(target.pathname);
+    return request(local + target.pathname, options);
+  });
+  const registration = configureLogin({ ...staging, OIDC_ALLOW_RENEWAL: 'true', PARTNER_TOKEN_KEY: 'A'.repeat(43) });
+  const config = await registration.configuration();
+  const verifier = oidc.randomPKCECodeVerifier();
+  const challenge = await oidc.calculatePKCECodeChallenge(verifier);
+  const start = await request(local + '/authorize?' + new URLSearchParams({
+    redirect_uri: registration.callback, state: 'test', nonce: 'nonce', code_challenge: challenge,
+  }), { redirect: 'manual' });
+  const result = await exchange(registration, new URL(start.headers.get('location')), 'nonce', verifier, 'sign-in');
+  const rotated = await renew(registration, result.refreshToken, { user_active: '1', last_activity: '123' });
+  await oidc.tokenRevocation(config, rotated.refreshToken, { token_type_hint: 'refresh_token' });
+  assert.equal(provider.renewals.size, 0);
+  assert.deepEqual(paths, new Set(['/.well-known/openid-configuration', '/keys', '/exchange', '/me', '/revoke']));
+  provider.metadata.jwks_uri = 'https://login.signwriting.org/keys';
+  await assert.rejects(configureLogin(staging).configuration(), /Invalid Login discovery/);
+});

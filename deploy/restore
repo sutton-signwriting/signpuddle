@@ -1,0 +1,38 @@
+#!/bin/sh
+# Run offline against a fresh, isolated database. Never clean or replace a live DB.
+set -eu
+case "${1-}" in
+  staging) db=signpuddle_test ;;
+  production) db=signpuddle ;;
+  *) exit 2 ;;
+esac
+export PGUSER="${db}_owner" PGDATABASE="${db}_restore"
+umask 077
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+pg_restore --list "$2" > "$dir/list"
+# valid_fsw is an Entry CHECK constraint. pg_dump cannot infer this
+# data dependency through the PL/pgSQL function.
+grep ' TABLE DATA public iswa_symbols ' "$dir/list" > "$dir/symbols"
+awk '/ TABLE DATA public iswa_symbols / { next }
+     / TABLE DATA / && !loaded { print inventory; loaded=1 }
+     { print }' inventory="$(cat "$dir/symbols")" "$dir/list" > "$dir/ordered"
+if ! pg_restore -w --single-transaction --use-list="$dir/ordered" -d "$PGDATABASE" "$2" 2>"$dir/errors"; then
+  echo 'Restore failed. Check the archive, owner, roles and empty target in isolation.' >&2
+  exit 1
+fi
+psql -X -w -v ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+REVOKE CONNECT ON DATABASE :"DBNAME" FROM PUBLIC;
+DELETE FROM auth_transactions;
+DELETE FROM partner_sessions;
+DELETE FROM local_sessions;
+DELETE FROM draft_recoveries WHERE consumed_at IS NULL;
+-- Keep saved drafts and recovered copies. Require fresh admin approval.
+UPDATE jobs SET status=CASE WHEN digest IS NULL THEN 'retryable' ELSE 'paused' END,
+  lease=NULL, lease_until=NULL, updated_at=now() WHERE status IN ('queued','running');
+DELETE FROM exports WHERE actor_id IS NOT NULL;
+UPDATE exports SET status='queued', attempts=0, lease=NULL, lease_until=NULL,
+  available_at=now() WHERE status='running';
+COMMIT;
+SQL

@@ -1,5 +1,5 @@
 import { secretFile } from './credentials.js';
-import { activityDestination } from './login.js';
+import { activityDestination, stagingAccess } from './login.js';
 import { transaction } from './transaction.js';
 import type { Pool } from 'pg';
 
@@ -90,10 +90,6 @@ export function activityRegistration(env: NodeJS.ProcessEnv) {
   const destination = activityDestination(env);
   const token = secretFile(env.ACTIVITY_TOKEN_FILE).replace(/\r?\n$/, '');
   if (!/^[0-9a-f]{64}$/.test(token) || token === env.OIDC_CLIENT_SECRET) throw Error('Invalid activity token');
-  const { CF_ACCESS_CLIENT_ID: id, CF_ACCESS_CLIENT_SECRET: secret } = env;
-  if (id === undefined && secret === undefined) return { ...destination, token };
-  if (destination.site !== 'test.signpuddle.org' || !id?.trim() || !secret?.trim()) {
-    throw Error('Invalid staging Access configuration');
-  }
-  return { ...destination, token, access: { id, secret } };
+  const access = stagingAccess(env);
+  return access ? { ...destination, token, access } : { ...destination, token };
 }

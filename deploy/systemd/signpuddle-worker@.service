@@ -1,0 +1,27 @@
+[Unit]
+Description=SignPuddle import and export worker for %i
+After=network-online.target postgresql.service
+
+[Service]
+Type=simple
+User=svc-signpuddle
+WorkingDirectory=/opt/signpuddle/%i/current
+EnvironmentFile=/etc/signpuddle/%i/worker.env
+EnvironmentFile=/etc/signpuddle/%i/login.env
+ExecStart=/usr/bin/env sh deploy/start %i worker
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=90s
+UMask=0022
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=512M
+ReadWritePaths=/var/lib/signpuddle/%i
+
+[Install]
+WantedBy=multi-user.target

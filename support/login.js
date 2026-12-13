@@ -27,7 +27,7 @@ export async function httpsFixture(t) {
   };
 }
 
-export async function login(listen, host) {
+export async function login(listen, host, client = 'synthetic') {
   const app = express();
   const issuer = await listen(host, app);
   const metadata = {
@@ -43,13 +43,16 @@ export async function login(listen, host) {
   let lastIssued;
   const exchanges = [];
   const revocations = [];
-  const basic = 'Basic ' + Buffer.from('synthetic:synthetic%2Dsecret').toString('base64');
+  const basic = 'Basic ' + Buffer.from(client.replaceAll('-', '%2D') + ':synthetic%2Dsecret').toString('base64');
   const subject = '9a3efced-f923-4646-8453-21ea37760e26';
   const response = {};
   const keys = () => generateKeyPairSync('rsa', { modulusLength: 2048 });
   let key = keys();
   let kid = randomUUID();
-  function rotate() {
+  const signingKey = () => ({ ...key.publicKey.export({ format: 'jwk' }), kid, alg: 'RS256', use: 'sig' });
+  let outgoing = [];
+  function rotate(overlap = false) {
+    outgoing = overlap ? [signingKey()] : [];
     key = keys();
     kid = randomUUID();
   }
@@ -61,12 +64,12 @@ export async function login(listen, host) {
   function logoutToken(sid, claims, header, signer) {
     const now = Math.floor(Date.now() / 1000);
     return jwt({
-      iss: issuer, aud: 'synthetic', sub: subject, sid, jti: randomUUID(), iat: now, exp: now + 120,
+      iss: issuer, aud: client, sub: subject, sid, jti: randomUUID(), iat: now, exp: now + 120,
       events: { 'http://schemas.openid.net/event/backchannel-logout': {} }, ...claims,
     }, { typ: 'logout+jwt', ...header }, signer);
   }
   app.get('/keys', (_req, res) => response.keysUnavailable ? res.sendStatus(503) : res.json({ keys: [
-    { ...key.publicKey.export({ format: 'jwk' }), kid, alg: 'RS256', use: 'sig' },
+    signingKey(), ...outgoing,
   ] }));
   app.get('/authorize', (req, res) => {
     const { state, nonce, code_challenge, redirect_uri } = req.query;
@@ -97,7 +100,7 @@ export async function login(listen, host) {
     tokens.add(access_token);
     const now = Math.floor(Date.now() / 1000);
     const claims = {
-      iss: issuer, sub: subject, aud: 'synthetic', sid: grant.sid ?? randomUUID(), nonce: grant.nonce,
+      iss: issuer, sub: subject, aud: client, sid: grant.sid ?? randomUUID(), nonce: grant.nonce,
       auth_time: grant.auth_time ?? now, iat: now, exp: now + 600,
       at_hash: createHash('sha256').update(access_token).digest().subarray(0, 16).toString('base64url'),
     };

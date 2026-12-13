@@ -1,0 +1,21 @@
+#!/bin/bash
+# Build from one committed revision on a Debian builder matching Nexus.
+set -euo pipefail
+revision=$(git rev-parse --verify HEAD)
+build=$(mktemp -d)
+trap 'rm -rf "$build"' EXIT
+mkdir -p work
+archive="$PWD/work/signpuddle-$revision.tar.gz"
+git archive "$revision" db deploy package.json package-lock.json public src support test tsconfig.json vendor views |
+  tar -x -C "$build"
+cd "$build"
+npm ci
+npm run typecheck
+deploy/verify-units
+npm test -- --test-concurrency=1
+npm prune --omit=dev
+printf '%s\n' "$revision" > REVISION
+tar -czf "$build/release.tar.gz" REVISION db deploy dist node_modules package*.json public vendor views
+mv -n "$build/release.tar.gz" "$archive"
+test ! -f "$build/release.tar.gz"
+sha256sum "$archive"

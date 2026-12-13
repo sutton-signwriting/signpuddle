@@ -1,14 +1,20 @@
 [Unit]
-Description=Report SignPuddle daily activity for %i
+Description=SignPuddle daily activity reporting for %i
 After=network-online.target postgresql.service
 
 [Service]
 Type=oneshot
 User=svc-signpuddle
-WorkingDirectory=/opt/signpuddle/%i
+WorkingDirectory=/opt/signpuddle/%i/current
 EnvironmentFile=/etc/signpuddle/%i/activity.env
-ExecStart=/usr/bin/env node dist/report-activity.js
+ExecStart=/usr/bin/env sh deploy/start %i activity
+TimeoutStartSec=1h
+UMask=0022
 ProtectSystem=strict
+ProtectHome=true
 PrivateTmp=true
+PrivateDevices=true
 NoNewPrivileges=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 MemoryMax=256M

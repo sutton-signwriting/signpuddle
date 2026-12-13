@@ -9,7 +9,8 @@
     "migrate": "node dist/migrate.js",
     "reconcile-media": "node dist/reconcile-media.js",
     "signpuddle-import": "node dist/signpuddle-import.js",
-    "worker": "node dist/worker.js"
+    "worker": "node dist/worker.js",
+    "smoke:staging": "node deploy/staging.mjs"
   },
   "private": true,
   "type": "module",

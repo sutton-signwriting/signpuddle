@@ -1,0 +1,35 @@
+#!/bin/sh
+# systemd entry point. Derive the non-secret bindings together from the unit instance.
+set -eu
+case "$1" in
+  staging)
+    db=signpuddle_test pgport=5434 account=svc-signpuddle-test
+    export PORT=3101 SIGNPUDDLE_ORIGIN=https://test.signpuddle.org
+    ;;
+  production)
+    db=signpuddle pgport=5432 account=svc-signpuddle
+    export PORT=3100 SIGNPUDDLE_ORIGIN=https://signpuddle.org
+    ;;
+  *) exit 2 ;;
+esac
+case "$2" in
+  web) command=server role=web ;;
+  worker) command=worker role=worker ;;
+  activity) command=report-activity role=activity ;;
+  reconcile) command=reconcile-media role=web ;;
+  migrate) command=migrate role=owner ;;
+  *) exit 2 ;;
+esac
+export AUTH_MODE=oidc MEDIA_ROOT=/var/lib/signpuddle/$1
+export DATABASE_URL="postgres://${db}_${role}@127.0.0.1:$pgport/$db"
+if [ "$role" = owner ]; then
+  : "${PGPASSFILE:?Set the operator password file}"
+  node dist/migrate.js
+  exec psql -X -w "$DATABASE_URL" -f deploy/runtime.sql
+fi
+[ "$(id -un)" = "$account" ] || exit 1
+: "${PGPASSWORD:?Missing runtime database credential}"
+if [ "$1" = staging ] && [ "$2" != reconcile ]; then
+  : "${CF_ACCESS_CLIENT_ID:?Missing staging Access ID}" "${CF_ACCESS_CLIENT_SECRET:?Missing staging Access secret}"
+fi
+exec node "dist/$command.js"
