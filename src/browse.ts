@@ -50,7 +50,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     res.set('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     const cid = req.params.cid as string | undefined;
     const eid = req.params.eid as string | undefined;
-    const browse = browsePage(cid, eid, req.query);
+    const browse = browsePage({ cid, eid, params: req.query });
     const { filters, page, invalid } = browse;
     const ui = req.query.ui;
     let mapped;
@@ -116,7 +116,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       ? '?entry=' + req.query.entry : '';
     const route = tool ? browse.root + '/tools/' + tool + entryQuery
       : search ? browse.root + '/search' + search.query(page) : browse.path();
-    const entryUrl = (id: string) => localized(locale, browsePage(cid, id).path());
+    const entryUrl = (id: string) => localized(locale, browsePage({ cid, eid: id }).path());
     const root = localized(locale, browse.root);
     const destination = localized(locale, route);
     const switchTo = cid && locales.find(tag => tag === req.query.switch);
@@ -231,8 +231,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     }
     const items = result.items.map(item => ({
       ...item, place: place(item.country, locale),
-      url: localized(locale, browsePage(item.id).path()),
-      countryUrl: localized(locale, browsePage(undefined, undefined, { country: item.country }).path()),
+      url: localized(locale, browsePage({ cid: item.id }).path()),
+      countryUrl: localized(locale, browsePage({ params: { country: item.country } }).path()),
     }));
     const listing = 'total' in result ? result : null;
     const controls = !listing ? [] : fields.map(field => ({

@@ -15,7 +15,7 @@ test('browse destinations retain only their own state across paging, locale chan
     [cid, undefined, collection, collection + '?page=2'],
     [cid, eid, entry, entry],
   ]) {
-    const page = navigation.browsePage(id, row, params);
+    const page = navigation.browsePage({ cid: id, eid: row, params });
     assert.equal(page.path(1), first);
     assert.equal(page.path(), current);
     const target = navigation.destination(current);
@@ -44,4 +44,14 @@ test('ordinary returns reject malformed targets and keys belonging to other page
   assert.deepEqual(navigation.destination('/en' + collection + '?page=1'), { locale: 'en', path: '/en' + collection });
   const search = collection + '/search?q=%3F%23%26%2F%5C&mode=exact';
   assert.equal(navigation.destination(search).path, search);
+});
+
+test('browse rejects backslashes before linking and encoded tabs stay in search words', () => {
+  assert.equal(navigation.browsePage({ params: { language: 'A\\B' } }).invalid, true);
+  const word = navigation.searchQuery({ q: 'a\tb' });
+  assert.equal(word.invalid, false);
+  const path = '/pt' + collection + '/search?q=a%09b&mode=exact';
+  assert.equal('/pt' + collection + '/search' + word.query(1), path);
+  assert.deepEqual(navigation.destination(path), { locale: 'pt', path });
+  assert.equal(navigation.destination(collection + '/search?q=a%0D%0Ab'), undefined);
 });

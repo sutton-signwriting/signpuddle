@@ -132,7 +132,7 @@ test('invalid filter submissions return localized errors without reflecting inpu
   const invalidPage = await fetch(origin + '/pt-BR/collections/' + id + '1?page=0');
   assert.equal(invalidPage.status, 422);
   assert.match(await invalidPage.text(), /Filtros inválidos/);
-  for (const query of ['language=%00', 'country=US&country=BR', 'page=-1', 'kind=secret']) {
+  for (const query of ['language=%00', 'language=A%5CB', 'country=US&country=BR', 'page=-1', 'kind=secret']) {
     const response = await fetch(origin + '/pt-BR/?' + query);
     assert.equal(response.status, 422);
     const html = await response.text();

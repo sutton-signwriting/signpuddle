@@ -29,3 +29,7 @@
 - `test/local.test.js` submits the rendered password form without JavaScript, checks browser language fallback for an unprefixed return and verifies 400 responses without redirects for invalid returns on GET and POST.
 
 `LONG_IMPORT=1 npm run check:ticket -- 9aa74cf` passed typechecking and all 350 tests with no skips.
+
+After review, `test/browse.test.js` checks a localized 422 for a backslash in the language filter. `test/navigation.test.js` also checks that an encoded tab survives in search text and CRLF is rejected. Overlong browse examples violate filter constraints as well, so these rejection cases do not independently isolate the 2,048-character guard.
+
+`npm run check:ticket -- 9aa74cf` passed typechecking and all 348 standard tests after the fixes, with no skips.

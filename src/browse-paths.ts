@@ -27,8 +27,15 @@ export function signInLink(path: string) {
   return '/auth/sign-in?returnTo=' + encodeURIComponent(path);
 }
 
-export function browsePage(cid?: string, eid?: string, params: Record<string, unknown> = {}) {
-  const state = parseBrowseQuery(cid ? { page: eid ? undefined : params.page } : params);
+function browseKeys(cid?: string, eid?: string) {
+  return eid ? [] : cid ? ['page'] : [...fields, 'page'];
+}
+
+type BrowseRequest = { cid?: string; eid?: string; params?: Record<string, unknown> };
+
+export function browsePage({ cid, eid, params = {} }: BrowseRequest) {
+  const selected = Object.fromEntries(browseKeys(cid, eid).map(key => [key, params[key]]));
+  const state = parseBrowseQuery(selected);
   const resource = (id: string) => isUuid(id) ? id : 'missing';
   const root = cid ? '/collections/' + resource(cid) : '/';
   function path(page = state.page) {
@@ -42,7 +49,7 @@ function parseBrowseQuery(params: Record<string, unknown>) {
   const rules = {
     country: /^[A-Z]{2}$/,
     region: /^[A-Z]{2}-[A-Z0-9]{1,3}$/,
-    language: /^[^\p{Cc}]{1,100}$/u,
+    language: /^[^\\\p{Cc}]{1,100}$/u,
     kind: /^(dictionary|literature|encyclopedia)$/,
   };
   let invalid = false;
@@ -137,13 +144,15 @@ export function destination(value: unknown = '/'): Destination | undefined {
   if (!search && route !== '/' && (!cid || !isUuid(cid) || (eid && !isUuid(eid)))) return;
 
   const allowed = new Set<string>(search ? [...signParams, ...frequencyParams, 'page']
-    : eid ? [] : cid ? ['page'] : [...fields, 'page']);
+    : browseKeys(cid, eid));
   const params = new URLSearchParams(query);
   for (const [key, data] of params) {
-    if (!allowed.delete(key) || /\p{Cc}/u.test(data) || (!search && data.includes('\\'))) return;
+    // A tab can separate words in search text. Other controls never belong in returns.
+    const checked = search && key === 'q' ? data.replaceAll('\t', '') : data;
+    if (!allowed.delete(key) || /\p{Cc}/u.test(checked)) return;
   }
   const values = Object.fromEntries(params);
-  const browse = browsePage(cid, eid, values);
+  const browse = browsePage({ cid, eid, params: values });
   if (browse.invalid) return;
   if (search) {
     const parsed = searchQuery(values);
