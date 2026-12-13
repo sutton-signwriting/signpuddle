@@ -161,3 +161,10 @@ test('localized tools carry only supported Entry context through ordinary sign-i
     assert.equal(navigation.destination(root + '/tools/' + name), undefined);
   }
 });
+
+test('translation hands off to the localized new Entry form without carrying tool input', () => {
+  const path = navigation.newEntryForm('/pt' + collection);
+  assert.equal(path, '/pt' + collection + '/entries/new');
+  assert.deepEqual(navigation.destination(path), { locale: 'pt', path });
+  assert.equal(navigation.destination(path + '?text=private'), undefined);
+});

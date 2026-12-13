@@ -1,4 +1,5 @@
 {% extends "layout.njk" %}
+{% from "tool-links.njk" import toolAnchor with context %}
 {% block title %}{% if entry %}{{ entry.terms[0] or t.entry }}{% else %}{{ t.noEntry }}{% endif %}{% endblock %}
 {% block content %}
 {% if not entry %}<h1>{{ t.noEntry }}</h1>
@@ -20,7 +21,7 @@
       <img src="{{ url }}.svg" alt="{{ t[field] }} · {{ entry[field] }}">
       <p dir="ltr">{% for token in entry[field].split(" ") %}<span id="{{ field }}-{{ loop.index }}">{{ token }}</span>{% if not loop.last %} {% endif %}{% endfor %}</p>
       <p>{% for tool in tools %}{% if tool.field == field %}
-        <a href="{{ toolLink(root, tool, entry.id).path }}">{{ tool.title or t[tool.name] }}</a> ·
+        {{ toolAnchor(root, tool, entry.id) }} ·
       {% endif %}{% endfor %}
       <a href="{{ url }}.svg">SVG</a> · <a href="{{ url }}.png">PNG</a></p>
       <form method="post" action="{{ destination }}/preview#input-{{ field }}">

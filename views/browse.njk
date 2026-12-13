@@ -1,4 +1,5 @@
 {% extends "layout.njk" %}
+{% from "tool-links.njk" import toolAnchor with context %}
 {% block title %}{% if missing %}{{ t.missing }}{% elif cid %}{{ items[0].name }}{% else %}{{ t.collections }}{% endif %}{% endblock %}
 {% block content %}
   {% if cid %}<a href="{{ home }}">{{ t.browse }}</a>{% endif %}
@@ -47,9 +48,9 @@
     {% endif %}
   </p>
   {% endif %}
-  {% if item.level >= levels.add %}<a href="{{ item.url }}/entries/new">{{ t.newEntry }}</a>{% endif %}
+  {% if item.level >= levels.add %}<a href="{{ newEntryForm(item.url) }}">{{ t.newEntry }}</a>{% endif %}
   <p>{% for tool in tools %}
-    <a href="{{ toolLink(item.url, tool).path }}">{{ tool.title or t[tool.name] }}</a>
+    {{ toolAnchor(item.url, tool) }}
   {% endfor %}</p>
   <p>{% for type in ['word', 'symbol', 'sign', 'query'] %}
     <a href="{{ searchForm(item.url, type) }}">{{ t[type + 'Search'] }}</a>

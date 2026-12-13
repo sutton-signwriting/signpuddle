@@ -29,3 +29,5 @@
 - `test/translate.test.js` checks source links, private SignText preview, locale and sign-in links, draft transfers, rejected tool names, inaccessible and unsuitable sources, and revoked grants. Chromium covers translation and draft workflows with JavaScript off and on.
 
 `npm run check:ticket -- 3dead4e` passed typechecking and all 363 tests with no skips.
+
+After review, the Collection link and translation handoff share the new Entry destination. `test/navigation.test.js` checks its exact localized URL and rejects private text on returns. The existing Chromium checks follow the shared tool links and submit draft transfers. The final `npm run check:ticket -- 3dead4e` passed typechecking and all 364 tests with no skips.

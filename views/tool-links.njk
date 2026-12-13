@@ -1,0 +1,3 @@
+{% macro toolAnchor(root, tool, entryId) -%}
+<a href="{{ toolLink(root, tool, entryId).path }}">{{ tool.title or t[tool.name] }}</a>
+{%- endmacro %}

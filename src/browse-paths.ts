@@ -77,6 +77,10 @@ function browseQuery(filters: Filters, page: number) {
   return params.size ? '?' + params : '';
 }
 
+export function newEntryForm(root: string) {
+  return root + '/entries/new';
+}
+
 export function searchForm(root: string, type: 'word' | 'sign' | 'symbol' | 'query' = 'word') {
   return root + '/search' + (type === 'word' ? '' : '?type=' + type);
 }
@@ -149,9 +153,9 @@ export function toolPage(root: string, name: unknown, entry?: unknown) {
 }
 
 export function toolLink(root: string, tool: typeof tools[number], entry?: unknown) {
-  const source = tool.kind === 'translation' ? undefined : entry;
-  const query = typeof source === 'string' && isUuid(source) ? '?entry=' + source : '';
-  return { tool, source, path: root + '/tools/' + tool.name + query };
+  const entryParam = tool.kind === 'translation' ? undefined : entry;
+  const query = typeof entryParam === 'string' && isUuid(entryParam) ? '?entry=' + entryParam : '';
+  return { tool, entryParam, path: root + '/tools/' + tool.name + query };
 }
 
 export function destination(value: unknown = '/'): Destination | undefined {

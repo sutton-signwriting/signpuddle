@@ -8,7 +8,10 @@ import { searchSigns, BroadSearch } from './sign-search.js';
 import { rateLimit } from 'express-rate-limit';
 import { searchWords } from './word-search.js';
 import { levels } from './policy.js';
-import { tools, toolPage, toolLink, signText, browsePage, supportedLocale, localized, switchLocale, signInLink, searchPage, searchForm } from './browse-paths.js';
+import {
+  tools, toolPage, toolLink, signText, browsePage, supportedLocale, localized, switchLocale,
+  signInLink, searchPage, searchForm, newEntryForm,
+} from './browse-paths.js';
 import type { Challenge } from './auth.js';
 import { AuthorizationRequired, type SessionStore } from './session-store.js';
 import { render, renderDisplay } from './render.js';
@@ -84,7 +87,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     }
     const uiLocale = prefix ?? mapped ?? principal?.locale ?? fallback;
     const context = {
-      ...uiContext(uiLocale), searchForm, tools, toolLink, home: localized(uiLocale, '/'),
+      ...uiContext(uiLocale), searchForm, newEntryForm, tools, toolLink, home: localized(uiLocale, '/'),
       signedIn: !!principal?.id, canContinue: principal && !principal.id,
     };
     const { locale, t } = context;
@@ -131,10 +134,10 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     let result;
     try {
       if (cid && pageTool) {
-        const { tool, source: entryId } = pageTool;
+        const { tool, entryParam } = pageTool;
         const [item] = (await findCollection(db, cid, 1, principal?.id)).items;
-        const source = item && typeof entryId === 'string' ? await findEntry(db, cid, entryId, principal?.id) : undefined;
-        if (entryId !== undefined && !source) {
+        const source = item && typeof entryParam === 'string' ? await findEntry(db, cid, entryParam, principal?.id) : undefined;
+        if (entryParam !== undefined && !source) {
           return res.status(404).send(templates.render('error.njk', { ...context, message: t.noEntry }));
         }
         if (tool.kind === 'display') {
@@ -182,7 +185,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
           input = { encoding: 'FSW', value: passage(state) };
         }
         const editor = tool.kind === 'translation' ? signText : tool;
-        const editorPath = toolLink(root, editor, entryId).path;
+        const editorPath = toolLink(root, editor, entryParam).path;
         const field = editor.field;
         const result = item && req.method === 'POST' ? preview({ ...input, field }) : null;
         const status = !item ? 404 : result?.invalid ? 422 : 200;
