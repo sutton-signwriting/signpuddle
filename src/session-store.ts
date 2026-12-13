@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { parseCookie } from 'cookie';
 import type { Request } from 'express';
 import type { Pool, PoolClient } from 'pg';
+import type { siteGrants } from './policy.js';
 import type { Locale } from './catalogs/v1/index.js';
 import { defaultLimits, rememberedLimits, recentAge } from './login.js';
 
@@ -37,7 +38,12 @@ export type Actor = { sessionId: string; id: string };
 
 type Session = { sessionId: string; locale: Locale; recent: boolean } & ({ id: string } | { id: undefined });
 export type WriteCheck = 'ordinary' | 'site' | 'privileged';
-export type Authority = { grants: ReturnType<typeof import('./policy.js').siteGrants>; mode: 'oidc' | 'local'; canCreateAndRecover: boolean; issuer: string };
+export type Authority = {
+  mode: 'oidc' | 'local';
+  issuer: string;
+  canCreateAndRecover: boolean;
+  grants: ReturnType<typeof siteGrants>;
+};
 export type Change<T> = (
   db: PoolClient, authority: Authority, recheck: () => Promise<void>,
 ) => Promise<T>;

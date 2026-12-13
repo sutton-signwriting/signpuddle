@@ -7,9 +7,12 @@ import type { Challenge } from './auth.js';
 import { locales, uiContext } from './catalogs/v1/index.js';
 import { isUuid } from './collections.js';
 import { levels } from './policy.js';
-import { deleteEntry, publish, validateEntry } from './publication.js';
+import { InvalidField, deleteEntry, publish, validateEntry } from './publication.js';
 import { render } from './render.js';
-import { type Binding, type Fields, deposit, fields, issueForm, limits, listDrafts, lockTarget, recoveries, selectVersion, saveDraft } from './drafts.js';
+import {
+  type Binding, type Fields, checkRevision, deposit, fields, issueForm, limits,
+  listDrafts, lockTarget, recoveries, selectVersion, saveDraft,
+} from './drafts.js';
 import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type SessionStore } from './session-store.js';
 
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
@@ -17,7 +20,13 @@ const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefin
 export function writing(db: Pool, login: { origin: string; issuer?: string }, sessions: SessionStore, start: Challenge, withdraw: Withdraw) {
   const routes = Router({ strict: true, caseSensitive: true });
   const parse = urlencoded({ extended: false, limit: '128kb', parameterLimit: 20 });
-  const throttle = rateLimit({ limit: 90, windowMs: 60_000 });
+  const throttle = rateLimit({
+    limit: 90, windowMs: 60_000,
+    handler: (_req, res) => {
+      const context = uiContext(res.locals.locale);
+      res.status(429).send(templates.render('error.njk', { ...context, message: context.t.tooManyRequests }));
+    },
+  });
   const root = '/:locale/collections/:cid/entries';
   routes.all(['/:locale/drafts', root + '/new', root + '/:eid/edit', root + '/:eid/delete'], (req, res, next) => {
     const locale = locales.find(tag => tag === req.params.locale);
@@ -47,7 +56,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
       };
       res.status(status).send(templates.render('error.njk', {
         ...context, message: messages[status] ?? t.unavailable, signIn: status === 401 && '/auth/sign-in?returnTo=' + encodeURIComponent(path),
-        held, retry: held && [403, 409, 503].includes(status) && path,
+        held, retry: !deleting && (status === 409 || (held && [403, 503].includes(status))) && path,
       }));
     };
     if ((cid && !isUuid(cid)) || (eid && !isUuid(eid))) return fail(404);
@@ -61,13 +70,13 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           error ? reject(new AdminError(error.status === 413 ? 413 : 422)) : resolve()));
         const body = req.body;
         if (!body || Object.values(body).some(value => typeof value !== 'string') ||
-            !body.csrf || (csrf && body.csrf !== csrf)) return fail(403);
+            !body.csrf) return fail(403);
         if (deleting) {
-          if (!csrf) return fail(403);
+          if (body.csrf !== csrf) return fail(403);
           if (body.action !== 'confirm' && (body.action !== 'delete' || body.confirm !== 'yes' ||
               !/^[1-9]\d{0,9}$/.test(body.revision))) return fail(422);
         } else if (body.action === 'restore' || body.action === 'discard') {
-          if (!csrf || (body.action === 'discard' && body.confirm !== 'yes')) return fail(403);
+          if (body.csrf !== csrf || (body.action === 'discard' && body.confirm !== 'yes')) return fail(403);
           if ((body.action === 'restore' || body.recovery) && !isUuid(body.recovery)) return fail(422);
         } else {
           if (!body.binding) return fail(403);
@@ -76,6 +85,9 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           const payload = fields(body);
           const binding = await deposit(db, cid, eid, body.csrf, body.binding, payload);
           held = true;
+          // The browser may have signed in again, even as another account.
+          // Only the original form binding authorizes the deposit above.
+          if (body.csrf !== csrf) return fail(401);
           submission = { binding, payload, action: body.action };
         }
       }
@@ -106,7 +118,13 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         return res.redirect(303, req.body.action === 'discard' && !req.body.recovery ? cancel : path);
       }
       const preview = submission?.action === 'preview';
-      let invalid = false;
+      let invalid: string | undefined;
+      function checkFields(payload: Fields) {
+        try { validateEntry(payload); } catch (error) {
+          if (!(error instanceof InvalidField)) throw error;
+          invalid = error.field;
+        }
+      }
       if (submission && submission.binding.owner_id !== owner) return fail(403);
       if (submission && !preview) {
         const { binding, payload } = submission;
@@ -121,26 +139,23 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         const { saved, item } = await sessions.write(actor, 'ordinary',
           client => saveDraft(client, target, binding, payload, submission.action === 'reconcile'));
         if (submission.action !== 'publish') return res.redirect(303, path);
-        try {
+        checkFields(saved.payload);
+        if (!invalid) {
           const id = await sessions.write(actor, item.require_site_grant ? 'site' : 'ordinary',
-            (client, authority) => publish(client, target, saved, item, authority));
+            (client, authority, recheck) => publish(client, target, saved, item, authority, recheck));
           return res.redirect(303, collection + '/entries/' + id);
-        } catch (error) {
-          if (!(error instanceof AdminError && error.status === 422)) throw error;
-          invalid = true;
         }
       }
       const editor = await sessions.write(actor, 'ordinary', async client => {
         const { item, draft, entry } = await lockTarget(client, target);
         if (submission && preview) {
           const prior = submission.binding;
-          if (prior.draft_id !== (draft?.id ?? null) || prior.draft_revision !== (draft?.revision ?? null) ||
-              prior.base_revision !== (entry?.revision ?? null)) throw new AdminError(409);
+          checkRevision(prior, draft, entry);
           await client.query('DELETE FROM draft_recoveries WHERE id=$1', [prior.id]);
-          try { validateEntry(submission.payload); } catch { invalid = true; }
+          checkFields(submission.payload);
         }
         const binding = await issueForm(client, target, csrf, entry?.revision ?? null, draft);
-        const payload = preview ? submission!.payload : draft?.payload ?? fields(entry ?? {});
+        const payload = submission && preview ? submission.payload : draft?.payload ?? fields(entry ?? {});
         const copies = await recoveries(client, target);
         const stale = draft && draft.base_revision !== (entry?.revision ?? null);
         const changed = stale || copies.some(copy => copy.base_revision !== (entry?.revision ?? null));

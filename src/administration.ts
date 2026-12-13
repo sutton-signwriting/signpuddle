@@ -50,23 +50,23 @@ export async function createCollection(db: PoolClient, actor: string, form: Form
   return created.id;
 }
 
-export type Stored = ReturnType<typeof metadata> & ReturnType<typeof policy> & {
+export type CollectionPolicySnapshot = ReturnType<typeof metadata> & ReturnType<typeof policy> & {
   id: string; require_site_grant: boolean; policy_revision: number; level: number; grants: { principal_id: string; level: number }[] | null;
 };
 
 export async function loadPolicy(db: Pool | PoolClient, cid: string, actor: string, includeGrants = false) {
   // A demotion must not expose grants from a newer snapshot.
-  const { rows: [item] } = await db.query<Stored>(`
+  const { rows: [item] } = await db.query<CollectionPolicySnapshot>(`
     SELECT c.*, a.level, CASE WHEN $3 AND a.level=$4 THEN ARRAY(
       SELECT json_build_object('principal_id', principal_id, 'level', level)
       FROM collection_grants WHERE collection_id=c.id ORDER BY principal_id
     ) END AS grants
     FROM collections c JOIN collection_access($2) a USING (id)
     WHERE c.id=$1`, [cid, actor, includeGrants, levels.admin]);
-  return item as Stored | undefined;
+  return item as CollectionPolicySnapshot | undefined;
 }
 
-export async function lockPolicy(db: PoolClient, previous: Stored, actor: string, revision: string) {
+export async function lockPolicy(db: PoolClient, previous: CollectionPolicySnapshot, actor: string, revision: string) {
   await db.query('SELECT id FROM collections WHERE id=$1 FOR UPDATE', [previous.id]);
   // Use a new snapshot for grants after waiting behind another administrator.
   const item = await loadPolicy(db, previous.id, actor);
@@ -76,7 +76,7 @@ export async function lockPolicy(db: PoolClient, previous: Stored, actor: string
   return item;
 }
 
-export async function changeGrant(db: PoolClient, item: Stored, actor: string,
+export async function changeGrant(db: PoolClient, item: CollectionPolicySnapshot, actor: string,
   target: string, level: number, action: string, authority: Authority) {
   const { rows: [prior] } = await db.query(`
     SELECT principal_id, level FROM collection_grants WHERE collection_id=$1 AND principal_id=$2
@@ -101,13 +101,13 @@ export async function changeGrant(db: PoolClient, item: Stored, actor: string,
     { grant: { principal_id: target, level } });
 }
 
-export function requireLevel(item: Stored, minimum: number) {
+export function requireLevel(item: CollectionPolicySnapshot, minimum: number) {
   if (item.level < minimum) throw new AdminError(item.level ? 403 : 404);
 }
 
 export type Withdraw = (collectionId: string) => Promise<void>;
 
-export async function administer(db: PoolClient, item: Stored, actor: string, authority: Authority, form: Form, withdraw: Withdraw) {
+export async function administer(db: PoolClient, item: CollectionPolicySnapshot, actor: string, authority: Authority, form: Form, withdraw: Withdraw) {
   requireLevel(item, form.action === 'metadata' ? levels.manage : levels.admin);
   if (form.action === 'grant') {
     if (!form.account || !isUuid(form.account) || !/^[0-5]$/.test(form.level)) throw new AdminError(422);

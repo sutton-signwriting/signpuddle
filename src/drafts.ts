@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { AdminError, loadPolicy, requireLevel } from './administration.js';
 import { levels } from './policy.js';
+import { termLines } from './term-lines.js';
 import { digest } from './session-store.js';
 
 export type Target = { owner: string; cid: string; eid: string | null };
@@ -42,13 +43,16 @@ export async function lockTarget(db: PoolClient, { cid, eid, owner }: Target, mi
   await db.query('SELECT id FROM collections WHERE id=$1 FOR UPDATE', [cid]);
   const item = await loadPolicy(db, cid, owner);
   if (!item) throw new AdminError(404);
-  requireLevel(item, minimum);
-  const { rows: [entry] } = await db.query<Fields & { revision: number }>(`
+  requireLevel(item, levels.view);
+  type StoredEntry = Omit<Fields, 'terms'> & { revision: number; terms: string[] };
+  const { rows: [row] } = await db.query<StoredEntry>(`
     SELECT e.revision, e.sign, e.signtext, e.text, e.source, e.detail, e.attribution,
-      (SELECT string_agg(term, E'\\n' ORDER BY ordinal) FROM terms WHERE entry_id=e.id) AS terms
+      ARRAY(SELECT term FROM terms WHERE entry_id=e.id ORDER BY ordinal) AS terms
     FROM entries e WHERE e.collection_id=$1 AND e.id=$2 AND deleted_at IS NULL FOR UPDATE
   `, [cid, eid]);
+  const entry = row && { ...row, terms: termLines(row.terms) };
   if (eid && !entry) throw new AdminError(404);
+  requireLevel(item, minimum);
   const { rows: [draft] } = await db.query<Draft>(`
     SELECT * FROM drafts WHERE owner_id=$1 AND collection_id=$2 AND entry_id IS NOT DISTINCT FROM $3 FOR UPDATE
   `, [owner, cid, eid]);
@@ -78,13 +82,15 @@ export async function deposit(db: Pool, cid: string, eid: string | null, csrf: s
   return binding;
 }
 
+export function checkRevision(binding: Binding, draft?: Draft, entry?: { revision: number }) {
+  if ((draft?.id ?? null) !== binding.draft_id || (draft?.revision ?? null) !== binding.draft_revision ||
+      (entry?.revision ?? null) !== binding.base_revision) throw new AdminError(409);
+}
+
 export async function saveDraft(db: PoolClient, target: Target, binding: Binding, payload: Fields, reconcile = false) {
   const { item, draft, entry } = await lockTarget(db, target);
   if (draft && !reconcile && draft.base_revision !== binding.base_revision) throw new AdminError(409);
-  if ((entry?.revision ?? null) !== binding.base_revision) throw new AdminError(409);
-  if ((draft?.id ?? null) !== binding.draft_id || (draft?.revision ?? null) !== binding.draft_revision) {
-    throw new AdminError(409);
-  }
+  checkRevision(binding, draft, entry);
   return { item, saved: await storeDraft(db, target, binding.id, binding.base_revision, payload) };
 }
 

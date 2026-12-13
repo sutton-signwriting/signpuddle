@@ -88,6 +88,7 @@ test('a no-JS writer previews validated FSW, publishes ordered terms and edits t
   await fill('attribution', 'Synthetic artist');
   await submit('Publish');
   assert.match(await page.getByRole('alert').innerText(), /Invalid/);
+  assert.equal(await page.locator("[aria-invalid=true]").getAttribute("name"), "sign");
   await fill('sign', sign);
   await fill('signtext', sign + ' S38700463x496');
   await submit('Preview');
@@ -243,6 +244,7 @@ test('autosave is visible, serialized with publish, and never extends idle time'
   await page.getByText('Saving…', { exact: true }).waitFor();
   await page.locator('[name=text]').fill('last change');
   await page.getByRole('button', { name: 'Publish' }).click();
+  assert.equal(await page.locator('[name=text]').isEditable(), false);
   release();
   await page.waitForURL(/entries\/[a-f0-9-]{36}$/);
   assert.match(await (await fetch(page.url())).text(), /last change/);
@@ -399,4 +401,101 @@ test('a later save during UserInfo cannot be consumed by an earlier publish', as
   assert.equal(result.status, 409);
   assert.match(await (await get(entry)).text(), /A sample passage/);
   assert.match(await (await get(edit, cookie)).text(), /newest copy/);
+});
+
+test('a missing Entry stays missing for a writer without edit or manage access', async () => {
+  const cookie = await signIn();
+  for (const action of ['/edit', '/delete']) {
+    assert.equal((await get(entry + action, cookie)).status, 403);
+    const missing = collection + '/entries/' + randomUUID() + action;
+    assert.equal((await get(missing, cookie)).status, 404);
+  }
+});
+
+test('a rotated browser session can only deposit an older form for the original writer', async () => {
+  const sub = randomUUID();
+  const first = await signIn(sub);
+  const fields = { ...await form(create, first), action: 'publish', sign, text: 'before account switch' };
+  const other = await signIn();
+  const late = await post(create, other, fields);
+  assert.equal(late.status, 401);
+  assert.doesNotMatch(await late.text(), /before account switch/);
+  assert.doesNotMatch(await (await get(create, other)).text(), /before account switch/);
+  assert.equal((await post(create, first, fields)).status, 403);
+  const next = await signIn(sub);
+  assert.match(await (await get(create, next)).text(), /before account switch/);
+  assert.match(await (await get(collection)).text(), /Entries \(1\)/);
+});
+
+test('recovery forms follow autosaves and stale drafts show unsaved edits during reconciliation', async t => {
+  await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+  const page = await browserPage(t, true);
+  await page.goto(origin + edit);
+  const binding = await page.locator('[name=binding]').inputValue();
+  const csrf = await page.locator('#editor [name=csrf]').inputValue();
+  assert.equal((await post(edit, '', { binding, csrf, sign, action: 'save', text: 'recovered work' })).status, 401);
+  await page.reload();
+  await page.locator('[name=text]').fill('different work');
+  await page.getByText('Draft saved', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Use this version' }).click();
+  assert.equal(await page.locator('[name=text]').inputValue(), 'recovered work');
+  await owner.query('UPDATE entries SET revision=revision+1');
+  await page.reload();
+  await page.locator('[name=text]').fill('combined work');
+  assert.match(await page.getByRole('status').innerText(), /Unsaved/);
+  await page.getByRole('button', { name: 'Save draft against the current Entry' }).click();
+  assert.equal(await page.locator('[name=text]').inputValue(), 'combined work');
+});
+
+test('editing text preserves multiline and literal backslash terms and their language tags', async t => {
+  await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+  const term = 'Two lines\nwith a literal \\n';
+  await owner.query("UPDATE terms SET term=$1 WHERE language='pt'", [term]);
+  const page = await browserPage(t);
+  await page.goto(origin + edit);
+  await page.locator('[name=text]').fill('updated text');
+  await page.getByRole('button', { name: 'Publish' }).click();
+  assert.equal(page.url(), origin + entry);
+  assert.equal(await page.locator("h1").textContent(), term + " · Flower");
+  assert.deepEqual((await owner.query('SELECT term, language FROM terms ORDER BY ordinal')).rows,
+    [{ term, language: 'pt' }, { term: 'Flower', language: 'en' }]);
+});
+
+test('rate-limited recovery requests return a localized private error', async () => {
+  const path = create.replace('/en/', '/pt/');
+  let response;
+  for (let n = 0; n < 91; n++) {
+    response = await post(path, '', {});
+    if (response.status === 429) break;
+  }
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  assert.match(await response.text(), /lang="pt"/);
+});
+
+test('Login requiring interaction and subsequent application expiry preserve both copies through restart', async () => {
+  const sub = randomUUID();
+  const cookie = await signIn(sub);
+  const saved = { ...await form(create, cookie), action: 'save', text: 'before expiry' };
+  assert.equal((await post(create, cookie, saved)).status, 303);
+  const late = { ...await form(create, cookie), action: 'publish', sign, text: 'after expiry' };
+  await owner.query("UPDATE partner_sessions SET access_expires_at=now()-interval '1 second'");
+  const challenge = await post(create, cookie, late);
+  const url = new URL(location(challenge));
+  const callback = '/auth/callback?' + new URLSearchParams({
+    state: url.searchParams.get('state'), iss: provider.issuer, error: 'login_required',
+  });
+  const binding = challenge.headers.get('set-cookie').split(';')[0];
+  const denied = await get(callback, binding + '; ' + cookie);
+  assert.equal(location(denied), '/auth/session?continued=1');
+  assert.doesNotMatch(await (await get(location(denied), cookie)).text(), /before expiry|after expiry/);
+  await owner.query("UPDATE partner_sessions SET signed_in_at=now()-interval '9 hours'");
+  assert.equal((await get(create, cookie)).status, 401);
+  serve(provider);
+  const fresh = await signIn(sub);
+  assert.match(await (await get('/en/drafts', fresh)).text(), /Jardim/);
+  const editor = await (await get(create, fresh)).text();
+  assert.match(editor, /before expiry/);
+  assert.match(editor, /after expiry/);
+  assert.match(await (await get(collection)).text(), /Entries \(1\)/);
 });

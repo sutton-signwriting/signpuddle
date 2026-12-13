@@ -1,19 +1,26 @@
 import type { PoolClient } from 'pg';
 import { covers, levels } from './policy.js';
 import type { Authority } from './session-store.js';
-import { AdminError, type Stored, type Withdraw } from './administration.js';
+import { AdminError, type CollectionPolicySnapshot, type Withdraw } from './administration.js';
 import { lockTarget, type Draft, type Fields, type Target } from './drafts.js';
+import { parseTerms } from './term-lines.js';
 import { canonical } from './signwriting.js';
+
+export class InvalidField extends AdminError {
+  constructor(readonly field: 'sign' | 'signtext' | 'terms') { super(422); }
+}
 
 export function validateEntry(payload: Fields) {
   const { sign, signtext } = payload;
-  const terms = payload.terms.split('\n').filter(term => /[^\p{White_Space}\uFEFF]/u.test(term));
-  if ((!sign && !signtext) || terms.length > 100 || terms.some(term => term.length > 256)) throw new AdminError(422);
-  try {
-    if (sign) canonical('sign', sign);
-    if (signtext) canonical('signtext', signtext);
-  } catch {
-    throw new AdminError(422);
+  const terms = parseTerms(payload.terms);
+  if (!sign && !signtext) throw new InvalidField('sign');
+  if (terms.length > 100 || terms.some(term => term.length > 256)) throw new InvalidField('terms');
+  for (const field of ['sign', 'signtext'] as const) {
+    try {
+      if (payload[field]) canonical(field, payload[field]);
+    } catch {
+      throw new InvalidField(field);
+    }
   }
   return terms;
 }
@@ -31,24 +38,26 @@ async function replaceTerms(db: PoolClient, id: string, terms: string[]) {
   `, [id, terms, languages]);
 }
 
-export async function recordChange(db: PoolClient, target: Target, entry: { id: string; revision: number }, action: string) {
+async function recordChange(db: PoolClient, target: Target, entry: { id: string; revision: number }, action: string) {
   await db.query('UPDATE collections SET content_revision=content_revision+1 WHERE id=$1', [target.cid]);
   await db.query(`INSERT INTO audit_events (actor_id, collection_id, action, revision, new_policy)
     VALUES ($1,$2,$3,$4,$5)`, [target.owner, target.cid, action, entry.revision, { entry_id: entry.id }]);
 }
 
-export function checkAuthority(previous: Stored, item: Stored, authority: Authority, role: 'add' | 'edit' | 'manage') {
+function checkAuthority(previous: CollectionPolicySnapshot, item: CollectionPolicySnapshot, authority: Authority, role: 'add' | 'edit' | 'manage') {
   if (item.policy_revision !== previous.policy_revision || item.require_site_grant !== previous.require_site_grant ||
       item.country !== previous.country || item.region !== previous.region) throw new AdminError(409);
   if (item.require_site_grant && !covers(authority.grants, role, item)) throw new AdminError(403);
 }
 
-export async function publish(db: PoolClient, target: Target, saved: Draft, previous: Stored, authority: Authority) {
+export async function publish(db: PoolClient, target: Target, saved: Draft, previous: CollectionPolicySnapshot,
+  authority: Authority, recheck: () => Promise<void>) {
   const { owner, cid, eid } = target;
   const { item, draft, entry } = await lockTarget(db, target);
   checkAuthority(previous, item, authority, eid ? 'edit' : 'add');
   if (draft?.id !== saved.id || draft.revision !== saved.revision ||
       (entry?.revision ?? null) !== draft.base_revision) throw new AdminError(409);
+  await recheck();
   const terms = validateEntry(draft.payload);
   const { sign, signtext, text, source, detail, attribution } = draft.payload;
   const values = [sign || null, signtext || null, text || null, source || null, detail || null, attribution || null, owner, cid];
@@ -64,7 +73,7 @@ export async function publish(db: PoolClient, target: Target, saved: Draft, prev
   return result.id;
 }
 
-export async function deleteEntry(db: PoolClient, target: Target, previous: Stored, authority: Authority,
+export async function deleteEntry(db: PoolClient, target: Target, previous: CollectionPolicySnapshot, authority: Authority,
   revision: string, recheck: () => Promise<void>, withdraw: Withdraw) {
   const { item, entry } = await lockTarget(db, target, levels.manage);
   checkAuthority(previous, item, authority, 'manage');

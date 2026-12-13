@@ -1,4 +1,6 @@
 const editor = document.getElementById('editor');
+const fields = editor.querySelectorAll('textarea');
+const versionForms = document.querySelectorAll('form[data-version]');
 const statusLine = editor.querySelector('[role=status]');
 const labels = statusLine.dataset;
 let timer;
@@ -16,11 +18,12 @@ async function save(version) {
     if (!response.ok) throw Error();
     const { binding, draft, revision } = await response.json();
     editor.elements.binding.value = binding;
-    const discard = document.querySelector('#discard form');
-    discard.elements.draft.value = draft;
-    discard.elements.revision.value = revision;
-    discard.elements.confirm.checked = false;
-    discard.parentElement.hidden = false;
+    for (const form of versionForms) {
+      form.elements.draft.value = draft;
+      form.elements.revision.value = revision;
+      if (form.elements.confirm) form.elements.confirm.checked = false;
+    }
+    document.getElementById('discard').hidden = false;
     statusLine.textContent = changes === version ? labels.saved : labels.unsaved;
   } catch {
     failed = true;
@@ -41,7 +44,7 @@ editor.addEventListener('input', () => {
   if (failed || submitting) return;
   changes++;
   statusLine.textContent = labels.unsaved;
-  if (!saving) schedule();
+  if (!saving && !editor.hasAttribute('data-stale')) schedule();
 });
 
 // Every write rotates the form binding. Wait for the in-flight response
@@ -52,7 +55,10 @@ editor.addEventListener('submit', async event => {
   if (!saving) return;
   event.preventDefault();
   submitting = true;
+  for (const field of fields) field.readOnly = true;
   await saving;
   submitting = false;
-  if (!failed) editor.requestSubmit(event.submitter);
+  if (failed) {
+    for (const field of fields) field.readOnly = false;
+  } else editor.requestSubmit(event.submitter);
 });

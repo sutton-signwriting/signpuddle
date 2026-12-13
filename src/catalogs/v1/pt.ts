@@ -1,6 +1,8 @@
 export default {
+  tooManyRequests: 'Demasiados pedidos. Tente novamente dentro de um minuto.',
   writerLogin: 'Entre com a conta original para retomar o trabalho.',
   retained: 'Nada foi publicado. O trabalho é privado. Reabra o rascunho quando tiver acesso.',
+  termHelp: 'Use \\n dentro de um termo para mudar de linha e \\\\ para uma barra invertida.',
   entryHelp: 'Insira um sinal ou uma passagem em FSW e até 100 termos de 256 caracteres cada.',
   invalidEntry: 'Entrada inválida. Verifique a escrita de sinais e os limites dos termos.',
   emptyDrafts: 'Não há rascunhos disponíveis.',

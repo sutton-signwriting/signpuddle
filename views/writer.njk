@@ -8,7 +8,7 @@
   {% if recovery %}<input type="hidden" name="recovery" value="{{ recovery }}">{% endif %}
 {% endmacro %}
 {% macro discard(recovery) %}
-<form class="discard" method="post" action="{{ path }}">
+<form data-version class="discard" method="post" action="{{ path }}">
   {{ version(recovery) }}
   <label><input type="checkbox" name="confirm" value="yes" required> {{ t.confirmDiscard }}</label>
   <button name="action" value="discard">{{ t.discardCopy if recovery else t.discard }}</button>
@@ -29,14 +29,14 @@
     {% endfor %}
   </dl>
   <p>{{ t.restoreHelp }}</p>
-  <form method="post" action="{{ path }}">
+  <form data-version method="post" action="{{ path }}">
     {{ version(copy.id) }}
     <button name="action" value="restore">{{ t.restore }}</button>
   </form>
   {{ discard(copy.id) }}
 </article>
 {% endfor %}
-{% if invalid %}<p role="alert" tabindex="-1" autofocus>{{ t.invalidEntry }}</p>{% endif %}
+{% if invalid %}<p role="alert" id="invalid-field">{{ t[invalid] }} · {{ t.invalidEntry }}</p>{% endif %}
 {% if images.length %}
 <article>
   <h2>{{ t.preview }}</h2>
@@ -48,14 +48,14 @@
 </article>
 {% endif %}
 <article>
-{% if not stale %}<script defer src="/assets/writer.js"></script>{% endif %}
-<form id="editor" method="post" action="{{ path }}" autocomplete="off">
+<script defer src="/assets/writer.js"></script>
+<form id="editor"{% if stale %} data-stale{% endif %} method="post" action="{{ path }}" autocomplete="off">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="binding" value="{{ binding }}">
-  <p class="full">{{ t.entryHelp }}</p>
+  <p class="full">{{ t.entryHelp }} {{ t.termHelp }}</p>
   {% for field, limit in limits %}
   <label class="full">{{ t[field] }}{% if field in ["sign", "signtext"] %} (FSW){% endif %}
-    <textarea name="{{ field }}" maxlength="{{ limit }}" dir="{{ 'ltr' if field in ['sign','signtext'] else 'auto' }}">
+    <textarea name="{{ field }}"{% if invalid == field %} autofocus aria-invalid="true" aria-describedby="invalid-field"{% endif %} maxlength="{{ limit }}" dir="{{ 'ltr' if field in ['sign','signtext'] else 'auto' }}">
 {{ payload[field] }}</textarea>
   </label>
   {% endfor %}
