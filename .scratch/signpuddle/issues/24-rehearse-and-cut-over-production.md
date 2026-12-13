@@ -6,6 +6,8 @@
 
 **Status:** ready-for-human
 
+**Model used:** `gpt-6.3-astra` (reasoning effort: high, `-p astra` — production cutover freeze, delta reconciliation, and rollback rehearsal)
+
 **Model tier recommendation:** astra-high
 
 **Spec:** [Verification and cutover](../../../docs/spec.md#verification-and-cutover)
