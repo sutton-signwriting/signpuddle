@@ -18,25 +18,28 @@ export function failure(res: Response, status: number) {
   const locale: Locale = res.locals.locale ?? 'en';
   const context = uiContext(locale);
   const message = status === 503 ? context.t.unavailable : context.t.authFailed;
-  res.status(status).send(templates.render('error.njk', { ...context, message }));
+  res.status(status).send(templates.render('error.njk', { ...context, message, signIn: status === 401 && '/auth/sign-in' }));
 }
 
 export type Challenge = (res: Response, path: string, intent: 'step-up' | 'continue', sessionId: string) => void;
 
 export function browserRoutes(login: { origin: string; issuer?: string }, sessions: SessionStore,
   signedOut: () => Promise<string>) {
+  const settings = login.issuer
+    ? { referrer: 'no-referrer', attempts: 30, formLimit: '1kb' }
+    : { referrer: 'same-origin', attempts: 10, formLimit: '12kb' };
   const routes = Router({ strict: true, caseSensitive: true });
   routes.use(['/auth', '/signed-out'], (req, res, next) => {
     res.locals.locale = req.acceptsLanguages(...locales) || 'en';
     res.set('Cache-Control', 'private, no-store');
     res.set('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' " + (login.issuer ?? ''));
-    res.set('Referrer-Policy', login.issuer ? 'no-referrer' : 'same-origin');
+    res.set('Referrer-Policy', settings.referrer);
     next();
   });
   const throttle = rateLimit({
-    limit: login.issuer ? 30 : 10, windowMs: 60_000, handler: (_req, res) => failure(res, 429),
+    limit: settings.attempts, windowMs: 60_000, handler: (_req, res) => failure(res, 429),
   });
-  const form = urlencoded({ extended: false, limit: login.issuer ? '1kb' : '12kb' });
+  const form = urlencoded({ extended: false, limit: settings.formLimit });
   const protect: RequestHandler = (req, res, next) => {
     const token = sessions.csrfToken(req);
     if (req.get('origin') !== login.origin || !token || req.body?.csrf !== token) return failure(res, 403);

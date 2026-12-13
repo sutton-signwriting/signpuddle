@@ -62,7 +62,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
     if (!actor) return fail(401);
     if (!actor.id) return write ? start(res, path, 'continue', actor.sessionId) : fail(401);
     try {
-      if (!settings && (!write || !actor.recent) && !await sessions.canCreate(actor)) return fail(cid ? 404 : 403);
+      if (!settings && (!write || !actor.recent) && !await sessions.canCreateAndRecover(actor)) return fail(cid ? 404 : 403);
       if (!write && !cid && req.query.recover !== undefined) {
         const id = req.query.recover;
         if (typeof id !== 'string' || !isUuid(id)) return fail(422);
@@ -86,13 +86,13 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
       if (recover && req.body.action !== 'recover') return fail(422);
       if (Object.values(req.body).some(value => typeof value !== 'string' || value.includes('\0'))) return fail(422);
       const id = await sessions.privileged(actor, async (client, authority, recheck) => {
-        if (!settings && !authority.canCreate) throw new AdminError(cid ? 404 : 403);
+        if (!settings && !authority.canCreateAndRecover) throw new AdminError(cid ? 404 : 403);
         if (cid && !previous) throw new AdminError(404);
         if (previous) {
           const item = await lockPolicy(client, previous, actor.id, req.body.revision);
           await recheck();
-          if (recover) await changeGrant(client, item, actor.id, actor.id, levels.admin, 'recover');
-          else await administer(client, item, actor.id, authority.issuer, req.body, withdraw);
+          if (recover) await changeGrant(client, item, actor.id, actor.id, levels.admin, 'recover', authority);
+          else await administer(client, item, actor.id, authority, req.body, withdraw);
           return item.id;
         }
         return createCollection(client, actor.id, req.body);

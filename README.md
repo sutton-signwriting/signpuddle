@@ -195,10 +195,12 @@ GRANT SELECT ON local_accounts, local_installation, principals TO signpuddle;
 GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, recent_auth_time) ON local_sessions TO signpuddle;
 
 GRANT SELECT ON local_installation TO signpuddle_accounts;
+GRANT SELECT (collection_id, principal_id, level) ON collection_grants TO signpuddle_accounts;
 GRANT INSERT (issuer, subject), SELECT (id) ON principals TO signpuddle_accounts;
-GRANT INSERT, SELECT (login, principal_id), UPDATE (password_hash, enabled)
+GRANT INSERT, SELECT (login, principal_id, revision, enabled), UPDATE (password_hash, enabled, revision)
   ON local_accounts TO signpuddle_accounts;
 GRANT DELETE, SELECT (principal_id) ON local_sessions TO signpuddle_accounts;
+GRANT INSERT (principal_id, revision, action) ON local_account_events TO signpuddle_accounts;
 ```
 
 Run the compiled CLI from the project root with the CLI role's connection
@@ -221,7 +223,16 @@ requires an explicit, audited Collection Grant before viewing private
 content. Account names are unique after Unicode NFKC normalization,
 trimming and case folding. Passwords are hashed with Argon2id. Reset and
 disable close all sessions for that account. Reset preserves its UUID
-and grants and leaves disabled accounts disabled.
+and grants and leaves disabled accounts disabled. The schema owner can
+review account actions in `local_account_events`, including the database
+operator name, account ID and revision.
+
+Disable works even for the only enabled administrator and warns when a
+Collection needs recovery. For a planned handover, grant another account
+admin access first. For emergency recovery, provision a replacement with
+`--operator`, then use the Collection ID in the recovery form under
+**Create a Collection**. Disabled accounts retain their grants but cannot
+count as another administrator when revoking access.
 
 Use the web role for `npm start`. Terminate HTTPS at the trusted loopback
 proxy and overwrite forwarded client IP headers. Sign-in and password

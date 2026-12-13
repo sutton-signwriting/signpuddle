@@ -4,7 +4,7 @@ import type { Request } from 'express';
 import type { PoolClient } from 'pg';
 import type { Locale } from './catalogs/v1/index.js';
 import { defaultLimits } from './login.js';
-import { loginName, passwordHash } from './local-accounts.js';
+import { lockAccount, loginName, passwordHash, validPassword } from './local-accounts.js';
 import {
   SessionStore, ConfirmationRequired, SessionEnded, deadline, digest, handle, interactive, recent, seconds,
   type Actor, type Change,
@@ -28,12 +28,12 @@ async function now(db: PoolClient) {
 
 export class LocalSessions extends SessionStore {
   async open(req: Request, username: unknown, password: unknown, locale: Locale) {
-    if (typeof password !== 'string' || !password || Buffer.byteLength(password) > 1024) return;
+    if (!validPassword(password)) return;
     const name = loginName(username);
     const { rows: [account] } = await this.db.query(`
       SELECT principal_id, password_hash FROM local_accounts WHERE login=$1 AND enabled
     `, [name]);
-    if (!account) {
+    if (!name || !account) {
       // Spend the same Argon2id work for unknown and disabled accounts.
       await passwordHash(password);
       return;
@@ -43,7 +43,7 @@ export class LocalSessions extends SessionStore {
     const previous = handle(req);
     return this.transaction(async db => {
       // Serialize with operator changes, then recheck the verified credential.
-      await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [name]);
+      await lockAccount(db, name);
       const at = await now(db);
       const opened = await db.query(`
         INSERT INTO local_sessions (handle_digest, principal_id, locale, signed_in_at, last_activity)
@@ -84,7 +84,7 @@ export class LocalSessions extends SessionStore {
     });
   }
 
-  async canCreate(actor: Actor) {
+  async canCreateAndRecover(actor: Actor) {
     const result = await this.db.query('SELECT 1 FROM local_accounts WHERE principal_id=$1 AND enabled AND operator', [actor.id]);
     return !!result.rowCount;
   }
@@ -100,16 +100,17 @@ export class LocalSessions extends SessionStore {
   }
 
   async confirm(actor: Actor, password: unknown) {
-    if (typeof password !== 'string' || !password || Buffer.byteLength(password) > 1024) return false;
+    if (!validPassword(password)) return false;
     const { rows: [account] } = await this.db.query(
       'SELECT password_hash FROM local_accounts WHERE principal_id=$1 AND enabled', [actor.id]);
     if (!account || !await verify(account.password_hash, password)) return false;
+    const verifiedAt = new Date(Date.now());
     // A concurrent reset or disable deletes this exact session.
     return this.transaction(async db => {
       const row = await this.lock(db, actor);
       const at = await now(db);
-      if (!row || at >= deadline(row)) return false;
-      await db.query('UPDATE local_sessions SET recent_auth_time=to_timestamp($2) WHERE id=$1', [row.id, at]);
+      if (!row || at >= deadline(row) || !recent(verifiedAt, at)) return false;
+      await db.query('UPDATE local_sessions SET recent_auth_time=$2 WHERE id=$1', [row.id, verifiedAt]);
       return true;
     });
   }
@@ -124,7 +125,7 @@ export class LocalSessions extends SessionStore {
         if (!recent(row.recent_auth_time, at)) throw new ConfirmationRequired();
       };
       await recheck();
-      const result = await change(db, { canCreate: row.operator, issuer: row.issuer }, recheck);
+      const result = await change(db, { mode: 'local', canCreateAndRecover: row.operator, issuer: row.issuer }, recheck);
       await recheck();
       return result;
     });

@@ -84,7 +84,7 @@ export class Sessions extends SessionStore {
     }
   }
 
-  async canCreate(actor: Actor) {
+  async canCreateAndRecover(actor: Actor) {
     return covers(await this.readSiteGrants(actor), 'admin');
   }
 
@@ -122,7 +122,9 @@ export class Sessions extends SessionStore {
         if (!recent(live.recent_auth_time, at)) throw new ConfirmationRequired();
       }
       await confirm(false);
-      const result = await change(db, { canCreate: covers(grants, 'admin'), issuer: this.login.issuer }, () => confirm(false));
+      const result = await change(db, {
+        mode: 'oidc', canCreateAndRecover: covers(grants, 'admin'), issuer: this.login.issuer,
+      }, () => confirm(false));
       await confirm(true);
       return result;
     });

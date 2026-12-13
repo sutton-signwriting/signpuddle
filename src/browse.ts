@@ -49,7 +49,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
       principal = await sessions?.use(req, continued ? 'background' : undefined);
       if (!cid && prefix && sessions && principal?.id) {
         try {
-          canCreate = await sessions.canCreate(principal);
+          canCreate = await sessions.canCreateAndRecover(principal);
         } catch (error) {
           if (error instanceof AuthorizationRequired && challenge && !continued && !invalid) {
             res.locals.locale = prefix;

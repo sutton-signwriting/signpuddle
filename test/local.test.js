@@ -35,9 +35,11 @@ before(async t => {
     CREATE ROLE accounts LOGIN PASSWORD 'synthetic-account-password';
     GRANT CONNECT ON DATABASE health_test TO accounts;
     GRANT SELECT ON local_installation TO accounts;
+    GRANT SELECT (collection_id, principal_id, level) ON collection_grants TO accounts;
     GRANT INSERT (issuer, subject), SELECT (id) ON principals TO accounts;
-    GRANT INSERT, SELECT (login, principal_id), UPDATE (password_hash, enabled) ON local_accounts TO accounts;
+    GRANT INSERT, SELECT (login, principal_id, revision, enabled), UPDATE (password_hash, enabled, revision) ON local_accounts TO accounts;
     GRANT DELETE, SELECT (principal_id) ON local_sessions TO accounts;
+    GRANT INSERT (principal_id, revision, action) ON local_account_events TO accounts;
     GRANT SELECT ON local_accounts, local_installation, principals TO health_probe;
     GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, recent_auth_time) ON local_sessions TO health_probe;
   `);
@@ -52,13 +54,15 @@ test('local auth is explicit and unavailable on either Nexus host', () => {
   assert.throws(() => createApp({}, { SIGNPUDDLE_ORIGIN: local.SIGNPUDDLE_ORIGIN }));
 });
 
-function cli(args, input = '', url = operatorUrl) {
+function runAccount(args, input = '', url = operatorUrl) {
   const result = spawnSync(process.execPath, ['dist/account.js', ...args], {
     env: { ...local, DATABASE_URL: url }, input, encoding: 'utf8',
   });
   assert.ok(![password, input.trim()].some(secret => secret && (result.stdout + result.stderr).includes(secret)));
-  return result.status;
+  return result;
 }
+
+const cli = (...args) => runAccount(...args).status;
 
 test('only the operator can create accounts and normalized names are unique', () => {
   assert.equal(cli(['create', 'Straße'], password + '\n'), 0);
@@ -216,6 +220,9 @@ test('password confirmation is session-bound, lasts 15 minutes and preserves bot
     t.mock.timers.tick(3600000);
   }
   assert.equal((await get('/auth/session', cookie)).status, 401);
+  const expired = await post(path, cookie, form);
+  assert.equal(expired.status, 401);
+  assert.match(await expired.text(), /href="\/auth\/sign-in"/);
 });
 
 async function operator(name) {
@@ -278,4 +285,73 @@ test('only explicit grants open private content, even for recovery and an identi
   assert.equal(cli(['reset', 'Creator'], 'synthetic replacement'), 0);
   assert.equal((await get(path, creator.cookie)).status, 404);
   assert.equal((await get(path, cookieFor(await signIn('Creator', 'synthetic replacement')))).status, 200);
+});
+
+test('a disabled admin cannot count as the last remaining Collection administrator', async () => {
+  const creator = await operator('Maintainer');
+  const backup = await operator('Deputy');
+  const created = await post('/en/collections/new', creator.cookie, {
+    csrf: creator.csrf, name: 'Private', language: 'ASL', country: 'US',
+    kind: 'dictionary', icon: '📘', public_level: '0', registered_level: '0',
+  });
+  const path = created.headers.get('location') + '/admin';
+  const grant = (account, level, revision) => post(path, creator.cookie, {
+    csrf: creator.csrf, action: 'grant', account, level, revision,
+  });
+  assert.equal((await grant(backup.id, '5', '1')).status, 303);
+  assert.equal(cli(['disable', 'Deputy']), 0);
+  assert.equal((await grant(creator.id, '0', '2')).status, 409);
+  assert.equal((await grant(backup.id, '0', '2')).status, 303);
+  const disabled = runAccount(['disable', 'Maintainer']);
+  assert.equal(disabled.status, 0);
+  assert.match(disabled.stderr, /recover/i);
+  assert.equal((await get(path, creator.cookie)).status, 401);
+  const replacement = await operator('Replacement');
+  assert.equal((await post(created.headers.get('location') + '/recover', replacement.cookie, {
+    csrf: replacement.csrf, action: 'recover', revision: '3',
+  })).status, 303);
+  assert.equal((await get(path, replacement.cookie)).status, 200);
+});
+
+test('the operator audit trail identifies sensitive changes without recording passwords or hashes', async () => {
+  const { id } = await operator('Audited');
+  assert.equal(cli(['reset', 'Audited'], 'replacement secret'), 0);
+  assert.equal(cli(['disable', 'Audited']), 0);
+  const { rows } = await owner.query(
+    'SELECT * FROM local_account_events WHERE principal_id=$1 ORDER BY revision', [id]);
+  assert.deepEqual(rows.map(row => [row.revision, row.action]), [
+    [1, 'create-operator'], [2, 'reset'], [3, 'disable'],
+  ]);
+  for (const row of rows) {
+    assert.equal(row.operator_name, 'accounts');
+    assert.equal(row.result, 'applied');
+    assert.ok(row.occurred_at && row.correlation_id);
+    assert.doesNotMatch(JSON.stringify(row), /argon2|synthetic test passphrase|replacement secret/);
+  }
+});
+
+test('waiting on a database lock cannot refresh a stale password confirmation', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60000 });
+  assert.equal(cli(['create', 'Delayed', '--operator'], password), 0);
+  const cookie = cookieFor(await signIn('Delayed'));
+  const { csrf } = await session(cookie);
+  await owner.query('BEGIN');
+  let pending;
+  try {
+    await owner.query('LOCK TABLE local_installation IN ACCESS EXCLUSIVE MODE');
+    pending = post('/auth/step-up', cookie, { csrf, password });
+    for (let attempt = 0; ; attempt++) {
+      const blocked = await owner.query(`
+        SELECT 1 FROM pg_locks WHERE relation='local_installation'::regclass AND NOT granted
+      `);
+      if (blocked.rowCount) break;
+      assert.ok(attempt < 300, 'Expected a waiting confirmation');
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    t.mock.timers.tick(901000);
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+  assert.equal((await pending).status, 401);
+  assert.doesNotMatch(await (await get('/en/collections/new', cookie)).text(), /name="country"/);
 });

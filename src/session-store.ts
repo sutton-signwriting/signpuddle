@@ -36,8 +36,9 @@ export class AuthorizationRequired extends Error {}
 export type Actor = { sessionId: string; id: string };
 
 type Session = { sessionId: string; locale: Locale; recent: boolean } & ({ id: string } | { id: undefined });
+export type Authority = { mode: 'oidc' | 'local'; canCreateAndRecover: boolean; issuer: string };
 export type Change<T> = (
-  db: PoolClient, authority: { canCreate: boolean; issuer: string }, recheck: () => Promise<void>,
+  db: PoolClient, authority: Authority, recheck: () => Promise<void>,
 ) => Promise<T>;
 
 export abstract class SessionStore {
@@ -45,7 +46,7 @@ export abstract class SessionStore {
 
   abstract use(req: Request, activity?: 'user' | 'background'): Promise<Session | undefined>;
   abstract close(req: Request): Promise<void>;
-  abstract canCreate(actor: Actor): Promise<boolean>;
+  abstract canCreateAndRecover(actor: Actor): Promise<boolean>;
   abstract privileged<T>(actor: Actor, change: Change<T>): Promise<T>;
 
   csrfToken(req: Request) {

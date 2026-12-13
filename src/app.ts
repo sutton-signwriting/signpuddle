@@ -29,27 +29,30 @@ export function createApp(db: Pool, env: NodeJS.ProcessEnv, withdraw: Withdraw =
   });
 
   app.use('/assets', express.static('public'));
-  const origin = localOrigin(env);
-  if (origin) {
-    const sessions = new LocalSessions(db);
-    const auth = localAuthentication(origin, sessions);
+  const auth = configureAuthentication(db, env);
+  if (auth) {
     app.use(auth.routes);
-    app.use(administration(db, { origin }, sessions, auth.challenge, withdraw));
-    app.use(browse(db, sessions, auth.challenge));
-  } else {
-    const registration = configureLogin(env);
-    const sessions = registration && new Sessions(db, registration);
-    const auth = registration && sessions && authentication(db, registration, sessions);
-    if (registration && sessions && auth) {
-      void sessions.retryClosures();
-      app.use(backchannelLogout(registration, sessions));
-      app.use(auth.routes);
-      app.use(administration(db, registration, sessions, auth.challenge, withdraw));
-    }
-    app.use(browse(db, sessions, auth?.challenge));
+    app.use(administration(db, auth.registration, auth.sessions, auth.challenge, withdraw));
   }
+  app.use(browse(db, auth?.sessions, auth?.challenge));
   app.use((_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     res.status(503).send("Service unavailable");
   });
   return app;
+}
+
+function configureAuthentication(db: Pool, env: NodeJS.ProcessEnv) {
+  const origin = localOrigin(env);
+  if (origin) {
+    const sessions = new LocalSessions(db);
+    return { registration: { origin }, sessions, ...localAuthentication(origin, sessions) };
+  }
+
+  const registration = configureLogin(env);
+  if (!registration) return;
+  const sessions = new Sessions(db, registration);
+  const auth = authentication(db, registration, sessions);
+  void sessions.retryClosures();
+  const routes = express.Router().use(backchannelLogout(registration, sessions), auth.routes);
+  return { registration, sessions, routes, challenge: auth.challenge };
 }

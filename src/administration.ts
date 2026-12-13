@@ -1,3 +1,4 @@
+import type { Authority } from './session-store.js';
 import { isUuid } from './collections.js';
 import type { Pool, PoolClient } from 'pg';
 import { levels, validPlace } from './policy.js';
@@ -76,13 +77,16 @@ export async function lockPolicy(db: PoolClient, previous: Stored, actor: string
 }
 
 export async function changeGrant(db: PoolClient, item: Stored, actor: string,
-  target: string, level: number, action: string) {
+  target: string, level: number, action: string, authority: Authority) {
   const { rows: [prior] } = await db.query(`
     SELECT principal_id, level FROM collection_grants WHERE collection_id=$1 AND principal_id=$2
   `, [item.id, target]);
   if (prior?.level === levels.admin && level < levels.admin) {
-    const admins = await db.query(`SELECT 1 FROM collection_grants
-      WHERE collection_id=$1 AND level=$3 AND principal_id<>$2`, [item.id, target, levels.admin]);
+    const admins = await db.query(`
+      SELECT 1 FROM collection_grants g JOIN principals p ON p.id=g.principal_id
+      ${authority.mode === 'local' ? 'JOIN local_accounts a ON a.principal_id=p.id AND a.enabled' : ''}
+      WHERE g.collection_id=$1 AND g.level=$3 AND g.principal_id<>$2 AND p.issuer=$4
+    `, [item.id, target, levels.admin, authority.issuer]);
     if (!admins.rowCount) throw new AdminError(409, true);
   }
   if (level === 0) {
@@ -103,13 +107,13 @@ export function requireLevel(item: Stored, minimum: number) {
 
 export type Withdraw = (collectionId: string) => Promise<void>;
 
-export async function administer(db: PoolClient, item: Stored, actor: string, issuer: string, form: Form, withdraw: Withdraw) {
+export async function administer(db: PoolClient, item: Stored, actor: string, authority: Authority, form: Form, withdraw: Withdraw) {
   requireLevel(item, form.action === 'metadata' ? levels.manage : levels.admin);
   if (form.action === 'grant') {
     if (!form.account || !isUuid(form.account) || !/^[0-5]$/.test(form.level)) throw new AdminError(422);
-    const target = await db.query('SELECT id FROM principals WHERE id=$1 AND issuer=$2', [form.account, issuer]);
+    const target = await db.query('SELECT id FROM principals WHERE id=$1 AND issuer=$2', [form.account, authority.issuer]);
     if (!target.rowCount) throw new AdminError(422);
-    return changeGrant(db, item, actor, target.rows[0].id, Number(form.level), 'grant');
+    return changeGrant(db, item, actor, target.rows[0].id, Number(form.level), 'grant', authority);
   }
   if (form.action === 'policy' || form.action === 'archive') {
     const { country, region, public_level, registered_level } = item;
