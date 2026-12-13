@@ -6,6 +6,8 @@
 
 **Status:** resolved
 
+**Model used:** `gpt-6.3-astra` (reasoning effort: high, `-p astra` — security-critical draft ownership, revision-checked publication, and write RBAC)
+
 **Model tier recommendation:** astra-high
 
 **Spec:** [Drafts and saves](../../../docs/spec.md#drafts-and-saves)
