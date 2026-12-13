@@ -60,6 +60,11 @@ export async function publish(db: PoolClient, target: Target, saved: Draft, prev
   await recheck();
   const terms = validateEntry(draft.payload);
   const result = await saveEntry(db, target, draft.payload, terms);
+  if (!eid && authority.mode === 'oidc' && draft.payload.sign) {
+    await db.query(`INSERT INTO activity_events (entry_id, date, country, region)
+      SELECT e.id, (e.created_at AT TIME ZONE 'UTC')::date, c.country, c.region
+      FROM entries e JOIN public_collections c ON c.id=e.collection_id WHERE e.id=$1`, [result.id]);
+  }
   await recordChange(db, target, result, eid ? 'entry-edit' : 'entry-create');
   await db.query('DELETE FROM drafts WHERE id=$1 AND revision=$2', [saved.id, saved.revision]);
   return result.id;

@@ -22,6 +22,17 @@ export function localOrigin(env: NodeJS.ProcessEnv) {
   return origin;
 }
 
+export function activityDestination(env: NodeJS.ProcessEnv) {
+  const origin = env.SIGNPUDDLE_ORIGIN;
+  if (!httpsOrigin(origin)) throw Error('Invalid activity origin');
+  const preset = nexus.get(origin);
+  const site = new URL(origin).hostname;
+  if (!preset || (env.OIDC_SITE ?? site) !== site || (env.OIDC_ISSUER ?? preset.issuer) !== preset.issuer) {
+    throw Error('Invalid activity registration');
+  }
+  return { issuer: preset.issuer, site };
+}
+
 export function configureLogin(env: NodeJS.ProcessEnv) {
   const { SIGNPUDDLE_ORIGIN: origin, OIDC_CLIENT_SECRET: secret } = env;
   if (!env.AUTH_MODE && !origin && !Object.keys(env).some(key => key.startsWith('OIDC_'))) return;

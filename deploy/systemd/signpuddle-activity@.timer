@@ -1,0 +1,9 @@
+[Unit]
+Description=Reconcile completed UTC days and retry SignPuddle activity for %i
+
+[Timer]
+OnCalendar=*-*-* *:00/15:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

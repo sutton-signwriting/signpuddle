@@ -679,3 +679,62 @@ with optional `mode=exact|prefix|contains`, or `query` or `q` on
 opens the corresponding search form. Verify these parameter names against
 the read-only PHP forms before cutover. Unknown parameters, repeated keys
 and ambiguous Entry numbers lead to a localized recovery page.
+
+## Daily Activity Telemetry
+
+Apply migration 018 before upgrading the OIDC writer. Grant the web role
+permission to record contributions and a separate reporting role access to
+the queue in each environment. Substitute the deployment's role names.
+
+```sql
+GRANT INSERT ON activity_events TO signpuddle;
+GRANT SELECT ON activity_events TO signpuddle_activity;
+GRANT SELECT, INSERT, UPDATE ON activity_reports TO signpuddle_activity;
+```
+
+Only interactive OIDC publication of a new public Entry containing a sign
+contributes. The UTC creation day and Collection geography stay fixed through
+edits, moves and tombstones. To correct erroneous contributions, the schema
+owner can repair or remove the corresponding activity_events rows. The next
+run replaces affected totals, including zero. Missing country records count
+locally in missingGeography. Subdivision contributions also count in their
+country. Never add the two levels together.
+
+Register `new_signs` and the exact site with the matching Login operator
+before enabling delivery. Use synthetic data only on test.signpuddle.org.
+For each site generate a distinct token with `openssl rand -hex 32` directly
+into a new, service-owned mode-600 file outside the checkout under umask 077.
+Give Login only the lowercase SHA-256 digest of the token text without the
+newline. Keep the token and authorization headers out of logs.
+
+Install both templates in [deploy/systemd](deploy/systemd/) under
+`/etc/systemd/system/`. The instance name is `signpuddle-test` for staging
+or `signpuddle` for production. Check the built app at `/srv/<instance>`,
+the account `svc-<instance>` and Node LTS on the service PATH. Set these
+variables in a protected `/etc/<instance>/activity.env` outside git.
+
+- `DATABASE_URL` connects the reporting role to this instance's database.
+- `SIGNPUDDLE_ORIGIN` is https://test.signpuddle.org or https://signpuddle.org.
+  The corresponding Login issuer and site are pinned as for OIDC.
+- `ACTIVITY_TOKEN_FILE` is the absolute path to the dedicated hex token file.
+  No browser credentials or OIDC client secrets are needed.
+
+Run `systemctl daemon-reload` and enable the staging timer with
+`systemctl enable --now signpuddle-activity@signpuddle-test.timer`.
+Use the production instance only after staging verification. The persistent
+timer runs every 15 minutes UTC, including midnight. Each run reconciles all
+completed days and retries due deliveries. For a manual run use
+`node dist/report-activity.js` with the same configuration. Local mode
+(`AUTH_MODE=local`) skips recording and delivery.
+
+Monitor the service journal for aggregate failure counts and nonzero exits.
+Transient failures (`retry`) back off exponentially from one minute to one
+day, rounded up to a timer run. Investigate `credentials` (401), `site`
+(403), `invalid` (422) and `request` (including 400, 413 and 415) with
+Login. After correcting the cause, requeue the affected status for this
+site, for example after rotating a staging token.
+
+```sql
+UPDATE activity_reports SET status='pending', attempts=0, next_attempt=now()
+WHERE site='test.signpuddle.org' AND status='credentials';
+```

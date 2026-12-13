@@ -14,7 +14,7 @@ const collection = '/en/collections/00000000-0000-4000-8000-000000000001';
 const entry = collection + '/entries/10000000-0000-4000-8000-000000000001';
 const create = collection + '/entries/new';
 const sign = 'L520x520S10000490x490';
-let origin, owner, provider, alternate, serve, withdraw;
+let listen, db, origin, owner, provider, alternate, serve, withdraw;
 let visitor = 0;
 
 before(async t => {
@@ -25,9 +25,9 @@ before(async t => {
   owner = new Client({ connectionString: ownerUrl });
   await owner.connect();
   await grantWebAccess(owner);
-  const db = new Pool({ connectionString: webUrl });
+  db = new Pool({ connectionString: webUrl });
 
-  const listen = await httpsFixture(t);
+  listen = await httpsFixture(t);
   provider = await login(listen, '127.0.0.2');
   alternate = await login(listen, '127.0.0.3');
   const app = express();
@@ -667,4 +667,37 @@ test('removing the last sign clears the optional draft passage only on Accept', 
   await button('Accept');
   await page.locator('#passage').waitFor({ state: 'hidden' });
   assert.equal(await passage.inputValue(), '');
+});
+
+test('Login receives only completed UTC days of interactive new signs at creation geography', async t => {
+  const { reportActivity } = await import('../dist/activity.js');
+  const receiver = express();
+  const received = [];
+  receiver.post('/api/activity-telemetry', express.json(), (req, res) => {
+    received.push([req.headers.authorization, req.body]);
+    res.sendStatus(204);
+  });
+  const issuer = await listen('127.0.0.2', receiver);
+  const registration = { issuer, site: 'synthetic.test', token: 'a'.repeat(64) };
+  const cookie = await signIn();
+  await owner.query("ALTER TABLE entries ALTER created_at SET DEFAULT '2020-01-02 00:59:59+01'");
+  t.after(() => owner.query('ALTER TABLE entries ALTER created_at SET DEFAULT now()'));
+  const fields = { ...await form(create, cookie), action: 'publish', sign, signtext: sign };
+  const created = await post(create, cookie, fields);
+  assert.equal(created.status, 303);
+  await post(create, cookie, fields);
+  await owner.query("UPDATE collections SET registered_level=3 WHERE legacy_sgn=42");
+  const edit = location(created) + '/edit';
+  assert.equal((await post(edit, cookie, { ...await form(edit, cookie), action: 'publish', sign })).status, 303);
+  assert.equal((await post(create, cookie, { ...await form(create, cookie), action: 'publish', signtext: sign })).status, 303);
+  await owner.query("UPDATE collections SET country='US',region=NULL WHERE legacy_sgn=42");
+  await owner.query("ALTER TABLE entries ALTER created_at SET DEFAULT '2020-01-02 00:00:00Z'");
+  assert.equal((await post(create, cookie, { ...await form(create, cookie), action: 'publish', sign })).status, 303);
+  const run = date => reportActivity(db, registration, new Date(date));
+  await run('2020-01-02');
+  const expected = (date, geographicCode) => ['Bearer ' + registration.token,
+    { date, geographicCode, site: registration.site, metric: 'new_signs', count: 1 }];
+  assert.deepEqual(received, [expected('2020-01-01', 'BR'), expected('2020-01-01', 'BR-SP')]);
+  await run('2020-01-05');
+  assert.deepEqual(received.slice(2), [expected('2020-01-02', 'US')]);
 });

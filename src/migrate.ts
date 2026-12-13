@@ -49,6 +49,7 @@ try {
     [15, 'db/015-web-import.sql'],
     [16, 'db/016-exports.sql'],
     [17, 'db/017-bookmarks.sql'],
+    [18, 'db/018-activity.sql'],
   ] as const) {
     if ((await db.query('SELECT version FROM schema_migrations WHERE version = $1', [version])).rowCount) continue;
     await db.query(await readFile(file, 'utf8'));
