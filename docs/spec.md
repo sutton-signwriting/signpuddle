@@ -264,6 +264,68 @@ Write and verify a complete generation on the destination filesystem, then atomi
 
 For private Collections stream CSV/JSON on demand from an authorized snapshot with no-store. If generation risks the origin timeout, prepare asynchronously in private storage and reauthorize each download. Expire temporary results and reject changed policy or withdrawn access. No private static URL or public SignMaker feed. Keep large transfers within proxy limits using bounded parts where needed.
 
+## Background Worker Lease Management Refactor
+
+**Status:** ready-for-agent
+
+### Problem Statement
+
+An administrator needs to know whether a long import is still running, needs fresh authorization or has failed. A manager needs the same confidence in an export after a worker restart. The workers maintain separate lease rules and mix transaction start time with current database time. A late worker could misjudge a deadline, lose a valid pause after rollback or overwrite a newer attempt's result.
+
+### Solution
+
+Give each running attempt a Worker Lease. Both workers use the same PostgreSQL rules to claim work, report progress, renew ownership and recover abandoned jobs. Each worker keeps its own decisions about what to do with a result and what the user sees.
+
+### User Stories
+
+1. As a Collection administrator, I want validation to produce one preview, so that I can review the batch before approving it.
+2. As an importer, I want row and field errors preserved, so that I can correct a rejected upload.
+3. As an approver, I want a long application to retain its lease, so that the entire batch can finish once.
+4. As an approver, I want a late authorization failure to pause the import after rollback, so that I can confirm again without duplicating Entries.
+5. As a Collection administrator, I want an exhausted import to offer manual retry, so that I can recover after an outage.
+6. As a reader, I want an interrupted Static Export rebuild to leave the last eligible generation available, so that I can still download it.
+7. As a private Collection member, I want only the current worker to finish my authorized export, so that an older attempt cannot replace it.
+8. As a manager, I want export failures to retain their phase and progress, so that I can tell where the work stopped.
+9. As an operator, I want workers to skip locked jobs, so that other ready jobs can proceed.
+10. As an operator, I want one worker to take over an expired lease, so that a crash does not strand work.
+11. As an operator, I want a returning worker to leave its successor's job untouched, so that the reported result stays trustworthy.
+12. As an operator, I want transient retries spaced and bounded, so that a persistent fault cannot cause a tight retry loop.
+
+### Implementation Decisions
+
+One shared Worker Lease module owns the following rules for both queues. Keep the existing tables and let each caller supply its queue restrictions and domain updates.
+
+1. Use PostgreSQL `clock_timestamp()` throughout lease eligibility, deadlines, ownership checks and retry scheduling. A transaction that began before a deadline must see the time that has elapsed since it began.
+2. Atomically claim at most one row in `available_at` order with `FOR UPDATE SKIP LOCKED`. A queued row is eligible when availability is due. A running row is eligible when its lease has expired. Return no work if none qualifies. Set `running`, issue a fresh UUID token with a 30-second deadline, increment attempts and reset progress.
+3. Renew every 5 seconds, persisting current progress and extending the deadline to 30 seconds from database time. Stop the heartbeat on every exit. Support explicit renewal on the caller's transaction client and return the database deadline as `renewedUntil`.
+4. Guard each renewal, progress update, completion, retry and failure write atomically by row ID, running state, matching token and a live deadline. Signal `LeaseLost` on lost ownership. Stop the stale attempt without recording a failure, clearing the lease or changing its successor's work. Clear the token and deadline when the owner releases the job.
+5. After rollback, permit only the same running claim to record its error outcome while the later of the stored deadline and its last successful `renewedUntil` is still in the future. Rollback undoes the renewal in PostgreSQL. The retained deadline cannot authorize success, revive an expired claim after both deadlines or override a replacement token.
+6. Allow three processing attempts per retry cycle. For transient failures schedule the next attempt after `attempts × 5 seconds` (5 seconds, then 10). On the third failure report exhaustion to the caller. If a worker dies on its third attempt, the next claim may record exhaustion only. Never run the work a fourth time.
+
+| Caller | Responsibilities retained by the caller |
+| --- | --- |
+| Web import | Restrict `jobs` to `kind='import'`. Keep `validate` → `preview`, approved `apply` → `succeeded`, authorization pauses (`paused`), exhaustion (`retryable`), and `failed` with applicable `error_row` and `error_field`. Preserve `updated_at` and manual retry. After locking the job during application, stop the pool heartbeat and renew on the transaction client. Retain `renewedUntil` across rollback for the guarded error write. |
+| Exports | Keep private `prepare` and public `publish` on `exports`. Clear previous `failure` on claim. Preserve `progress` and the `build` or `switch` failure phase on errors. Record `failed` on exhaustion, using `failure='lease'` for exhausted abandoned work. Preserve the existing checks for access, expiry, revision and visibility alongside lease ownership. |
+
+### Testing Decisions
+
+Add one contract suite, `test/worker-lease.test.js`, using synthetic rows and independent connections to disposable PostgreSQL. Exercise the shared operations and inspect returned deadlines, errors and durable state. Avoid assertions about SQL text or timer internals.
+
+- Lock the earliest eligible row and claim the next without waiting. Exclude future work and live leases. Race two claimants after expiry and verify one new owner and one attempt increment.
+- Observe the 5-second heartbeat advance progress and the 30-second deadline. Check renewal against database time in an older transaction. Verify `LeaseLost` on stale operations and unchanged successor state.
+- Roll back an explicit renewal. Once the original deadline passes, verify the same token can record a pause within `renewedUntil`. Reject that write after takeover or once both deadlines pass.
+- Measure retry availability against database time. Verify no early claim, both delays, third-failure exhaustion and recovery after a third-attempt crash without another execution.
+
+Keep all existing integration suites green. Follow the real worker and persisted-state checks in `test/web-import.test.js`, `test/write-auth.test.js` and `test/exports.test.js`, including the optional long-import cases. Verify each worker's own outcomes through its entry point.
+
+### Out of Scope
+
+Leave [Collection Write Authorization](#collection-write-authorization-refactor), import approval and session policy unchanged (Candidate 1). Leave Static Export publication, switching and reconciliation unchanged (Candidate 4). No schema, queue infrastructure, download policy or Activity Telemetry changes.
+
+### Further Notes
+
+This refactor preserves [asynchronous web imports under ADR 0007](adr/0007-legacy-import-and-redirects.md) and [public Static Exports and authorized private downloads under ADR 0008](adr/0008-async-exports-and-activity-telemetry.md). The [local tickets](../.scratch/signpuddle/issues/) introduce the contract through imports and then reuse it for exports.
+
 ## Legacy redirects
 
 At `signbank.org` route GET and HEAD for exactly `/sp20/`, `/signpuddle2.0/`, `/SignPuddle2.0/`, `/signpuddle1.6/` and `/SignPuddle1.6/` to one resolver. Preserve path case and query through the internal proxy. Keep unrelated paths untouched. Resolve against imported keys, allowlisted paths and parameters. Never forward credentials, arbitrary query strings, target hosts or legacy write actions.

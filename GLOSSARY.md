@@ -11,3 +11,4 @@
 - **Activity Telemetry:** Daily aggregate counts (`date`, `geographicCode`, `site`, `metric`, `count`) pushed idempotently from `signpuddle` to `login` via site-bound service token.
 - **Legacy Redirect:** Bookmark-preserving `302` (burn-in) / `301` (post-cutover) forwarding from the five `signbank.org` prefixes (`/sp20/`, `/signpuddle2.0/`, `/SignPuddle2.0/`, `/signpuddle1.6/`, `/SignPuddle1.6/`) to `signpuddle.org`.
 - **Static Export:** Atomically replaced downloadable CSV/JSON (and optional offline) archive of a public Collection served by nginx outside the app tree; private collections export on demand behind auth.
+- **Worker Lease:** A time-limited claim on a running import or export job. A unique token identifies the current attempt so a previous worker cannot overwrite its successor's progress or result.
