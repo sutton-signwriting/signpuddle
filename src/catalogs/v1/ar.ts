@@ -1,4 +1,7 @@
 export default {
+  verifiedFiles: 'الملفات التي تم التحقق منها',
+  exportStatus: { queued: 'في الانتظار', running: 'قيد المعالجة', succeeded: 'جاهز', failed: 'فشل' },
+  exportFailure: { build: 'تعذر إنشاء الملفات.', switch: 'تعذر نشر الملفات.', lease: 'انتهت مهلة المعالجة.' },
   exports: 'التنزيلات', checkExport: 'تحقق من التنزيل', prepareExport: 'تحضير التنزيل', refreshExports: 'تحديث التنزيلات',
   importFields: {
     id: 'معرّف المدخل', legacy_sid: 'المعرّف القديم', version: 'إصدار الصيغة', header: 'رأس CSV',

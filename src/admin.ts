@@ -12,7 +12,7 @@ import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type Session
 
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
-export function administration(db: Pool, login: { origin: string; issuer?: string }, sessions: SessionStore, start: Challenge, withdraw: Withdraw, publishCollectionMedia: (cid: string) => Promise<void>) {
+export function administration(db: Pool, login: { origin: string; issuer?: string }, sessions: SessionStore, start: Challenge, withdraw: Withdraw, publishCollectionMedia: (cid: string) => Promise<void>, exportsEnabled: boolean) {
   const routes = Router({ caseSensitive: true, strict: true });
   const parse = urlencoded({ extended: false, limit: '32kb' });
   const paths = ['/:locale/collections/new', '/:locale/collections/:cid/recover', '/:locale/collections/:cid/admin'];
@@ -73,11 +73,16 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
       // as a hidden one, including during a UserInfo outage.
       if (cid && !previous && !(recover && write && actor.recent)) return fail(404);
       if (settings && previous) requireLevel(previous, levels.manage);
+      if (settings && !exportsEnabled && req.body?.action === 'refresh') return fail(404);
       if (!write) {
+        const build = settings && exportsEnabled && previous?.public_level && actor.recent &&
+          (await db.query(`SELECT x.status, x.failure, x.progress FROM exports x JOIN collection_access($1) a
+            ON x.collection_id=a.id WHERE a.level>=$2 AND a.id=$3 AND x.actor_id IS NULL`,
+            [actor.id, levels.manage, cid])).rows[0];
         res.send(templates.render('admin.njk', {
           ...context, signedIn: true, csrf, recent: actor.recent, roles, levels, kinds, icons,
           item: settings ? previous : {}, path, settings,
-          recover, cid, revision: previous && previous.policy_revision,
+          recover, cid, build, revision: previous && previous.policy_revision,
         }));
         return;
       }

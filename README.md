@@ -178,7 +178,8 @@ requests reauthorization, review the form and submit again.
 
 The web role can append audit events. Review them as the schema owner.
 The optional third argument to `createApp` can withdraw additional public
-files such as exports under the same Collection lock. Throw on failure.
+files under the same Collection lock. Throw on failure. Media and exports
+are handled automatically.
 
 ### Entry media
 
@@ -475,10 +476,13 @@ each cycle also claims up to one export. Public changes coalesce by Collection.
 Managers can choose **Refresh downloads** in Collection settings. A build
 uses one repeatable-read snapshot and a 30-second renewable lease. The worker
 checks SHA-256 by reading each completed file back before switching the
-directory pointer. Check `exports.status` for failures after three attempts.
+directory pointer. Collection settings show progress, the verified file
+count and any build or publication failure. The worker makes up to three
+attempts.
 Run `npm run reconcile-media` before serving a restored instance and daily
-to remove ineligible exports, requeue lost pointers and clean abandoned
-builds and private files older than 24 hours. Use the application for
+to verify every file, restore committed pointers, requeue damaged generations,
+remove ineligible exports and clean abandoned builds and private files older
+than 24 hours. Use the application for
 restriction, archive and deletion so withdrawal precedes commit.
 
 Each public Collection page links to `/exports/<collection UUID>/entries.csv`,
@@ -501,7 +505,8 @@ directly. For larger Collections choose **Prepare download**, then **Check
 download**. The worker prepares that format privately for the requesting
 reader. The link expires one hour after the request. Changes to access,
 policy or content invalidate the result. Every request checks the live
-session and Collection access. No private SignMaker feed is published.
+session and Collection access. Prepared downloads support single HTTP byte
+ranges. No private SignMaker feed is published.
 
 ## Offline legacy migration
 

@@ -19,6 +19,12 @@ async function attachments(db: PoolClient, cid: string, eid?: string, { reconcil
   return rows;
 }
 
+// Caller holds both the Collection row lock and the storage lock.
+export async function withdrawExports(db: PoolClient, store: MediaStorage, cid: string) {
+  await store.withdrawExports(cid);
+  await db.query('UPDATE exports SET generation=NULL, manifest=NULL WHERE collection_id=$1 AND actor_id IS NULL', [cid]);
+}
+
 export function withdrawal(store: MediaStorage | undefined, additional: Withdraw): Withdraw {
   return async (cid, db, eid) => {
     const files = await attachments(db, cid, eid);
@@ -26,8 +32,7 @@ export function withdrawal(store: MediaStorage | undefined, additional: Withdraw
     if (store) {
       await checkStorage(db, store);
       await store.exclusive(cid, async () => {
-        await store.withdrawExports(cid);
-        await db.query('UPDATE exports SET manifest=NULL WHERE collection_id=$1 AND actor_id IS NULL', [cid]);
+        await withdrawExports(db, store, cid);
         if (eid) {
           for (const file of files) await store.withdraw(cid, file);
         } else await store.withdraw(cid);
@@ -46,6 +51,7 @@ export async function publishMedia(pool: Pool, store: MediaStorage, cid: string,
   // Let the transaction fail at its next query instead of crashing the process.
   const disconnected = () => {};
   db.on('error', disconnected);
+  let changed = false;
   let damaged = false;
   let restored = false;
   try {
@@ -70,6 +76,7 @@ export async function publishMedia(pool: Pool, store: MediaStorage, cid: string,
           } catch {
             await store.withdraw(cid, file);
             await db.query("UPDATE media SET state='damaged', updated_at=clock_timestamp() WHERE id=$1", [file.id]);
+            if (file.state === 'ready') changed = true;
             damaged = true;
             continue;
           }
@@ -82,6 +89,9 @@ export async function publishMedia(pool: Pool, store: MediaStorage, cid: string,
         if (item?.visible) await store.publish(cid, file);
       }
     });
+    if (changed || restored) {
+      await db.query('UPDATE collections SET content_revision=content_revision+1 WHERE id=$1', [cid]);
+    }
     await db.query('COMMIT');
   } catch (error) {
     await db.query('ROLLBACK');

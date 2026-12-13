@@ -117,7 +117,7 @@ export async function administer(db: PoolClient, item: CollectionPolicySnapshot,
   requireLevel(item, ['metadata', 'refresh'].includes(form.action) ? levels.manage : levels.admin);
   if (form.action === 'refresh') {
     if (!item.public_level) throw new AdminError(422);
-    await db.query(`UPDATE exports SET status='queued', attempts=0, available_at=now()
+    await db.query(`UPDATE exports SET status='queued', attempts=0, progress=0, failure=NULL, available_at=now()
       WHERE collection_id=$1 AND actor_id IS NULL AND status <> 'running'`, [item.id]);
     return audit(db, actor, item.id, 'export-refresh', item.content_revision, null, {});
   }

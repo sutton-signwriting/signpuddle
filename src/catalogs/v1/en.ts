@@ -1,4 +1,7 @@
 export default {
+  verifiedFiles: 'Files verified',
+  exportStatus: { queued: 'Queued', running: 'Processing', succeeded: 'Ready', failed: 'Failed' },
+  exportFailure: { build: 'Could not build the files.', switch: 'Could not publish the files.', lease: 'The worker timed out.' },
   exports: 'Downloads', checkExport: 'Check download', prepareExport: 'Prepare download', refreshExports: 'Refresh downloads',
   importFields: {
     id: 'Entry ID', legacy_sid: 'Legacy ID', version: 'Format version', header: 'CSV header',

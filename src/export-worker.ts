@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, readFile, readlink, rename, rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -10,12 +11,23 @@ import { checkStorage } from './media-publication.js';
 import { DiskMedia } from './media-storage.js';
 import { transaction } from './transaction.js';
 
-type Job = {
+type Claim = {
   id: string; collection_id: string; revision: number; lease: string;
-  actor_id: string | null; format: Format; policy_revision: number;
+  attempts: number; progress: number; phase?: 'switch';
 };
+type PrivateJob = Claim & { actor_id: string; format: Format; policy_revision: number };
+type PublicJob = Claim & { actor_id: null };
+type Job = PrivateJob | PublicJob;
 const owned = 'id=$1 AND lease=$2 AND lease_until>clock_timestamp()';
 type FileInfo = { size: number; sha256: string };
+
+async function verify(path: string, expected: FileInfo) {
+  const info = await lstat(path);
+  if (!info.isFile() || info.size !== expected.size) throw Error('Export size mismatch');
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  if (hash.digest('hex') !== expected.sha256) throw Error('Export verification failed');
+}
 
 async function write(path: string, source: AsyncIterable<string> | string[]): Promise<FileInfo> {
   const hash = createHash('sha256');
@@ -28,13 +40,11 @@ async function write(path: string, source: AsyncIterable<string> | string[]): Pr
     }
   }, createWriteStream(path, { flags: 'wx', flush: true }));
   const sha256 = hash.digest('hex');
-  const verify = createHash('sha256');
-  for await (const chunk of createReadStream(path)) verify.update(chunk);
-  if (verify.digest('hex') !== sha256) throw Error('Export verification failed');
+  await verify(path, { size, sha256 });
   return { size, sha256 };
 }
 
-async function build(pool: Pool, dir: string, job: Job) {
+async function build(pool: Pool, dir: string, job: PublicJob) {
   const cid = job.collection_id;
   return transaction(pool, async db => {
     await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
@@ -45,12 +55,14 @@ async function build(pool: Pool, dir: string, job: Job) {
     for (const format of ['csv', 'json'] as const) {
       const name = 'entries.' + format;
       files[name] = await write(join(dir, name), entries(db, cid, format));
+      job.progress++;
     }
     const alphabet = await db.query('SELECT FROM public_alphabet WHERE collection_id=$1 LIMIT 1', [cid]);
     for (const kind of ['dictionary', 'alphabet'] as const) {
       if (kind === 'dictionary' ? item.kind !== kind : !alphabet.rowCount) continue;
       const name = kind + '.json';
       files[name] = await write(join(dir, name), mappings(db, cid, item.language, kind));
+      job.progress++;
     }
     const manifest = { version: 1, collection: cid, revision: job.revision, timestamp: new Date(), files };
     await write(join(dir, 'manifest.json'), [JSON.stringify(manifest) + '\n']);
@@ -58,7 +70,7 @@ async function build(pool: Pool, dir: string, job: Job) {
   });
 }
 
-async function publish(pool: Pool, store: DiskMedia, root: string, job: Job) {
+async function publish(pool: Pool, store: DiskMedia, root: string, job: PublicJob) {
   const cid = job.collection_id;
   const stage = join(root, 'export-stage', job.lease);
   const live = join(root, 'exports/live');
@@ -67,6 +79,7 @@ async function publish(pool: Pool, store: DiskMedia, root: string, job: Job) {
   try {
     const manifest = await build(pool, stage, job);
     if (!manifest) return;
+    job.phase = 'switch';
     await mkdir(live, { recursive: true });
     await mkdir(generations, { recursive: true });
     await transaction(pool, async db => {
@@ -75,31 +88,40 @@ async function publish(pool: Pool, store: DiskMedia, root: string, job: Job) {
       if (!current.rowCount) return;
       await store.exclusive(cid, async () => {
         await checkStorage(db, store);
-        const pointer = join(live, '.' + job.lease);
-        try {
-          await symlink('../generations/' + cid + '/' + job.lease, pointer);
-          const saved = await db.query(`UPDATE exports SET status='succeeded', manifest=$3, lease=NULL, lease_until=NULL
-            WHERE ${owned}`, [job.id, job.lease, manifest]);
-          if (!saved.rowCount) return;
-          await chmod(stage, 0o755);
-          await rename(stage, join(generations, job.lease));
-          await rename(pointer, join(live, cid));
-          // Only the live pointer is addressable. Unlink retired generations
-          // while holding the same lock as withdrawal and competing switches.
-          for (const old of await readdir(generations)) {
-            if (old !== job.lease) await rm(join(generations, old), { recursive: true, force: true });
-          }
-        } finally {
-          await rm(pointer, { force: true });
-        }
+        await chmod(stage, 0o755);
+        const saved = await db.query(`UPDATE exports SET status='succeeded', manifest=$3, generation=lease,
+          progress=$4, lease=NULL, lease_until=NULL WHERE ${owned}`, [job.id, job.lease, manifest, job.progress]);
+        if (!saved.rowCount) return;
+        await rename(stage, join(generations, job.lease));
+        await switchPointer(live, cid, job.lease);
       });
     });
+    // Keep the previous generation until PostgreSQL confirms the switch.
+    // A newer publisher may already own the pointer by the time we relock.
+    await store.exclusive(cid, async () => {
+      if (await readlink(join(live, cid)) === '../generations/' + cid + '/' + job.lease) {
+        await prune(generations, job.lease);
+      }
+    }).catch(() => {}); // Reconciliation also retires orphan generations.
   } finally {
     await rm(stage, { recursive: true, force: true });
   }
 }
 
-async function prepare(pool: Pool, root: string, job: Job) {
+async function switchPointer(live: string, cid: string, generation: string) {
+  const pointer = join(live, '.' + randomUUID());
+  await symlink('../generations/' + cid + '/' + generation, pointer);
+  try { await rename(pointer, join(live, cid)); }
+  finally { await rm(pointer, { force: true }); }
+}
+
+async function prune(dir: string, generation: string) {
+  for (const old of await readdir(dir)) {
+    if (isUuid(old) && old !== generation) await rm(join(dir, old), { recursive: true, force: true });
+  }
+}
+
+async function prepare(pool: Pool, root: string, job: PrivateJob) {
   const dir = join(root, 'export-private');
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const access = `SELECT FROM collection_access($1) a JOIN collections c USING(id)
@@ -112,7 +134,7 @@ async function prepare(pool: Pool, root: string, job: Job) {
     return write(path, entries(db, job.collection_id, job.format));
   });
   const result = await pool.query(`UPDATE exports SET status='succeeded', manifest=$7,
-    private_file=lease, lease=NULL, lease_until=NULL WHERE id=$5 AND lease=$6
+    private_file=lease, progress=1, lease=NULL, lease_until=NULL WHERE id=$5 AND lease=$6
     AND lease_until>clock_timestamp() AND expires_at>now() AND EXISTS (${access}) AND $7::jsonb IS NOT NULL`,
     [...args, job.id, job.lease, info]);
   if (!result.rowCount) {
@@ -134,23 +156,28 @@ export function exportWorker(pool: Pool, root: string) {
     await checkStorage(pool, store);
     await expire(pool, root);
     await pool.query('UPDATE media_installation SET exports_enabled=true WHERE NOT exports_enabled');
-    const { rows: [job] } = await pool.query<Job>(`UPDATE exports SET status='running', attempts=attempts+1,
+    const { rows: [job] } = await pool.query<Job>(`UPDATE exports SET status='running', attempts=attempts+1, progress=0, failure=NULL,
       lease=gen_random_uuid(), lease_until=clock_timestamp()+interval '30 seconds'
       WHERE id=(SELECT id FROM exports WHERE (status='queued' AND available_at<=now())
         OR (status='running' AND lease_until<=now()) ORDER BY available_at FOR UPDATE SKIP LOCKED LIMIT 1)
       RETURNING *`);
     if (!job) return false;
+    if (job.attempts > 3) {
+      await pool.query(`UPDATE exports SET status='failed', failure='lease', lease=NULL, lease_until=NULL
+        WHERE ${owned}`, [job.id, job.lease]);
+      return true;
+    }
     const heartbeat = setInterval(() => {
-      pool.query(`UPDATE exports SET lease_until=clock_timestamp()+interval '30 seconds'
-        WHERE ${owned}`, [job.id, job.lease]).catch(() => {});
+      pool.query(`UPDATE exports SET progress=$3, lease_until=clock_timestamp()+interval '30 seconds'
+        WHERE ${owned}`, [job.id, job.lease, job.progress]).catch(() => {});
     }, 5000);
     try {
-      if (job.actor_id) await prepare(pool, root, job);
+      if (job.actor_id !== null) await prepare(pool, root, job);
       else await publish(pool, store, root, job);
     } catch {
       await pool.query(`UPDATE exports SET status=CASE WHEN attempts>=3 THEN 'failed' ELSE 'queued' END,
-        available_at=now()+make_interval(secs=>attempts*5), lease=NULL, lease_until=NULL
-        WHERE ${owned}`, [job.id, job.lease]);
+        progress=$3, failure=$4, available_at=now()+make_interval(secs=>attempts*5), lease=NULL, lease_until=NULL
+        WHERE ${owned}`, [job.id, job.lease, job.progress, job.phase ?? 'build']);
     } finally {
       clearInterval(heartbeat);
     }
@@ -163,6 +190,25 @@ async function inventory(path: string) {
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
+  }
+}
+
+async function complete(dir: string, manifest: { files: Record<string, FileInfo> }) {
+  try {
+    if (!(await lstat(dir)).isDirectory()) return false;
+    const names = await readdir(dir);
+    if (names.length !== Object.keys(manifest.files).length + 1) return false;
+    const path = join(dir, 'manifest.json');
+    if (!(await lstat(path)).isFile()) return false;
+    const disk = JSON.parse(await readFile(path, 'utf8'));
+    if (!isDeepStrictEqual(disk, manifest)) return false;
+    for (const [name, info] of Object.entries(manifest.files)) {
+      if (!['entries.csv','entries.json','dictionary.json','alphabet.json'].includes(name)) return false;
+      await verify(join(dir, name), info);
+    }
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -182,23 +228,18 @@ export async function reconcileExports(pool: Pool, root: string) {
       await store.exclusive(cid, async () => {
         await checkStorage(db, store);
         if (!item?.visible) return store.withdrawExports(cid);
-        const pointer = join(live, cid);
-        let valid = false;
-        try {
-          const target = await readlink(pointer);
-          if (target.startsWith('../generations/' + cid + '/') && isUuid(target.split('/').at(-1)!)) {
-            const manifest = await readFile(join(pointer, 'manifest.json'), 'utf8');
-            const match = await db.query(`SELECT FROM exports WHERE collection_id=$1 AND actor_id IS NULL
-              AND manifest=$2::jsonb`, [cid, manifest]);
-            valid = !!match.rowCount;
-          }
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        }
-        if (!valid) {
+        const { rows: [saved] } = await db.query(`SELECT generation, manifest FROM exports
+          WHERE collection_id=$1 AND actor_id IS NULL`, [cid]);
+        const dir = join(generations, cid);
+        if (saved?.generation && await complete(join(dir, saved.generation), saved.manifest)) {
+          await mkdir(live, { recursive: true });
+          await switchPointer(live, cid, saved.generation);
+          await prune(dir, saved.generation);
+        } else {
           await store.withdrawExports(cid);
-          await db.query(`UPDATE exports SET status='queued', available_at=now(), attempts=0,
-            manifest=NULL, lease=NULL, lease_until=NULL WHERE collection_id=$1 AND actor_id IS NULL`, [cid]);
+          if (saved?.manifest) await db.query(`UPDATE exports SET status='queued', available_at=now(), attempts=0,
+            generation=NULL, manifest=NULL, progress=0, failure=NULL, lease=NULL, lease_until=NULL
+            WHERE collection_id=$1 AND actor_id IS NULL`, [cid]);
         }
       });
     });

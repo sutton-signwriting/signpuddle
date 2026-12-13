@@ -17,7 +17,7 @@ const cid = '00000000-0000-4000-8000-000000000001';
 const eid = '10000000-0000-4000-8000-000000000001';
 const sign = 'AS10011L520x520S10000490x490';
 const collection = '/en/collections/' + cid;
-let origin, cookie, issuer;
+let origin, cookie, issuer, foreign;
 const get = (path, options = {}) => fetch(origin + path, { headers: { cookie }, ...options });
 
 async function post(path, fields) {
@@ -39,8 +39,8 @@ before(async t => {
   execFileSync(process.execPath, ['dist/migrate.js'], { env: { DATABASE_URL: ownerUrl } });
   owner = new Pool({ connectionString: ownerUrl });
   db = new Pool({ connectionString: webUrl });
-  db.on("error", () => {});
-  owner.on("error", () => {});
+  db.on('error', () => {});
+  owner.on('error', () => {});
   t.after(() => Promise.all([owner.end(), db.end()]));
   await grantWebAccess(owner);
   await mkdir(join(root, 'exports'));
@@ -56,9 +56,14 @@ before(async t => {
   const { exportWorker } = await import('../dist/export-worker.js');
   work = exportWorker(db, root);
   const listen = await httpsFixture(t);
-  ({ issuer } = await login(listen, '127.0.0.2'));
+  ({ issuer, origin, cookie } = await signedIn(listen, '127.0.0.2'));
+  foreign = await signedIn(listen, '127.0.0.3');
+});
+
+async function signedIn(listen, host) {
+  const { issuer } = await login(listen, host);
   const app = express();
-  origin = await listen('127.0.0.1', app);
+  const origin = await listen('127.0.0.1', app);
   app.use(createApp(db, {
     SIGNPUDDLE_ORIGIN: origin, OIDC_ISSUER: issuer, OIDC_SITE: 'synthetic.test',
     OIDC_CLIENT_ID: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-secret', MEDIA_ROOT: root,
@@ -68,8 +73,10 @@ before(async t => {
   const end = await fetch(redirect.headers.get('location'), {
     redirect: 'manual', headers: { cookie: start.headers.get('set-cookie').split(';')[0] },
   });
-  cookie = end.headers.getSetCookie().find(item => item.startsWith('__Host-signpuddle=')).split(';')[0];
-});
+  const cookie = end.headers.getSetCookie().find(item => item.startsWith('__Host-signpuddle=')).split(';')[0];
+  return { origin, issuer, cookie };
+}
+
 beforeEach(async () => {
   await owner.query('TRUNCATE collections CASCADE');
   await owner.query('UPDATE partner_sessions SET recent_auth_time=now()');
@@ -202,7 +209,7 @@ test('slow private exports require a protected request and recheck policy, acces
   const path = collection + '/exports/entries.json';
   const prepare = async () => {
     const accepted = await post(path, {});
-    assert.equal(accepted.status, 202);
+    assert.equal(accepted.status, 303);
     const link = accepted.headers.get('location');
     assert.ok(link.startsWith(path + '?job='));
     assert.equal((await get(link)).status, 202);
@@ -214,7 +221,15 @@ test('slow private exports require a protected request and recheck policy, acces
   const result = await get(link);
   assert.equal(result.headers.get('cache-control'), 'private, no-store');
   assert.equal((await result.json()).entries.length, 201);
+  const part = await get(link, { headers: { cookie, range: 'bytes=0-11' } });
+  assert.equal(part.status, 206);
+  assert.equal(await part.text(), '{"version":1');
   assert.equal((await fetch(origin + link)).status, 404);
+  const other = cid.slice(0, -1) + '3';
+  await owner.query(`INSERT INTO collection_grants (collection_id, principal_id, level, grantor_id, origin)
+    SELECT CASE WHEN issuer=$1 THEN $2::uuid ELSE $3::uuid END,id,1,id,'fixture' FROM principals`, [issuer, other, cid]);
+  assert.equal((await get(link.replace(cid, other))).status, 404);
+  assert.equal((await fetch(foreign.origin + link, { headers: { cookie: foreign.cookie } })).status, 404);
   assert.equal((await get(link.replace('.json', '.csv'))).status, 404);
   assert.equal((await fetch(base + 'entries.json')).status, 404);
   await owner.query('UPDATE collections SET policy_revision=policy_revision+1');
@@ -269,9 +284,63 @@ test('reconciliation withdraws ineligible files and replaces a lost pointer', as
   await work();
   await rm(join(root, 'exports/live', cid));
   await reconcileExports(db, root);
-  assert.equal(await work(), true);
   assert.equal((await fetch(base + 'entries.json')).status, 200);
   await owner.query('UPDATE collections SET public_level=0');
   await reconcileExports(db, root);
   assert.equal((await fetch(base + 'entries.json')).status, 404);
+});
+
+test('only ready attachment descriptors survive export and reconciliation', async () => {
+  const { DiskMedia } = await import('../dist/media-storage.js');
+  const { checkStorage, reconcileMedia } = await import('../dist/media-publication.js');
+  await checkStorage(db, new DiskMedia(root));
+  const { rows: [file] } = await owner.query(`INSERT INTO media(entry_id,object_key,mime,size,sha256,filename,position,uploader)
+    SELECT $1,gen_random_uuid(),'image/png',12,decode(repeat('ff',32),'hex'),'flower.png',1,id
+    FROM principals WHERE issuer=$2 RETURNING id,uploader,object_key`, [eid, issuer]);
+  await work();
+  const exported = await (await fetch(base + 'entries.json')).text();
+  assert.ok(!exported.includes(file.object_key) && !exported.includes(file.uploader));
+  assert.deepEqual(JSON.parse(exported).entries[0].media, [{ id: file.id, mime: 'image/png', size: 12,
+    sha256: 'ff'.repeat(32), filename: 'flower.png' }]);
+  await assert.rejects(reconcileMedia(db, new DiskMedia(root)), /reconciliation failed/);
+  assert.equal(await work(), true);
+  assert.deepEqual((await (await fetch(base + 'entries.json')).json()).entries[0].media, []);
+});
+
+test('a failed commit after the switch preserves the last committed generation for recovery', async () => {
+  const { reconcileExports } = await import('../dist/export-worker.js');
+  await work();
+  const previous = await (await fetch(base + 'manifest.json')).json();
+  await owner.query(`UPDATE collections SET content_revision=2;
+    CREATE FUNCTION interrupt_switch() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'simulated commit failure'; END $$;
+    CREATE CONSTRAINT TRIGGER interrupt_switch AFTER UPDATE ON exports DEFERRABLE INITIALLY DEFERRED
+      FOR EACH ROW WHEN (NEW.status='succeeded') EXECUTE FUNCTION interrupt_switch()`);
+  try { await work(); } finally { await owner.query('DROP FUNCTION interrupt_switch() CASCADE'); }
+  assert.equal((await fetch(base + 'entries.csv')).status, 200);
+  await reconcileExports(db, root);
+  assert.deepEqual(await (await fetch(base + 'manifest.json')).json(), previous);
+});
+
+test('a damaged file invalidates the generation even when the manifest is intact', async () => {
+  const { reconcileExports } = await import('../dist/export-worker.js');
+  await work();
+  const csv = join(root, 'exports/live', cid, 'entries.csv');
+  const bytes = await readFile(csv);
+  await writeFile(csv, Buffer.alloc(bytes.length));
+  await reconcileExports(db, root);
+  assert.equal((await fetch(base + 'entries.json')).status, 404);
+  assert.equal(await work(), true);
+  assert.deepEqual(await readFile(csv), bytes);
+});
+
+test('failed first builds display a safe manager status and allow retry', async () => {
+  await owner.query('UPDATE exports SET attempts=2');
+  await owner.query('REVOKE SELECT ON active_terms FROM health_probe');
+  try { await work(); } finally { await owner.query('GRANT SELECT ON active_terms TO health_probe'); }
+  assert.match(await (await get(collection + '/admin')).text(), /Could not build the files/);
+  assert.doesNotMatch(await (await fetch(origin + collection)).text(), /Queued|Could not build the files/);
+  assert.equal((await post(collection + '/admin', { action: 'refresh' })).status, 303);
+  assert.equal(await work(), true);
+  assert.match(await (await get(collection + '/admin')).text(), /Files verified.*3/);
 });

@@ -1,3 +1,4 @@
+import { downloadRange } from './download-range.js';
 import { Router, urlencoded } from 'express';
 import { pipeline } from 'node:stream/promises';
 import nunjucks from 'nunjucks';
@@ -8,7 +9,7 @@ import { locales, uiContext } from './catalogs/v1/index.js';
 import { isUuid } from './collections.js';
 import { lockTarget, type Target } from './drafts.js';
 import { formats, publicPath, type MediaStorage, type Mime, type Projection, type Staged } from './media-storage.js';
-import { checkStorage, publishMedia } from './media-publication.js';
+import { checkStorage, publishMedia, withdrawExports } from './media-publication.js';
 import { upload } from './media-upload.js';
 import { levels } from './policy.js';
 import { checkAuthority, recordChange } from './publication.js';
@@ -61,8 +62,7 @@ async function changeMedia(db: PoolClient, store: MediaStorage, target: MediaTar
   await store.exclusive(cid, async () => {
     if (file) await store.put(cid, file.key);
     if (prior && item.public_level) {
-      await store.withdrawExports(cid);
-      await db.query('UPDATE exports SET manifest=NULL WHERE collection_id=$1 AND actor_id IS NULL', [cid]);
+      await withdrawExports(db, store, cid);
       await store.withdraw(cid, prior);
     }
   });
@@ -83,14 +83,6 @@ async function changeMedia(db: PoolClient, store: MediaStorage, target: MediaTar
   await recordChange(db, target, updated, !file ? 'media-delete' : prior ? 'media-replace' : 'media-attach');
 }
 
-function videoRange(header: string, size: number) {
-  const match = /^bytes=(\d*)-(\d*)$/i.exec(header);
-  if (!match || (!match[1] && !match[2])) return;
-  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
-  const end = match[1] && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
-  if (start <= end) return { start, end };
-}
-
 export function mediaRoutes(db: Pool, store: MediaStorage, login: { origin: string; issuer?: string }, sessions: SessionStore, start: Challenge) {
   const routes = Router({ strict: true, caseSensitive: true });
   routes.get(`${route}/:mid`, async (req, res) => {
@@ -106,16 +98,8 @@ export function mediaRoutes(db: Pool, store: MediaStorage, login: { origin: stri
       WHERE c.id=$2 AND e.id=$3 AND m.id=$4 AND c.public_level=0 AND a.level>=1 AND m.state='ready'`,
       [actor.id, cid, eid, mid]);
     if (!file) return res.status(404).end();
-    let range;
-    if (file.mime === 'video/mp4') {
-      res.set('Accept-Ranges', 'bytes');
-      const header = req.get('range');
-      if (req.method === 'GET' && header !== undefined && !req.get('if-range')) {
-        range = videoRange(header, file.size);
-        if (!range) return res.status(416).set('Content-Range', 'bytes */' + file.size).end();
-        res.status(206).set('Content-Range', `bytes ${range.start}-${range.end}/${file.size}`);
-      }
-    }
+    const range = file.mime === 'video/mp4' ? downloadRange(req, res, file.size) : undefined;
+    if (range === null) return res.end();
     const stream = req.method === 'HEAD' ? null : await store.open(cid, file.object_key, range);
     const ext = formats[file.mime as Mime].ext;
     res.set({

@@ -3,16 +3,19 @@ ALTER TABLE media_installation ADD COLUMN exports_enabled boolean NOT NULL DEFAU
 CREATE TABLE exports (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   collection_id uuid NOT NULL REFERENCES collections ON DELETE CASCADE,
-  revision integer NOT NULL,
+  revision integer NOT NULL CHECK (revision>0),
   status text NOT NULL DEFAULT 'queued',
   available_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   attempts integer NOT NULL DEFAULT 0,
   lease uuid,
   lease_until timestamptz,
+  generation uuid,
   manifest jsonb,
+  progress integer NOT NULL DEFAULT 0,
+  failure text CHECK (failure IN ('build','switch','lease')),
   actor_id uuid REFERENCES principals,
   format text CHECK (format IN ('csv', 'json')),
-  policy_revision integer,
+  policy_revision integer CHECK (policy_revision>0),
   expires_at timestamptz,
   private_file uuid,
   CHECK ((actor_id IS NULL AND format IS NULL AND policy_revision IS NULL AND expires_at IS NULL)
@@ -27,7 +30,7 @@ BEGIN
   IF NEW.published AND NEW.public_level=1 AND NEW.archived_at IS NULL THEN
     INSERT INTO exports(collection_id,revision) VALUES (NEW.id,NEW.content_revision)
     ON CONFLICT (collection_id, actor_id, format) DO UPDATE SET revision=excluded.revision,
-      status='queued', attempts=0, available_at=clock_timestamp(), lease=NULL, lease_until=NULL;
+      status='queued', attempts=0, progress=0, failure=NULL, available_at=clock_timestamp(), lease=NULL, lease_until=NULL;
   ELSE
     DELETE FROM exports WHERE collection_id=NEW.id AND actor_id IS NULL;
   END IF;

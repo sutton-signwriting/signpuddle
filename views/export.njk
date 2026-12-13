@@ -6,7 +6,7 @@
 <p>{{ t.running }}</p>
 <a href="{{ link }}">{{ t.checkExport }}</a>
 {% else %}
-{% if failed %}<p role="alert">{{ t.retryable }}</p>{% endif %}
+{% if failure %}<p role="alert" tabindex="-1" autofocus>{{ t.exportFailure[failure] }}</p>{% endif %}
 <form method="post" action="{{ path }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <button>{{ t.prepareExport }}</button>

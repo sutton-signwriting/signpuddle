@@ -1,3 +1,4 @@
+import { downloadRange } from './download-range.js';
 import { Router, urlencoded, type Response } from 'express';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -42,7 +43,14 @@ export function privateExports(db: Pool, sessions: SessionStore, origin: string,
     res.set('Cache-Control', 'private, no-store');
     res.set('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     if (req.method !== 'POST') return next();
-    urlencoded({ extended: false, limit: '1kb' })(req, res, error => error ? res.status(413).end() : next());
+    urlencoded({ extended: false, limit: '1kb' })(req, res, error => {
+      if (!error) return next();
+      const context = uiContext(locales.find(tag => tag === req.params.locale) ?? 'en');
+      const large = error.status === 413;
+      res.status(large ? 413 : 422).send(templates.render('error.njk', {
+        ...context, message: large ? context.t.formTooLarge : context.t.invalid,
+      }));
+    });
   }, async (req, res) => {
     const locale = locales.find(tag => tag === req.params.locale);
     const { format } = req.params;
@@ -53,34 +61,38 @@ export function privateExports(db: Pool, sessions: SessionStore, origin: string,
     if (!actor?.id) return res.status(404).end();
     const path = '/' + locale + '/collections/' + cid + '/exports/entries.' + format;
     const csrf = sessions.csrfToken(req);
-    const show = (id?: string, failed = false) => {
+    const context = uiContext(locale);
+    const show = (id?: string, failure?: string) => {
       const link = id && path + '?job=' + id;
       if (link) res.status(202).location(link).set('Retry-After', '3');
-      res.send(templates.render('export.njk', { ...uiContext(locale), path, csrf, link, format, failed, signedIn: true }));
+      res.send(templates.render('export.njk', { ...context, path, csrf, link, format, failure, signedIn: true }));
     };
     if (req.method === 'POST') {
       if (!csrf || req.body?.csrf !== csrf || req.get('origin') !== origin) return res.status(403).end();
       const id = await sessions.write(actor, 'ordinary', (client, _, check) => enqueue(client, actor.id, cid, format, check));
       if (!id) return res.status(404).end();
-      return show(id);
+      return res.redirect(303, path + '?job=' + id);
     }
     const job = req.query.job;
     if (job !== undefined) {
       if (typeof job !== 'string' || !isUuid(job)) return res.status(404).end();
-      const { rows: [result] } = await db.query(`SELECT x.status, x.private_file FROM exports x
+      const { rows: [result] } = await db.query(`SELECT x.status, x.failure, x.private_file FROM exports x
         JOIN collections c ON c.id=x.collection_id JOIN collection_access($1) a ON a.id=c.id
         WHERE x.actor_id=$1 AND c.id=$2 AND x.format=$3 AND x.id=$4 AND c.public_level=0 AND a.level>=1
           AND x.revision=c.content_revision AND x.policy_revision=c.policy_revision AND x.expires_at>now()`,
         [actor.id, cid, format, job]);
       if (!result) return res.status(404).end();
-      if (result.status === 'failed') return show(undefined, true);
+      if (result.status === 'failed') return show(undefined, result.failure);
       if (result.status !== 'succeeded') return show(job);
       const file = await open(join(root, 'export-private', result.private_file));
       try {
         attachment(res, format);
-        res.set('Content-Length', String((await file.stat()).size));
+        const { size } = await file.stat();
+        const range = downloadRange(req, res, size);
+        if (range === null) return res.end();
+        res.set('Content-Length', String(range ? range.end - range.start + 1 : size));
         if (req.method === 'HEAD') return res.end();
-        await pipeline(file.createReadStream(), res);
+        await pipeline(file.createReadStream(range), res);
       } finally { await file.close(); }
       return;
     }

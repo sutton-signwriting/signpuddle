@@ -33,7 +33,7 @@
   {% if cid %}
   {% if media %}
   <p>{{ t.exports }}
-    {% if downloads and not downloads.revision %}{{ t.queued }}
+    {% if downloads and not downloads.revision %}{{ t.unavailable }}
     {% else %}
       {% set files = '/exports/' + item.id if downloads else '/' + locale + '/collections/' + item.id + '/exports' %}
       <a href="{{ files }}/entries.csv">CSV</a>
