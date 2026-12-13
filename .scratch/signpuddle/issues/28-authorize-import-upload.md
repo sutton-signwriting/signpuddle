@@ -28,5 +28,6 @@ Use multipart requests in `web-import.test.js` for post-stream demotion, expiry 
 - `test/web-import.test.js` pauses a multipart upload at the first chunk and takes both session and Collection locks without waiting. Policy revision and Site Grant requirement changes return 409, visible demotion returns 403, lost private access returns 404 and session expiry returns 401. Each leaves no receipt, input or job. An unpinned content change still permits upload with ordinary admin access.
 - The same suite closes the session immediately after job insertion and checks that the final adapter check rolls back both tables. A failed insertion returns 503 and permits a retry with the same key.
 - Concurrent identical uploads return 202 with the same private status link. Changed bytes, encoding, format or create/update mode return 409. The persisted job ID and reconstructed bytes match the single original upload.
+- Review coverage in `test/web-import.test.js` replays two historical receipts that share a key across modes. Each retry returns the matching link and a changed payload leaves both jobs and their inputs intact. A different Collection and the same subject from another issuer both return 404 for the original receipt, even with admin access.
 
-`npm run check:ticket -- a405bd5` passed typechecking and all 306 tests with no skips on Node 22 and disposable PostgreSQL 17.
+`npm run check:ticket -- a405bd5` passed typechecking and all 308 tests with no skips on Node 22 and disposable PostgreSQL 17.

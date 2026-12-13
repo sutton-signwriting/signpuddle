@@ -88,8 +88,14 @@ test('an unpinned content change reaches preparation and commit on the session c
   assert.equal(result, 7);
 });
 
-test('only the upload caller can commit or roll back the private input and job together', async () => {
+async function stageUpload(client) {
   sessions.check = 'ordinary';
+  const id = randomUUID();
+  await client.query('INSERT INTO import_inputs VALUES ($1,0,$2)', [id, Buffer.from('[]')]);
+  return { id, access: { role: 'admin', upload: true, previous, client } };
+}
+
+test('only the upload caller can commit or roll back the private input and job together', async () => {
   const client = await db.connect();
   const counts = async connection => (await connection.query(`SELECT
     (SELECT count(*)::int FROM import_inputs) AS chunks,
@@ -98,11 +104,10 @@ test('only the upload caller can commit or roll back the private input and job t
   const complete = { chunks: 1, jobs: 1 };
   try {
     for (const finish of ['ROLLBACK', 'COMMIT']) {
-      const id = randomUUID();
       await client.query('BEGIN');
-      await client.query('INSERT INTO import_inputs VALUES ($1,0,$2)', [id, Buffer.from('[]')]);
+      const { id, access } = await stageUpload(client);
       await writeCollection(sessions, actor, {
-        role: 'admin', upload: true, previous, client,
+        ...access,
         async prepare({ db }) {
           assert.equal(db, client);
           assert.deepEqual(await counts(db), { chunks: 1, jobs: 0 });
@@ -130,14 +135,13 @@ test('only the upload caller can commit or roll back the private input and job t
 });
 
 test('expiry at upload recheck skips enqueue and leaves the caller in control of rollback', async () => {
-  sessions.check = 'ordinary';
   sessions.expired = new SessionEnded();
   const client = await db.connect();
   try {
     await client.query('BEGIN');
-    await client.query('INSERT INTO import_inputs VALUES ($1,0,$2)', [randomUUID(), Buffer.from('[]')]);
+    const { access } = await stageUpload(client);
     await assert.rejects(writeCollection(sessions, actor, {
-      role: 'admin', upload: true, previous, client,
+      ...access,
       async commit() { assert.fail('Expired upload reached enqueue'); },
     }), SessionEnded);
     assert.deepEqual(sessions.events, ['recheck']);

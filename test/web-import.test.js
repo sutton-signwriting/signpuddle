@@ -16,7 +16,7 @@ const path = collection + '/imports';
 const sign = 'L520x520S10000490x490';
 const json = entries => JSON.stringify({ version: 1, encoding: 'FSW', collection: cid, entries });
 const input = json([{ sign, terms: ['Orchid'] }]);
-let origin, owner, db, cookie, provider, env;
+let origin, owner, db, cookie, provider, env, listen;
 let visitor = 0;
 before(async t => {
   t.after(() => Promise.all([owner?.end(), db?.end()]));
@@ -26,7 +26,7 @@ before(async t => {
   await owner.connect();
   db = new Pool({ connectionString: webUrl });
   await grantWebAccess(owner);
-  const listen = await httpsFixture(t);
+  listen = await httpsFixture(t);
   provider = await login(listen, '127.0.0.2');
   const app = express();
   origin = await listen('127.0.0.1', app);
@@ -35,13 +35,17 @@ before(async t => {
     OIDC_CLIENT_ID: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-secret', DATABASE_URL: webUrl,
   };
   app.use(createApp(db, env));
+  cookie = await signIn(origin);
+});
+
+async function signIn(origin) {
   const start = await fetch(origin + '/auth/sign-in', { redirect: 'manual' });
   const redirect = await fetch(start.headers.get('location'), { redirect: 'manual' });
   const end = await fetch(redirect.headers.get('location'), {
     redirect: 'manual', headers: { cookie: start.headers.get('set-cookie').split(';')[0] },
   });
-  cookie = end.headers.getSetCookie().find(item => item.startsWith('__Host-signpuddle=')).split(';')[0];
-});
+  return end.headers.getSetCookie().find(item => item.startsWith('__Host-signpuddle=')).split(';')[0];
+}
 
 beforeEach(async () => {
   visitor++;
@@ -93,6 +97,25 @@ test('admin submits once and receives a private status link even with the worker
   await owner.query('UPDATE collection_grants SET level=4');
   assert.equal((await get(job)).status, 404);
   assert.equal((await upload(input, form)).status, 403);
+});
+
+test('older create and update receipts sharing a key each replay only their own upload', async () => {
+  const form = controls(await page(path));
+  const created = (await upload(input, form)).headers.get('location');
+  const updated = (await upload(input, { mode: 'update' })).headers.get('location');
+  assert.notEqual(created, updated);
+  // Reproduce the original mode-scoped uniqueness rule.
+  await owner.query("UPDATE jobs SET request_key=$1 WHERE mode='update'", [form.key]);
+  const stored = async () => (await owner.query(`SELECT j.id, j.mode, i.ordinal, i.data
+    FROM jobs j FULL JOIN import_inputs i ON i.job_id=j.id ORDER BY j.id, i.ordinal`)).rows;
+  const before = await stored();
+  for (const [mode, link] of [['create', created], ['update', updated]]) {
+    const response = await upload(input, { ...form, mode });
+    assert.equal(response.status, 202);
+    assert.equal(response.headers.get('location'), link);
+  }
+  assert.equal((await upload(input + ' ', form)).status, 409);
+  assert.deepEqual(await stored(), before);
 });
 
 test('oversize files and missing encoding never enqueue a job', async () => {
@@ -407,6 +430,13 @@ async function duringUpload(change) {
   return pending;
 }
 
+async function assertUploadRejected(response, status) {
+  assert.equal(response.status, status);
+  assert.equal(response.headers.get('location'), null);
+  assert.equal((await owner.query('SELECT FROM import_inputs')).rowCount, 0);
+  assert.equal((await owner.query('SELECT FROM jobs')).rowCount, 0);
+}
+
 for (const [reason, change, status] of [
   ['policy drift', 'UPDATE collections SET policy_revision=policy_revision+1', 409],
   ['a changed Site Grant requirement', 'UPDATE collections SET require_site_grant=true', 409],
@@ -415,11 +445,7 @@ for (const [reason, change, status] of [
   ['session expiry', "UPDATE partner_sessions SET last_activity=now()-interval '3 hours'", 401],
 ]) {
   test(reason + ' during upload leaves no input or job', async () => {
-    const response = await duringUpload(change);
-    assert.equal(response.status, status);
-    assert.equal(response.headers.get('location'), null);
-    assert.equal((await owner.query('SELECT FROM import_inputs')).rowCount, 0);
-    assert.equal((await owner.query('SELECT FROM jobs')).rowCount, 0);
+    await assertUploadRejected(await duringUpload(change), status);
   });
 }
 
@@ -440,26 +466,39 @@ test('session closure at the final adapter check rolls back the inserted job and
     END $$;
     CREATE TRIGGER close_uploader AFTER INSERT ON jobs FOR EACH ROW EXECUTE FUNCTION close_uploader()`);
   t.after(() => owner.query('DROP FUNCTION close_uploader() CASCADE'));
-  const response = await upload();
-  assert.equal(response.status, 401);
-  assert.equal(response.headers.get('location'), null);
-  assert.equal((await owner.query('SELECT FROM import_inputs')).rowCount, 0);
-  assert.equal((await owner.query('SELECT FROM jobs')).rowCount, 0);
+  await assertUploadRejected(await upload(), 401);
 });
 
 test('a failed queue insert rolls back the upload and permits retry with the same key', async () => {
   const form = controls(await page(path));
   await owner.query('REVOKE INSERT ON jobs FROM health_probe');
   try {
-    const response = await upload(input, form);
-    assert.equal(response.status, 503);
-    assert.equal(response.headers.get('location'), null);
-    assert.equal((await owner.query('SELECT FROM import_inputs')).rowCount, 0);
-    assert.equal((await owner.query('SELECT FROM jobs')).rowCount, 0);
+    await assertUploadRejected(await upload(input, form), 503);
   } finally {
     await owner.query('GRANT INSERT ON jobs TO health_probe');
   }
   assert.equal((await upload(input, form)).status, 202);
+});
+
+test('the upload receipt is private to its Collection and issuer even for another admin', async () => {
+  const job = (await upload()).headers.get('location');
+  const other = '00000000-0000-4000-8000-000000000002';
+  await owner.query(`INSERT INTO collection_grants (collection_id, principal_id, level, grantor_id, origin)
+    SELECT $1,principal_id,5,principal_id,'fixture' FROM partner_sessions`, [other]);
+  assert.equal((await get(path.replace(cid, other))).status, 200);
+  assert.equal((await get(job.replace(cid, other))).status, 404);
+
+  const alternate = await login(listen, '127.0.0.3');
+  const app = express();
+  const partner = await listen('127.0.0.1', app);
+  app.use(createApp(db, { ...env, SIGNPUDDLE_ORIGIN: partner, OIDC_ISSUER: alternate.issuer }));
+  const headers = { cookie: await signIn(partner) };
+  await owner.query(`INSERT INTO collection_grants (collection_id, principal_id, level, grantor_id, origin)
+    SELECT $1,p.id,5,p.id,'fixture' FROM principals p JOIN principals original USING (subject)
+    WHERE p.issuer=$2 AND original.issuer=$3`, [cid, alternate.issuer, provider.issuer]);
+  assert.equal((await fetch(partner + path, { headers })).status, 200);
+  assert.equal((await fetch(partner + job, { headers })).status, 404);
+  assert.equal((await get(job)).status, 200);
 });
 
 test('a silent return to the upload form never extends idle time', async () => {
