@@ -6,6 +6,10 @@
 
 When reading or publishing specs and tickets, use the local Markdown tracker under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
 
+### Testing
+
+Before implementing or reviewing a ticket, read the pre-agreed TDD seams and completion checks in `docs/agents/testing.md`.
+
 ### Triage labels
 
 When triaging tickets, use the five default labels. See `docs/agents/triage-labels.md`.

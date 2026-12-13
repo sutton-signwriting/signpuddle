@@ -2,9 +2,10 @@
   "name": "signpuddle",
   "version": "1.0.0",
   "scripts": {
-    "test": "npm run build && node --test",
+    "test": "npm run build && node --test --test-concurrency=1",
     "build": "tsc",
     "typecheck": "tsc --noEmit",
+    "check:ticket": "bash scripts/check-ticket.sh",
     "start": "node dist/server.js",
     "migrate": "node dist/migrate.js",
     "reconcile-media": "node dist/reconcile-media.js",

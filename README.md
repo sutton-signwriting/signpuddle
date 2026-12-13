@@ -42,6 +42,9 @@ Install FFmpeg and util-linux (for `flock`), then run `npx playwright install ch
 available. The tests build the service and use disposable PostgreSQL 17
 containers with synthetic credentials. They cover database outage recovery,
 Collection visibility, paging and localized browsing with JavaScript disabled.
+The suite runs one file at a time to avoid intermittent Chromium navigation
+failures during Docker network changes. For ticket verification, see
+[the testing guide](docs/agents/testing.md).
 
 Search a Collection at `/:locale/collections/:cid/search` with `q` and an
 optional `page` starting at 1. Each page contains up to 12 distinct Entries.
