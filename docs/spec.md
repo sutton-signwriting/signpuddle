@@ -193,6 +193,80 @@ Provide bookmarkable GET forms under `/:locale/collections/:cid/search`. Preserv
 
 Test indexed matches against a small reference scan. Reindex by Collection after a library upgrade and compare results before replacing the active projection.
 
+## Browse Navigation and Return Destinations Refactor
+
+**Status:** ready-for-agent
+
+### Problem Statement
+
+A reader can spend several pages narrowing a search or open a tool for a specific Entry. Changing the interface language or signing in should keep that work in view. Today the page, its links and the authentication adapters describe valid destinations separately. They can disagree about which query values survive or where a writer or administrator can safely resume after confirming their identity.
+
+### Solution
+
+Use one Localized Destination to build links, change the UI locale and decide where authentication may return the browser. Readers keep the same Collection, Entry or search state. Writers and administrators return to the appropriate page to review their next action. Every link and form works with JavaScript disabled.
+
+### User Stories
+
+1. As a visitor, I want an unprefixed link to open in my preferred UI locale, so that I can read the page immediately.
+2. As a reader, I want an explicit locale to survive sign-in, so that my account preference does not override the link I chose.
+3. As a visitor, I want to switch languages on a filtered page of Collections, so that I can continue browsing the same list.
+4. As a reader, I want to share an Entry or return to a page of Entries, so that I can find the same material again.
+5. As a reader, I want hidden and absent Entries to offer the same navigation, so that private records stay private.
+6. As a reader, I want my full Unicode word, match mode and result page after sign-in, so that I can resume a long search.
+7. As a researcher, I want symbol options, structural sign choices and FSW queries to survive language changes, so that the results keep their meaning.
+8. As a researcher, I want to follow frequency breadcrumbs and return to my original results page, so that I can explore a symbol without losing my place.
+9. As a writer, I want to resume SignMaker or SignText with the selected Entry, so that I can keep working from the same source.
+10. As a reader, I want Customize and ColumnMaker to retain the correct Entry, so that I can print the sign or passage I chose.
+11. As a translator, I want to pass a passage to SignText or a draft privately, so that my input stays out of shared links.
+12. As a writer, I want sign-in to return me to my drafts or editor, so that I can recover work under my own account.
+13. As a manager, I want confirmation to return me to the Entry or its deletion form, so that I can review the change before submitting it.
+14. As an administrator, I want to resume Collection creation, administration, recovery or a specific import after step-up, so that I can finish the intended task.
+15. As a standalone operator, I want local password confirmation to enforce the same destination restrictions as OIDC step-up, so that switching authentication modes keeps returns predictable.
+16. As a visitor, I want SignPuddle to reject a forged return link, so that signing in cannot send me to another site.
+
+### Implementation Decisions
+
+Deepen the existing browse paths module into one localized navigation module. Give callers operations to recognize a destination, build its canonical local URL, switch its locale and check return eligibility by authentication intent. Keep route shapes, UUID checks, supported locales, tool capabilities, query selection and encoding together. A generated page URL must parse back to the same destination. Switching locale changes only the UI prefix on that canonical URL.
+
+| Destination | State carried by navigation |
+| --- | --- |
+| Browse, Collection and Entry | Preserve country, region, language, kind and page on the Collection list, page on a Collection and stable IDs on an Entry. Omit the default first page. Keep relative locale switches on missing pages so hidden and absent responses remain indistinguishable. |
+| Search and frequency | Carry the original word and mode, symbol fill, rotation and part, sign mode and flags, or FSW query as applicable. Preserve the current page and distinguish it from the originating results page. Keep frequency view, spatial or sequence focus, breadcrumbs, removal, clear and back links consistent. Reuse the search workflows’ validation of terms, patterns and constraints. |
+| Tools | Recognize SignMaker, SignText, Customize, ColumnMaker, Translate and Fingerspeller. Only the first four accept one optional Entry UUID via `?entry=`. Associate Customize with a sign and ColumnMaker with a passage. Use the same tool model for dispatch, links and translation handoff. Retire the separate tool predicates. |
+| Writer and administrator pages | Build drafts, new Entry, edit, delete, Collection creation, administration, recovery, import list and individual import URLs from their required IDs. Keep form bodies, draft bindings, preview input and credentials out of destinations. |
+
+Use the module in browse handlers and server-rendered templates wherever links, form actions, pagination, redirects or sign-in links repeat route or query rules. Keep display anchors on the links that need them. Exclude POST-only actions, image URLs and fragments from authentication returns. Workflows retain permission checks, search execution, frequency counts, Entry lookup and preview rendering, translation, display options and output.
+
+Honor the existing [locale selection and UI Catalog fallback](#browse-and-signwriting). Accept unprefixed browse, Collection, Entry and search links where supported. Resolve the locale before emitting the localized URL. Drop unrelated parameters when rebuilding ordinary links. Keep localized validation errors for invalid submissions. Encode query values once at each URL boundary, including a destination nested in `returnTo`. Preserve the 2,048-character limit for browse, Collection and Entry return paths and the 2,560-character search limit. A word of 256 UTF-16 code units can occupy 2,304 characters after percent encoding.
+
+Apply the following rules before redirecting. Recognition never grants access or repeats a write.
+
+| Intent | Eligible returns |
+| --- | --- |
+| Ordinary sign-in, OIDC and local | Default to the root. Allow browse, Collection, Entry and search destinations, plus localized tools, drafts, Entry creation, edit and delete, the imports list and a specific import. Keep explicit locales. Resolve unprefixed returns using the adapter’s existing locale choice. Collection creation, administration and recovery remain outside ordinary sign-in. |
+| Step-up, OIDC and local | Allow the session page or a query-free, explicitly localized Collection creation, admin or recovery page, individual import job, Entry detail for media, or Entry deletion confirmation. Exclude the imports list, editors, searches and tools. Keep the OIDC session form bound to the session page and workflow challenges bound to server-selected destinations. Validate the local password form’s return value on submission. |
+| Silent OIDC continuation | Keep the server-selected session, filtered browse list, writer, administration, media and import returns. Append `continued=1` once, preserving existing query values and background activity semantics. Keep the existing session fallback on issuer error. |
+
+Reject unsafe return input with 400 and no redirect. Check the entire target, including unsupported locales, invalid IDs, unknown routes, disallowed or repeated keys, extra delimiters and overlong input. Reject absolute and network-path URLs, path separator tricks, backslashes, fragments, control-character injection and protocol endpoints. Keep valid encoded search text as data. Never copy arbitrary request parameters into a return URL. Keep OIDC transaction binding and callback checks, local password verification, session freshness, CSRF and [Collection Write Authorization](#collection-write-authorization-refactor) with their existing owners.
+
+### Testing Decisions
+
+Add one focused contract suite, `test/navigation.test.js`. Exercise public operations with synthetic destinations. Assert exact URLs, parsed meaning, locale changes and eligibility by intent. Avoid assertions about internal regular expressions, helper calls or template structure.
+
+- Round-trip browse filters, paging, supported prefixes and IDs. Exercise word, symbol, sign, query and frequency links, including Unicode at the length boundary, reserved characters, drilldown and return to the original page.
+- Cover all six tools with and without Entry context. Check both valid handoffs and malformed, duplicate or misplaced Entry parameters.
+- Pair accepted returns with rejected near matches for both adapters, including admin, recover, import list versus job, Entry detail versus delete, open redirects and injection. Check continuation separately from step-up.
+
+Keep all existing HTTP and JavaScript-disabled Chromium integration suites green, including `test/login.test.js`, `test/local.test.js`, `test/browse.test.js`, `test/search.test.js`, `test/print.test.js` and `test/translate.test.js`. Follow real links and ordinary forms, check redirect locations and visible state, and retain JavaScript-enabled progressive workflow coverage. Verify protected returns through the existing writer, media, admin and web import suites.
+
+### Out of Scope
+
+Leave [Legacy Redirects](#legacy-redirects) for `signbank.org` unchanged. The separate `sp20` query-parameter patch follows Candidate 4. Leave Static Export publication, switching and reconciliation to Candidate 4. Preserve the URL scheme, authentication protocols, permissions, search semantics, FSW storage and rendering behavior.
+
+### Further Notes
+
+Candidate 3 follows [ADR 0002 on server-rendered workflows](adr/0002-web-ui-and-progressive-editors.md), [ADR 0003 on both authentication adapters](adr/0003-auth-oidc-and-local-adapter.md) and [ADR 0005 on FSW and localization](adr/0005-fsw-canonical-storage-and-i18n.md). Keep the existing search query interface available to the legacy bookmark handler. The [local tickets](../.scratch/signpuddle/issues/) introduce the contract through browse and sign-in, then extend it to search, tools and protected returns.
+
 ## Writing and tools
 
 ### Drafts and saves
