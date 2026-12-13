@@ -1,4 +1,9 @@
 export default {
+  columnmaker: 'صانع الأعمدة', columnWidth: 'عرض العمود (بكسل)', columnHeight: 'ارتفاع العمود (بكسل)', spacing: 'التباعد (بكسل)',
+  overflow: 'تجاوز حجم العمود. صُغّرت الإشارات الكبيرة لتناسب العمود.',
+  customize: 'تخصيص', scale: 'المقياس', padding: 'الهامش الداخلي (بكسل)', color: 'لون الخط', background: 'الخلفية',
+  print: 'عرض الطباعة', printHelp: 'استخدم أمر الطباعة في المتصفح.',
+  invalidDisplay: 'تحقق من نص FSW وإعدادات العرض. الحد الأقصى للصورة مليون بكسل.',
   translate: 'ترجمة', fingerspell: 'التهجئة بالأصابع', alphabet: 'الأبجدية', character: 'الحرف',
   mappingHelp: 'معرّفات المدخلات حسب الأفضلية، واحد في كل سطر. اترك الحقل فارغًا لإزالة الربط.',
   saveMapping: 'حفظ الربط', unresolved: 'كلمة غير معروفة', unmapped: 'حرف غير مرتبط بإشارة',

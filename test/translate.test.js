@@ -258,3 +258,22 @@ test('a manager cannot submit an alphabet form after losing admin access', async
   assert.equal(await button(page, 'Save mapping').count(), 0);
   assert.equal((await owner.query("SELECT 1 FROM alphabet_mappings WHERE character_key='a'")).rowCount, 2);
 });
+
+test('private Entry print links and downloads recheck the reader’s grant', async t => {
+  const page = await browserPage(t, false);
+  await owner.query('UPDATE collections SET public_level=0, registered_level=0 WHERE id=$1', [source]);
+  await owner.query(`INSERT INTO collection_grants (collection_id,principal_id,level,grantor_id,origin)
+    SELECT $1,id,1,id,'manual' FROM principals`, [source]);
+  const tools = origin + '/en/collections/' + source + '/tools/';
+  const requests = [['customize', 'svg'], ['customize', 'png'], ['columnmaker', 'print']];
+  for (const status of [200, 404]) {
+    for (const [tool, action] of requests) {
+      const url = tools + tool + '?entry=' + flower;
+      const result = await page.request.post(url, { form: { action } });
+      assert.equal(result.status(), status);
+      assert.equal(result.headers()['cache-control'], 'private, no-store');
+      if (status === 404) assert.doesNotMatch(await result.text(), /S10000|data:image/);
+    }
+    await owner.query('DELETE FROM collection_grants WHERE collection_id=$1', [source]);
+  }
+});

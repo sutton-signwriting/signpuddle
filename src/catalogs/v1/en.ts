@@ -1,4 +1,9 @@
 export default {
+  columnmaker: 'ColumnMaker', columnWidth: 'Column width (px)', columnHeight: 'Column height (px)', spacing: 'Spacing (px)',
+  overflow: 'Column overflow. Oversized signs were reduced to fit.',
+  customize: 'Customize', scale: 'Scale', padding: 'Padding (px)', color: 'Line color', background: 'Background',
+  print: 'Print view', printHelp: 'Use your browser’s Print command.',
+  invalidDisplay: 'Check the FSW and display settings. Images must fit within one million pixels.',
   translate: 'Translate', fingerspell: 'Fingerspeller', alphabet: 'Alphabet', character: 'Character',
   mappingHelp: 'Entry IDs in preferred order, one per line. Leave empty to remove this mapping.',
   saveMapping: 'Save mapping', unresolved: 'Unresolved word', unmapped: 'Unmapped character',

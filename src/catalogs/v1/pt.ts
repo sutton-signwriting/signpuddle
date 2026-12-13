@@ -1,4 +1,9 @@
 export default {
+  columnmaker: 'ColumnMaker', columnWidth: 'Largura da coluna (px)', columnHeight: 'Altura da coluna (px)', spacing: 'Espaçamento (px)',
+  overflow: 'Coluna excedida. Os sinais grandes foram reduzidos para caber.',
+  customize: 'Personalizar', scale: 'Escala', padding: 'Margem interna (px)', color: 'Cor da linha', background: 'Fundo',
+  print: 'Versão para impressão', printHelp: 'Use o comando Imprimir do navegador.',
+  invalidDisplay: 'Confira o FSW e as opções de apresentação. A imagem deve ter no máximo um milhão de pixels.',
   translate: 'Traduzir', fingerspell: 'Soletração', alphabet: 'Alfabeto', character: 'Caractere',
   mappingHelp: 'IDs das entradas em ordem de preferência, um por linha. Deixe em branco para remover a associação.',
   saveMapping: 'Salvar associação', unresolved: 'Palavra desconhecida', unmapped: 'Caractere sem associação',

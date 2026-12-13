@@ -19,7 +19,8 @@
       {% set url = "/" + locale + "/" + destination + "/" + field %}
       <img src="{{ url }}.svg" alt="{{ t[field] }} · {{ entry[field] }}">
       <p dir="ltr">{% for token in entry[field].split(" ") %}<span id="{{ field }}-{{ loop.index }}">{{ token }}</span>{% if not loop.last %} {% endif %}{% endfor %}</p>
-      <p><a href="{{ url }}.svg">SVG</a> · <a href="{{ url }}.png">PNG</a></p>
+      {% set tool = "customize" if field == "sign" else "columnmaker" %}
+      <p><a href="{{ root }}/tools/{{ tool }}?entry={{ entry.id }}">{{ t[tool] }}</a> · <a href="{{ url }}.svg">SVG</a> · <a href="{{ url }}.png">PNG</a></p>
       <form method="post" action="/{{ locale }}/{{ destination }}/preview#input-{{ field }}">
         <input type="hidden" name="field" value="{{ field }}">
         <label>{{ t.encoding }}

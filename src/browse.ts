@@ -1,3 +1,4 @@
+import { columnOptions, fitsImage, styleOptions } from './display.js';
 import { AdminError } from './administration.js';
 import { searchSnapshot } from './search-db.js';
 import { passage, translation } from './translation.js';
@@ -118,6 +119,38 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
     try {
       if (cid && tool) {
         const [item] = (await findCollection(db, cid, 1, principal?.id)).items;
+        if (tool === 'customize' || tool === 'columnmaker') {
+          const columns = tool === 'columnmaker';
+          const field = columns ? 'signtext' : 'sign';
+          res.set('Cache-Control', 'private, no-store');
+          const eid = req.query.entry;
+          const source = item && typeof eid === 'string' ? await findEntry(db, cid, eid, principal?.id) : undefined;
+          if (!item || (eid !== undefined && !source?.[field])) {
+            return res.status(404).send(templates.render('error.njk', { ...context, message: t.noEntry }));
+          }
+          const body = req.method === 'POST' ? req.body ?? {} : {};
+          const value = source?.[field] ?? (typeof body.value === 'string' ? body.value : '');
+          const parseOptions = columns ? columnOptions : styleOptions;
+          const options = parseOptions(body);
+          const action = body.action ?? 'preview';
+          const submitted = !!source || req.method === 'POST';
+          const invalid = !options || !(columns ? ['preview', 'print'] : ['preview', 'print', 'svg', 'png']).includes(action) ||
+            (submitted && (preview({ field, value, encoding: 'FSW' }).invalid ||
+              ('scale' in options && !fitsImage(value, options))));
+          const bytes = submitted && !invalid ? await render(field, value, action === 'png' ? 'png' : 'svg', options) : null;
+          if (bytes && (action === 'svg' || action === 'png')) {
+            res.set('Content-Security-Policy', "default-src 'none'; sandbox");
+            res.set('X-Content-Type-Options', 'nosniff');
+            return res.attachment('sign.' + action).send(bytes);
+          }
+          const error = invalid ? t.invalidDisplay : submitted && !bytes ? t.noImage : null;
+          return res.status(invalid ? 422 : error ? 503 : 200).send(templates.render('display.njk', {
+            ...context, root, item, tool, field, value, source, options: options ?? parseOptions({}), error,
+            printing: !error && action === 'print',
+            ...bytes && (columns ? JSON.parse(bytes.toString()) : { pages: [{ image: bytes.toString('base64'), value }] }),
+            signIn, switches: switches(false),
+          }));
+        }
         let input = req.body;
         if (item && translating) {
           const body = req.method === 'POST' ? req.body : undefined;

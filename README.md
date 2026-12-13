@@ -92,6 +92,14 @@ to update the form. Draft autosave runs on accepted changes. Only Publish
 writes an Entry. The standalone Collection tools also support plain FSW
 preview without signing in to a public Collection.
 
+Open Customize from a sign to set the line and background colors, padding
+and scale before downloading SVG or PNG. Open ColumnMaker from a passage
+to adjust column width, height and spacing. Columns fill down the page
+from left to right within 640 pixels. Oversized signs shrink to fit and
+trigger a warning. Choose Print view and use the browser’s Print command.
+Both tools also accept pasted FSW from the Collection page. Entry links
+reload the current sign or passage and check view access on each request.
+
 The checked-in browser bundle uses the modern TypeScript SignMaker web
 components directly. See `vendor/signmaker.mjs` for the upstream revision,
 local adaptations and refresh command. Normal builds need only the lockfile.

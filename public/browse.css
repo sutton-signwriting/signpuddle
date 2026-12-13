@@ -89,3 +89,12 @@ dialog [role=alert] { color: #912f20; }
 
 .translation { white-space: pre-wrap; word-spacing: 1rem; }
 .translation img { display: inline-block; vertical-align: middle; margin-inline: .2rem; }
+
+.display-controls input[type="color"] { height: 3rem; padding: .25rem; }
+.print-page { display: block; max-width: 100%; margin: 1rem auto; background: white; }
+@media print {
+  body:has(.print-page) header, .display-controls { display: none; }
+  body:has(.print-page), body:has(.print-page) main { margin: 0; padding: 0; background: white; }
+  .print-page { margin: auto; max-height: 95vh; break-inside: avoid; }
+  .print-page + .print-page { break-before: page; }
+}

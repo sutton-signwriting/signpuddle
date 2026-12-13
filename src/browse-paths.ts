@@ -60,7 +60,7 @@ export function isTranslationTool(tool: unknown): tool is 'translate' | 'fingers
 }
 
 export function isTool(tool: unknown) {
-  return tool === 'signmaker' || tool === 'signtext' || isTranslationTool(tool);
+  return tool === 'columnmaker' || tool === 'customize' || tool === 'signmaker' || tool === 'signtext' || isTranslationTool(tool);
 }
 
 export function destination(value: unknown) {

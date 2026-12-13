@@ -1,0 +1,37 @@
+{% extends "layout.njk" %}
+{% block title %}{{ t[tool] }}{% endblock %}
+{% block content %}
+<div class="display-controls">
+  <a href="{{ root }}">{{ item.name }}</a>
+  <h1>{{ t[tool] }}</h1>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  {% if printing %}<p>{{ t.printHelp }}</p>
+  {% else %}
+  <form method="post">
+    <label class="full">{{ t[field] }} (FSW)
+      <textarea dir="ltr" {% if source %}readonly{% else %}name="value"{% endif %} required maxlength="4096">{{ value }}</textarea>
+    </label>
+    {% if tool == "columnmaker" %}
+    <label>{{ t.columnWidth }}<input type="number" name="width" min="64" max="640" required value="{{ options.width }}"></label>
+    <label>{{ t.columnHeight }}<input type="number" name="height" min="64" max="880" required value="{{ options.height }}"></label>
+    <label>{{ t.spacing }}<input type="number" name="spacing" min="0" max="64" required value="{{ options.spacing }}"></label>
+    {% else %}
+    <label>{{ t.scale }}<input type="number" name="scale" min="0.25" max="4" step="0.01" required value="{{ options.scale }}"></label>
+    <label>{{ t.padding }}<input type="number" name="padding" min="0" max="64" required value="{{ options.padding }}"></label>
+    <label>{{ t.color }}<input type="color" name="color" value="{{ options.color }}"></label>
+    <label>{{ t.background }}<input type="color" name="background" value="{{ options.background }}"></label>
+    {% endif %}
+    <button>{{ t.preview }}</button>
+    {% if tool == "customize" %}
+    <button name="action" value="svg">SVG</button>
+    <button name="action" value="png">PNG</button>
+    {% endif %}
+    <button name="action" value="print">{{ t.print }}</button>
+  </form>
+  {% endif %}
+  {% if overflow %}<p role="alert">{{ t.overflow }}</p>{% endif %}
+</div>
+{% for page in pages %}
+<img class="print-page" src="data:image/svg+xml;base64,{{ page.image }}" alt="{{ t[tool] }} · {{ page.value }}">
+{% endfor %}
+{% endblock %}
