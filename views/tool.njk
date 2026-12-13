@@ -19,7 +19,7 @@
 </article>
 {% endif %}
 <article>
-  <form method="post" action="/{{ locale }}/{{ destination }}">
+  <form method="post" action="{{ destination }}">
     <input type="hidden" name="encoding" value="FSW">
     <label class="full">{{ t[field] }} (FSW)
       <textarea data-compose="{{ field }}" name="value" dir="ltr" maxlength="4096" required>{% if result %}{{ result.fsw or result.value }}{% elif source %}{{ source[field] or "" }}{% endif %}</textarea>

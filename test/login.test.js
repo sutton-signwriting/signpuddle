@@ -955,3 +955,45 @@ test('a Nexus session links to the matching Login claim page without forwarding 
   assert.match(await page.text(), /href="https:\/\/login-test\.signwriting\.org\/pt-BR\/connect-signpuddle"/);
   assert.doesNotMatch(await (await session(base, '')).text(), /connect-signpuddle/);
 });
+
+test('OIDC restores the filtered list, Collection page and Entry from rendered sign-in links', async () => {
+  const list = '/ar/?country=BR&region=BR-SP&language=Libras&kind=dictionary&page=2';
+  const entry = collection + '/entries/10000000-0000-4000-8000-000000000001';
+  for (const path of [list, collection + '?page=2', entry]) {
+    const html = await (await get(path + (path.includes('?') ? '&' : '?') + 'token=private')).text();
+    const link = /href="(\/auth\/sign-in\?returnTo=[^"]+)"/.exec(html)[1];
+    assert.equal(link, '/auth/sign-in?returnTo=' + encodeURIComponent(path));
+    const start = await get(link);
+    assert.equal(start.status, 303);
+    assert.doesNotMatch(location(start), /returnTo|Libras|collections/);
+    const result = await (await follow(start, '')).finish();
+    assert.equal(result.status, 303);
+    assert.equal(location(result), path);
+    const restored = await (await get(location(result), sessionCookie(result))).text();
+    assert.match(restored, /lang="ar" dir="rtl"/);
+    if (path === list) {
+      for (const value of ['BR', 'BR-SP', 'Libras', 'dictionary']) assert.ok(restored.includes('value="' + value + '" selected'));
+    }
+  }
+});
+
+test('OIDC canonicalizes supported UI prefixes and negotiates only unprefixed returns', async () => {
+  for (const [target, expected] of [['/AR/?page=1', '/ar/'], ['/?country=BR', '/pt-BR/?country=BR']]) {
+    const start = await get('/auth/sign-in?returnTo=' + encodeURIComponent(target));
+    assert.equal(start.status, 303);
+    const result = await (await follow(start, '')).finish();
+    assert.equal(result.status, 303);
+    assert.equal(location(result), expected);
+  }
+});
+
+test('the OIDC callback rechecks the stored ordinary return before redirecting', async () => {
+  const flow = await authorize();
+  const changed = await owner.query(
+    "UPDATE auth_transactions SET return_path=$1 WHERE state_digest=sha256(convert_to($2, 'UTF8'))",
+    [collection + '?country=BR', flow.callback.searchParams.get('state')]);
+  assert.equal(changed.rowCount, 1);
+  const response = await flow.finish();
+  assert.equal(response.status, 400);
+  assert.equal(location(response), null);
+});

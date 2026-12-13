@@ -6,7 +6,7 @@
     <button>{{ label }}</button>
   </form>
 {% endmacro %}
-{% set base = "/" + locale + "/" + destination + "/media" %}
+{% set base = destination + "/media" %}
 {% set canAttach = csrf and (entry.level >= levels.edit or (entry.level >= levels.add and media.initial)) %}
 {% if canAttach or media.files.length %}
 <section>

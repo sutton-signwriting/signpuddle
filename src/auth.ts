@@ -1,4 +1,4 @@
-import { destination } from './browse-paths.js';
+import { destination, resolveDestination } from './browse-paths.js';
 import { parseCookie } from 'cookie';
 import type { Sessions } from './sessions.js';
 import { digest, sessionName, type SessionStore } from './session-store.js';
@@ -75,7 +75,7 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     }).href;
   });
   routes.get('/auth/sign-in', throttle, async (req, res) => {
-    const target = destination(req.query.returnTo ?? '/');
+    const target = destination(req.query.returnTo);
     if (!target) return failure(res, 400);
     res.locals.locale = target.locale ?? res.locals.locale;
     await start(res, target.path, 'sign-in');
@@ -158,7 +158,7 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     const session = await sessions.open(req, authorization);
     if (!session) return failure(res, 403);
     res.cookie(sessionName, session.value, { ...cookie, maxAge: session.maxAge })
-      .redirect(303, target.locale ? target.path : '/' + session.locale + target.path);
+      .redirect(303, resolveDestination(target, session.locale));
   });
   routes.get('/signed-out', (_req, res) => {
     res.redirect(303, '/');

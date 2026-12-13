@@ -3,25 +3,25 @@
 {% block content %}
 {% if not entry %}<h1>{{ t.noEntry }}</h1>
 {% else %}
-<a href="/{{ locale }}/{{ collection }}">{{ t.entries }}</a>
+<a href="{{ root }}">{{ t.entries }}</a>
 <article>
   <h1><bdi>{{ entry.terms | join(" · ") or t.entry }}</bdi></h1>
   <nav>
-    <a rel="bookmark" href="/{{ locale }}/{{ destination }}">{{ t.share }}</a>
-    {% if entry.level >= levels.edit %}<a href="/{{ locale }}/{{ destination }}/edit">{{ t.editEntry }}</a>{% endif %}
-    {% if entry.level >= levels.manage %}<a href="/{{ locale }}/{{ destination }}/delete">{{ t.deleteEntry }}</a>{% endif %}
+    <a rel="bookmark" href="{{ destination }}">{{ t.share }}</a>
+    {% if entry.level >= levels.edit %}<a href="{{ destination }}/edit">{{ t.editEntry }}</a>{% endif %}
+    {% if entry.level >= levels.manage %}<a href="{{ destination }}/delete">{{ t.deleteEntry }}</a>{% endif %}
   </nav>
   {% for field in ["sign", "signtext"] %}
     {% if entry[field] %}
     {% set active = result and result.field == field %}
     <section id="{{ field }}">
       <h2>{{ t[field] }}</h2>
-      {% set url = "/" + locale + "/" + destination + "/" + field %}
+      {% set url = destination + "/" + field %}
       <img src="{{ url }}.svg" alt="{{ t[field] }} · {{ entry[field] }}">
       <p dir="ltr">{% for token in entry[field].split(" ") %}<span id="{{ field }}-{{ loop.index }}">{{ token }}</span>{% if not loop.last %} {% endif %}{% endfor %}</p>
       {% set tool = displayTools[field] %}
       <p><a href="{{ root }}/tools/{{ tool }}?entry={{ entry.id }}">{{ t[tool] }}</a> · <a href="{{ url }}.svg">SVG</a> · <a href="{{ url }}.png">PNG</a></p>
-      <form method="post" action="/{{ locale }}/{{ destination }}/preview#input-{{ field }}">
+      <form method="post" action="{{ destination }}/preview#input-{{ field }}">
         <input type="hidden" name="field" value="{{ field }}">
         <label>{{ t.encoding }}
           <select name="encoding"><option>FSW</option><option{% if active and result.encoding == "SWU" %} selected{% endif %}>SWU</option></select>

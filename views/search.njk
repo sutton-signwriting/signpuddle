@@ -3,7 +3,7 @@
 {% block content %}
   {% if not result %}<h1>{{ t.missing }}</h1>
   {% else %}
-  <a href="/{{ locale }}/{{ collection }}"><bdi>{{ result.name }}</bdi></a>
+  <a href="{{ root }}"><bdi>{{ result.name }}</bdi></a>
   <h1>{{ t[search.type + "Search"] }}</h1>
   <form method="get">
     {% if search.type == "symbol" %}
@@ -53,8 +53,8 @@
   {% if not result.items.length %}<p>{{ t.noMatches }}</p>{% endif %}
   <ul>
     {% for row in result.items %}
-    <li><a href="/{{ locale }}/{{ collection }}/entries/{{ row.id }}"><bdi>{{ row.terms | join(" · ") or t.entry }}</bdi></a>
-      {% for hit in row.positions %}<a href="/{{ locale }}/{{ collection }}/entries/{{ row.id }}#{{ hit.field }}-{{ hit.position }}">{{ t[hit.field] }} {{ hit.position }}</a> {% endfor %}
+    <li><a href="{{ entryUrl(row.id) }}"><bdi>{{ row.terms | join(" · ") or t.entry }}</bdi></a>
+      {% for hit in row.positions %}<a href="{{ entryUrl(row.id) }}#{{ hit.field }}-{{ hit.position }}">{{ t[hit.field] }} {{ hit.position }}</a> {% endfor %}
     </li>
     {% endfor %}
   </ul>

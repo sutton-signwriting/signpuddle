@@ -7,7 +7,7 @@
   <title>{% block title %}{% endblock %} · SignPuddle</title>
 </head>
 <body>
-<header><a href="/{{ locale }}/">SignPuddle</a>
+<header><a href="{{ home or ('/' + locale + '/') }}">SignPuddle</a>
   <nav>
     {% for link in switches %}
     <a href="{{ link.href }}" hreflang="{{ link.tag }}" lang="{{ link.tag }}" dir="auto"{% if link.tag == locale %} aria-current="page"{% endif %}>{{ link.name }}</a>

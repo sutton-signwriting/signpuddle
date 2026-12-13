@@ -468,3 +468,49 @@ test('a local admin can review, confirm and approve a private import without JS'
   await page.getByRole('link', { name: 'Check import status' }).click();
   assert.match(await page.textContent('main'), /Import complete/);
 });
+
+test('local sign-in carries a filtered page through the ordinary form without JavaScript', async t => {
+  assert.equal(cli(['create', 'Browser'], password), 0);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false, locale: 'en' });
+  page.setDefaultTimeout(3000);
+  const path = '/ar/?country=BR&language=A+%26+B&page=2';
+  await page.goto(origin + path + '&token=private');
+  await page.locator('a[href^="/auth/sign-in"]').click();
+  assert.equal(await page.locator('[name=returnTo]').inputValue(), path);
+  await page.fill('[name=username]', 'Browser');
+  await page.fill('[name=password]', password);
+  await page.locator('form button').click();
+  assert.equal(page.url(), origin + path);
+  assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
+  assert.ok(await page.locator('a[href="/auth/session"]').isVisible());
+});
+
+test('local sign-in checks route-specific keys both before and after form submission', async () => {
+  const path = '/auth/sign-in';
+  const returnTo = '/en/collections/00000000-0000-4000-8000-000000000001?country=BR';
+  const start = await get(path);
+  const cookie = start.headers.get('set-cookie').split(';')[0];
+  for (const response of [
+    await get(path + '?returnTo=' + encodeURIComponent(returnTo)),
+    await post(path, cookie, { csrf: token(await start.text()), returnTo }),
+  ]) {
+    assert.equal(response.status, 400);
+    assert.equal(response.headers.get('location'), null);
+  }
+});
+
+test('an unprefixed local return uses the browser language at sign-in', async () => {
+  assert.equal(cli(['create', 'LocaleReader'], password), 0);
+  const page = await get('/auth/sign-in');
+  const cookie = page.headers.get('set-cookie').split(';')[0];
+  const html = await page.text();
+  assert.match(html, /name="returnTo" value="\/"/);
+  const result = await fetch(origin + '/auth/sign-in', {
+    method: 'POST', redirect: 'manual', headers: { cookie, origin, 'accept-language': 'pt-BR' },
+    body: new URLSearchParams({ csrf: token(html), username: 'LocaleReader', password, returnTo: '/?country=BR' }),
+  });
+  assert.equal(result.status, 303);
+  assert.equal(result.headers.get('location'), '/pt-BR/?country=BR');
+});

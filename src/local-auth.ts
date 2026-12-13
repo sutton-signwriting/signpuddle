@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { parseCookie } from 'cookie';
 import nunjucks from 'nunjucks';
 import { browserRoutes, cookie, failure, type Challenge } from './auth.js';
-import { destination } from './browse-paths.js';
+import { destination, resolveDestination } from './browse-paths.js';
 import { isUuid } from './collections.js';
 import { locales, uiContext } from './catalogs/v1/index.js';
 import type { LocalSessions } from './local-sessions.js';
@@ -14,7 +14,7 @@ const bindingName = '__Host-signpuddle-local';
 export function localAuthentication(origin: string, sessions: LocalSessions) {
   const { routes, form, protect, throttle, unavailable } = browserRoutes({ origin }, sessions, async () => '/');
   routes.get('/auth/sign-in', (req, res) => {
-    const target = destination(req.query.returnTo ?? '/');
+    const target = destination(req.query.returnTo);
     if (!target) return failure(res, 400);
     const binding = randomBytes(32).toString('base64url');
     res.cookie(bindingName, binding, { ...cookie, maxAge: 600_000 });
@@ -28,13 +28,13 @@ export function localAuthentication(origin: string, sessions: LocalSessions) {
     if (req.get('origin') !== origin || !binding || req.body?.csrf !== digest(binding).toString('base64url')) {
       return failure(res, 403);
     }
-    const target = destination(req.body.returnTo ?? '/');
+    const target = destination(req.body.returnTo);
     if (!target) return failure(res, 400);
     const locale = res.locals.locale = target.locale ?? res.locals.locale;
     const value = await sessions.open(req, req.body.username, req.body.password, locale);
     if (!value) return failure(res, 401);
     res.clearCookie(bindingName, cookie);
-    res.cookie(sessionName, value, cookie).redirect(303, target.locale ? target.path : '/' + locale + target.path);
+    res.cookie(sessionName, value, cookie).redirect(303, resolveDestination(target, locale));
   });
   const challenge: Challenge = (res, path) => {
     res.send(templates.render('local-auth.njk', {

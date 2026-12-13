@@ -2,9 +2,42 @@ import { frequencyParams, frequencyQuery } from './frequency.js';
 import { signParams, signQuery } from './sign-search.js';
 import { caseFold } from 'unicode-case-folding';
 import { fields, isUuid, type Filters } from './collections.js';
-import { locales } from './catalogs/v1/index.js';
+import { locales, type Locale } from './catalogs/v1/index.js';
 
-export function parseBrowseQuery(params: Record<string, unknown>) {
+type Destination = { locale: Locale | undefined; path: string };
+
+export function supportedLocale(value: unknown) {
+  if (typeof value === 'string') return locales.find(tag => tag.toLowerCase() === value.toLowerCase());
+}
+
+export function localized(locale: Locale, route: string) {
+  return '/' + locale + route;
+}
+
+export function switchLocale(target: Destination, locale: Locale) {
+  const route = target.locale ? target.path.slice(target.locale.length + 1) : target.path;
+  return localized(locale, route);
+}
+
+export function resolveDestination(target: Destination, fallback: Locale) {
+  return target.locale ? target.path : switchLocale(target, fallback);
+}
+
+export function signInLink(path: string) {
+  return '/auth/sign-in?returnTo=' + encodeURIComponent(path);
+}
+
+export function browsePage(cid?: string, eid?: string, params: Record<string, unknown> = {}) {
+  const state = parseBrowseQuery(cid ? { page: eid ? undefined : params.page } : params);
+  const resource = (id: string) => isUuid(id) ? id : 'missing';
+  const root = cid ? '/collections/' + resource(cid) : '/';
+  function path(page = state.page) {
+    return eid ? root + '/entries/' + resource(eid) : root + browseQuery(state.filters, page);
+  }
+  return { ...state, root, path };
+}
+
+function parseBrowseQuery(params: Record<string, unknown>) {
   const filters: Filters = {};
   const rules = {
     country: /^[A-Z]{2}$/,
@@ -24,7 +57,7 @@ export function parseBrowseQuery(params: Record<string, unknown>) {
   return { filters, page: invalid ? 1 : Number(page), invalid };
 }
 
-export function browseQuery(filters: Filters, page: number) {
+function browseQuery(filters: Filters, page: number) {
   const params = new URLSearchParams(filters);
   if (page > 1) params.set('page', String(page));
   return params.size ? '?' + params : '';
@@ -73,17 +106,19 @@ export function isTool(tool: unknown) {
   return isEntryTool(tool) || isTranslationTool(tool);
 }
 
-export function destination(value: unknown) {
-  if (typeof value !== 'string' || value.length > 2560 || /[\\#\s]/.test(value)) return;
-  const [path, query] = value.split('?');
-  const locale = locales.find(tag => path.startsWith('/' + tag + '/'));
-  const route = locale ? path.slice(locale.length + 1) : path;
+export function destination(value: unknown = '/'): Destination | undefined {
+  if (typeof value !== 'string' || value.length > 2560 || /[\\#\s\p{Cc}]/u.test(value)) return;
+  const [rawPath, query, extra] = value.split('?');
+  if (extra !== undefined || (query !== undefined && query.split('&').some(pair => !/^[^=]+=[^=]*$/.test(pair)))) return;
+  const locale = supportedLocale(/^\/([^/]+)\//.exec(rawPath)?.[1]);
+  const route = locale ? rawPath.slice(locale.length + 1) : rawPath;
+  const path = locale ? localized(locale, route) : route;
   if (locale) {
     const tool = /^\/collections\/([^/]+)\/tools\/([^/]+)$/.exec(route);
     if (tool && isUuid(tool[1]) && isTool(tool[2])) {
       if (query === undefined) return { locale, path };
       const entry = /^\?entry=([^?]+)$/.exec(value.slice(path.length));
-      if (isEntryTool(tool[2]) && entry && isUuid(entry[1])) return { locale, path: value };
+      if (isEntryTool(tool[2]) && entry && isUuid(entry[1])) return { locale, path: path + '?' + query };
       return;
     }
     if (query === undefined) {
@@ -96,21 +131,25 @@ export function destination(value: unknown) {
   const search = /^\/collections\/([^/]+)\/search$/.exec(route);
   // Percent encoding can expand a 256-unit search term to 2304 bytes.
   if (search ? !isUuid(search[1]) : value.length > 2048) return;
-  if (!search && route !== '/') {
-    const match = /^\/collections\/([^/]+)(?:\/entries\/([^/]+))?$/.exec(route);
-    if (!match || !isUuid(match[1]) || (match[2] && !isUuid(match[2]))) return;
-  }
+  const detail = /^\/collections\/([^/]+)(?:\/entries\/([^/]+))?$/.exec(route);
+  const cid = detail?.[1];
+  const eid = detail?.[2];
+  if (!search && route !== '/' && (!cid || !isUuid(cid) || (eid && !isUuid(eid)))) return;
+
+  const allowed = new Set<string>(search ? [...signParams, ...frequencyParams, 'page']
+    : eid ? [] : cid ? ['page'] : [...fields, 'page']);
   const params = new URLSearchParams(query);
-  const allowed = new Set<string>(search ? [...signParams, ...frequencyParams, 'page'] : [...fields, 'page']);
-  for (const key of params.keys()) {
-    if (!allowed.has(key) || params.getAll(key).length !== 1) return;
+  for (const [key, data] of params) {
+    if (!allowed.delete(key) || /\p{Cc}/u.test(data) || (!search && data.includes('\\'))) return;
   }
-  const { filters, page, invalid } = parseBrowseQuery(Object.fromEntries(params));
-  if (invalid) return;
+  const values = Object.fromEntries(params);
+  const browse = browsePage(cid, eid, values);
+  if (browse.invalid) return;
   if (search) {
-    const parsed = searchQuery(Object.fromEntries(params));
+    const parsed = searchQuery(values);
     if (parsed.invalid) return;
-    return { locale, path: path + parsed.query(page) };
+    return { locale, path: path + parsed.query(browse.page) };
   }
-  return { locale, path: path + browseQuery(filters, page) };
+  const target = { locale: undefined, path: browse.path() };
+  return locale ? { locale, path: switchLocale(target, locale) } : target;
 }

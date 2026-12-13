@@ -1,11 +1,11 @@
 {% extends "layout.njk" %}
 {% block title %}{% if missing %}{{ t.missing }}{% elif cid %}{{ items[0].name }}{% else %}{{ t.collections }}{% endif %}{% endblock %}
 {% block content %}
-  {% if cid %}<a href="/{{ locale }}/">{{ t.browse }}</a>{% endif %}
+  {% if cid %}<a href="{{ home }}">{{ t.browse }}</a>{% endif %}
   {% if missing %}<h1>{{ t.missing }}</h1>
   {% elif not cid %}<h1>{{ t.collections }} ({{ total }})</h1>
   {% if canCreate %}<p><a href="/{{ locale }}/collections/new">{{ t.createCollection }}</a></p>{% endif %}
-  <form method="get">
+  <form method="get" action="{{ home }}">
     {% for control in controls %}
     <label>{{ t[control.field] }}
       <select name="{{ control.field }}">
@@ -23,11 +23,11 @@
   {% for item in items %}
   <article>
     {% if cid %}<h1>{{ item.icon }} <bdi>{{ item.name }}</bdi></h1>
-    {% else %}<h2><a href="/{{ locale }}/collections/{{ item.id }}">{{ item.icon }} <bdi>{{ item.name }}</bdi></a></h2>{% endif %}
-    <p><a href="/{{ locale }}/?country={{ item.country }}">{{ item.place }}</a>{% if item.region %} · <bdi>{{ item.region_name }}</bdi>{% endif %}</p>
+    {% else %}<h2><a href="{{ item.url }}">{{ item.icon }} <bdi>{{ item.name }}</bdi></a></h2>{% endif %}
+    <p><a href="{{ item.countryUrl }}">{{ item.place }}</a>{% if item.region %} · <bdi>{{ item.region_name }}</bdi>{% endif %}</p>
     <p>{{ t[item.kind] }} · <bdi>{{ item.language }}</bdi></p>
     <p><bdi>{{ item.description }}</bdi></p>
-    {% if item.level >= levels.manage %}<p><a href="/{{ locale }}/collections/{{ item.id }}/admin">{{ t.settings }}</a></p>{% endif %}
+    {% if item.level >= levels.manage %}<p><a href="{{ item.url }}/admin">{{ t.settings }}</a></p>{% endif %}
     {% if not cid %}<p>{{ t.entries }} ({{ item.entry_count }})</p>{% endif %}
   </article>
   {% if cid %}
@@ -35,7 +35,7 @@
   <p>{{ t.exports }}
     {% if downloads and not downloads.revision %}{{ t.unavailable }}
     {% else %}
-      {% set files = '/exports/' + item.id if downloads else '/' + locale + '/collections/' + item.id + '/exports' %}
+      {% set files = '/exports/' + item.id if downloads else item.url + '/exports' %}
       <a href="{{ files }}/entries.csv">CSV</a>
       <a href="{{ files }}/entries.json">JSON</a>
       {% if downloads %}
@@ -47,21 +47,21 @@
     {% endif %}
   </p>
   {% endif %}
-  {% if item.level >= levels.add %}<a href="/{{ locale }}/collections/{{ item.id }}/entries/new">{{ t.newEntry }}</a>{% endif %}
-  <p><a href="/{{ locale }}/collections/{{ item.id }}/tools/signmaker">SignMaker</a>
-    <a href="/{{ locale }}/collections/{{ item.id }}/tools/signtext">SignText</a>
-    <a href="/{{ locale }}/collections/{{ item.id }}/tools/translate">{{ t.translate }}</a>
-    <a href="/{{ locale }}/collections/{{ item.id }}/tools/fingerspell">{{ t.fingerspell }}</a>
-    <a href="/{{ locale }}/collections/{{ item.id }}/tools/columnmaker">{{ t.columnmaker }}</a>
-    <a href="/{{ locale }}/collections/{{ item.id }}/tools/customize">{{ t.customize }}</a></p>
-  <p><a href="/{{ locale }}/collections/{{ item.id }}/search">{{ t.wordSearch }}</a>
-    <a href="/{{ locale }}/collections/{{ item.id }}/search?type=symbol">{{ t.symbolSearch }}</a>
-    <a href="/{{ locale }}/collections/{{ item.id }}/search?type=sign">{{ t.signSearch }}</a>
-    <a href="/{{ locale }}/collections/{{ item.id }}/search?type=query">{{ t.querySearch }}</a></p>
+  {% if item.level >= levels.add %}<a href="{{ item.url }}/entries/new">{{ t.newEntry }}</a>{% endif %}
+  <p><a href="{{ item.url }}/tools/signmaker">SignMaker</a>
+    <a href="{{ item.url }}/tools/signtext">SignText</a>
+    <a href="{{ item.url }}/tools/translate">{{ t.translate }}</a>
+    <a href="{{ item.url }}/tools/fingerspell">{{ t.fingerspell }}</a>
+    <a href="{{ item.url }}/tools/columnmaker">{{ t.columnmaker }}</a>
+    <a href="{{ item.url }}/tools/customize">{{ t.customize }}</a></p>
+  <p><a href="{{ item.url }}/search">{{ t.wordSearch }}</a>
+    <a href="{{ item.url }}/search?type=symbol">{{ t.symbolSearch }}</a>
+    <a href="{{ item.url }}/search?type=sign">{{ t.signSearch }}</a>
+    <a href="{{ item.url }}/search?type=query">{{ t.querySearch }}</a></p>
   <h2>{{ t.entries }} ({{ item.entry_count }})</h2>
   <ul>
     {% for row in item.entries %}
-    <li><a href="/{{ locale }}/collections/{{ item.id }}/entries/{{ row.id }}"><bdi>{{ row.terms | join(" · ") or t.entry }}</bdi></a></li>
+    <li><a href="{{ entryUrl(row.id) }}"><bdi>{{ row.terms | join(" · ") or t.entry }}</bdi></a></li>
     {% endfor %}
   </ul>
   {% endif %}

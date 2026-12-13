@@ -80,6 +80,7 @@ test('visitors filter and switch interface locale without JavaScript', async (t)
   page.setDefaultTimeout(3000);
   await page.goto(origin + '/en/?returnTo=https://example.org');
   assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+  assert.equal(await page.locator('form').getAttribute('action'), '/en/');
   await page.getByLabel('Country').selectOption('BR');
   await page.getByRole('button', { name: 'Filter' }).click();
   await page.locator('[hreflang="pt-BR"]').click();
@@ -91,7 +92,16 @@ test('visitors filter and switch interface locale without JavaScript', async (t)
   assert.equal(page.url(), origin + '/ar/collections/' + id + '1');
   assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
   assert.match(await page.locator('article').innerText(), /Libras/);
+  await page.locator('li a').click();
+  const arabic = entry.replace('/en/', '/ar/');
+  assert.equal(page.url(), origin + arabic);
+  assert.equal(await page.locator('[rel=bookmark]').getAttribute('href'), arabic);
+  assert.equal(await page.locator('#sign form').getAttribute('action'), arabic + '/preview#input-sign');
+  await page.locator('main > a').click();
+  await page.locator('article a[href*="country="]').click();
+  assert.equal(page.url(), origin + '/ar/?country=BR');
   await page.goto(origin + '/en/collections/' + id + '3');
+  assert.equal(await page.locator('[hreflang="ar"]').getAttribute('href'), '?switch=ar');
   await page.locator('[hreflang="ar"]').click();
   assert.equal(page.url(), origin + '/ar/collections/' + id + '3');
   assert.match(await page.locator('h1').innerText(), /المجموعة غير موجودة/);
@@ -101,6 +111,8 @@ test('unprefixed visits negotiate locale and keep only browse parameters', async
   for (const [path, languages, target] of [
     ['/?country=BR&page=2&returnTo=//example.org', 'pt-BR, en;q=0.2', '/pt-BR/?country=BR&page=2'],
     ['/collections/' + id + '1', 'ar-EG', '/ar/collections/' + id + '1'],
+    [entry.slice(3) + '?country=BR&page=bad', 'ar', '/ar' + entry.slice(3)],
+    [collection.slice(3) + '?country=BR&page=1', 'pt', '/pt' + collection.slice(3)],
     ['/', 'ja', '/en/'],
     ['/?ui=7', 'ar', '/pt-BR/'],
   ]) {
@@ -117,6 +129,9 @@ test('unprefixed visits negotiate locale and keep only browse parameters', async
 });
 
 test('invalid filter submissions return localized errors without reflecting input', async () => {
+  const invalidPage = await fetch(origin + '/pt-BR/collections/' + id + '1?page=0');
+  assert.equal(invalidPage.status, 422);
+  assert.match(await invalidPage.text(), /Filtros inválidos/);
   for (const query of ['language=%00', 'country=US&country=BR', 'page=-1', 'kind=secret']) {
     const response = await fetch(origin + '/pt-BR/?' + query);
     assert.equal(response.status, 422);
