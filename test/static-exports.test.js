@@ -9,7 +9,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Pool } from 'pg';
 import { reconcileExports, verifyPublication } from '../dist/static-exports.js';
 import { exportWorker } from '../dist/export-worker.js';
-import { grantWebAccess } from '../support/login.js';
+import express from 'express';
+import { transaction } from '../dist/transaction.js';
+import { administration } from '../dist/admin.js';
+import { writing } from '../dist/writer.js';
+import { withdrawal } from '../dist/media-publication.js';
+import { mediaRoutes } from '../dist/media.js';
+import { DiskMedia } from '../dist/media-storage.js';
+import { SessionEnded } from '../dist/session-store.js';
+import { grantWebAccess, httpsFixture } from '../support/login.js';
 import { startDatabase } from '../support/service.js';
 
 const cid = '00000000-0000-4000-8000-000000000001';
@@ -37,8 +45,8 @@ beforeEach(async () => {
   await owner.query('UPDATE collections SET published=false WHERE legacy_sgn=43');
 });
 
-async function publication() {
-  return (await owner.query('SELECT * FROM exports WHERE collection_id=$1 AND actor_id IS NULL', [cid])).rows[0];
+async function publication(client = owner) {
+  return (await client.query('SELECT * FROM exports WHERE collection_id=$1 AND actor_id IS NULL', [cid])).rows[0];
 }
 
 async function assertLive(previous) {
@@ -411,4 +419,171 @@ test('an uppercase alias cannot invalidate the committed lowercase publication',
   assert.equal(await readlink(pointer), target);
   await assert.rejects(lstat(alias), { code: 'ENOENT' });
   await assertVerification({ expected: 1, verified: 1, unexpected: 0 });
+});
+
+async function attachment(t) {
+  const eid = '10000000-0000-4000-8000-000000000001';
+  const { rows: [actor] } = await owner.query(`INSERT INTO principals(issuer,subject)
+    VALUES ('https://synthetic.test',gen_random_uuid()) RETURNING id`);
+  await owner.query(`INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
+    VALUES ($1,$2,5,$2,'fixture')`, [cid, actor.id]);
+  const { rows: [file] } = await owner.query(`INSERT INTO media(entry_id,object_key,mime,size,sha256,filename,position,uploader)
+    VALUES ($1,gen_random_uuid(),'image/png',3,sha256('png'),'flower.png',1,$2) RETURNING id,object_key`, [eid, actor.id]);
+  await mkdir(join(root, 'objects', cid), { recursive: true });
+  await writeFile(join(root, 'objects', cid, file.object_key), 'png');
+  await work();
+  const saved = await publication();
+  const dir = join(root, 'exports/generations', cid, saved.generation);
+  const app = express();
+  const origin = await (await httpsFixture(t))('127.0.0.1', app);
+  const sessions = {
+    use: async () => ({ ...actor, recent: true }),
+    csrfToken: () => 'csrf',
+    async write(who, check, change) {
+      try {
+        return await transaction(db, async client => {
+          const result = await change(client, { grants: [] }, async () => {});
+          if (check === 'privileged') await sessions.afterChange?.(client);
+          return result;
+        });
+      } catch (error) {
+        if (error instanceof SessionEnded) await sessions.afterRollback?.();
+        throw error;
+      }
+    },
+  };
+  const store = new DiskMedia(root);
+  const withdraw = withdrawal(store, async () => {});
+  app.use(mediaRoutes(db, store, { origin }, sessions));
+  app.use(administration(db, { origin }, sessions, undefined, withdraw));
+  app.use(writing(db, { origin }, sessions, undefined, withdraw));
+  const post = (path, fields) => fetch(origin + '/en/collections/' + cid + path, {
+    method: 'POST', headers: { origin }, redirect: 'manual',
+    body: new URLSearchParams({ csrf: 'csrf', revision: '1', confirm: 'yes', ...fields }),
+  });
+  const entry = '/entries/' + eid;
+  return {
+    sessions, saved, dir,
+    remove: () => post(entry + '/media/' + file.id + '/delete'),
+    deleteEntry: () => post(entry + '/delete', { action: 'delete' }),
+    archive: () => post('/admin', { action: 'archive' }),
+    restrict: () => post('/admin', { action: 'policy', country: 'BR', public_level: '0', registered_level: '0' }),
+  };
+}
+
+test('removal without a live pointer leaves retained generations for reconciliation', async t => {
+  const { dir, remove } = await attachment(t);
+  await rm(live);
+  const bytes = await readFile(join(dir, 'entries.json'));
+  assert.equal((await remove()).status, 303);
+  assert.deepEqual(await readFile(join(dir, 'entries.json')), bytes);
+  assert.equal((await publication()).generation, null);
+});
+
+test('rollback cannot reopen damaged retained bytes', async t => {
+  const { sessions, dir, remove } = await attachment(t);
+  sessions.afterChange = () => { throw new SessionEnded(); };
+  sessions.afterRollback = () => writeFile(join(dir, 'entries.json'), 'damaged');
+  assert.equal((await remove()).status, 401);
+  await assert.rejects(lstat(live), { code: 'ENOENT' });
+});
+
+test('removal retains bytes through rollback and retires only the withdrawn generation on retry', async t => {
+  const { sessions, saved, dir, remove } = await attachment(t);
+  const bytes = await readFile(join(live, 'entries.json'));
+  const orphan = join(root, 'exports/generations', cid, cid);
+  await mkdir(orphan);
+  sessions.afterChange = async client => {
+    await assert.rejects(lstat(live), { code: 'ENOENT' });
+    assert.deepEqual(await readFile(join(dir, 'entries.json')), bytes);
+    const pending = await publication(client);
+    assert.equal(pending.generation, null);
+    assert.equal(pending.manifest, null);
+    throw new SessionEnded();
+  };
+  assert.equal((await remove()).status, 401);
+  await assertLive(saved);
+  assert.deepEqual(await readFile(join(live, 'entries.json')), bytes);
+  assert.deepEqual(await publication(), saved);
+  sessions.afterChange = undefined;
+  assert.equal((await remove()).status, 303);
+  await assert.rejects(lstat(live), { code: 'ENOENT' });
+  await assert.rejects(lstat(dir), { code: 'ENOENT' });
+  assert.deepEqual(await readdir(orphan), []);
+  const committed = await publication();
+  assert.equal(committed.generation, null);
+  assert.equal(committed.manifest, null);
+});
+
+test('an equivalent but noncanonical pointer blocks attachment removal', async t => {
+  const { saved, remove } = await attachment(t);
+  const target = './' + await readlink(live);
+  await rm(live);
+  await symlink(target, live);
+  assert.equal((await remove()).status, 503);
+  assert.equal(await readlink(live), target);
+  assert.deepEqual(await publication(), saved);
+  assert.equal((await owner.query('SELECT state FROM media')).rows[0].state, 'ready');
+});
+
+for (const [change, sql] of [
+  ['restriction', 'UPDATE collections SET public_level=0'],
+  ['attachment damage', "UPDATE media SET state='damaged'"],
+]) {
+  test('rollback after ' + change + ' keeps the export offline', async t => {
+    const { sessions, remove } = await attachment(t);
+    sessions.afterChange = () => { throw new SessionEnded(); };
+    sessions.afterRollback = () => owner.query(sql);
+    assert.equal((await remove()).status, 401);
+    await assert.rejects(lstat(live), { code: 'ENOENT' });
+  });
+}
+
+test('rollback leaves a successor publication intact', async t => {
+  const { sessions, saved, remove } = await attachment(t);
+  let successor;
+  sessions.afterChange = () => { throw new SessionEnded(); };
+  sessions.afterRollback = async () => {
+    await owner.query('UPDATE collections SET content_revision=2 WHERE id=$1', [cid]);
+    await work();
+    successor = await publication();
+  };
+  assert.equal((await remove()).status, 401);
+  assert.notEqual(successor.generation, saved.generation);
+  await assertLive(successor);
+  assert.deepEqual(await publication(), successor);
+});
+
+for (const action of ['restrict', 'archive', 'deleteEntry']) {
+  test(action + ' withdraws the entire public generation directory before commit', async t => {
+    const fixture = await attachment(t);
+    await mkdir(join(root, 'exports/generations', cid, cid));
+    const other = cid.slice(0, -1) + '2';
+    await owner.query('UPDATE collections SET published=true WHERE id=$1', [other]);
+    await work();
+    const otherFile = join(root, 'exports/live', other, 'entries.json');
+    const bytes = await readFile(otherFile);
+    const { rows: [job] } = await owner.query(`INSERT INTO exports
+        (collection_id,revision,actor_id,format,policy_revision,expires_at,private_file,status)
+      SELECT id,1,(SELECT uploader FROM media),'csv',1,now()+interval '1 hour',gen_random_uuid(),'succeeded'
+      FROM collections WHERE legacy_sgn=44 RETURNING *`);
+    await mkdir(join(root, 'export-private'), { recursive: true });
+    const download = join(root, 'export-private', job.private_file);
+    await writeFile(download, 'private');
+    fixture.sessions.afterChange = assertWithdrawn;
+    assert.equal((await fixture[action]()).status, 303);
+    await assertWithdrawn();
+    assert.deepEqual(await readFile(otherFile), bytes);
+    assert.equal(await readFile(download, 'utf8'), 'private');
+    assert.deepEqual((await owner.query('SELECT * FROM exports WHERE id=$1', [job.id])).rows, [job]);
+  });
+}
+
+test('a live pointer that cannot be removed aborts restriction', async t => {
+  const { restrict, saved } = await attachment(t);
+  await rm(live);
+  await mkdir(live);
+  assert.equal((await restrict()).status, 503);
+  assert.deepEqual(await publication(), saved);
+  assert.equal((await owner.query('SELECT public_level FROM collections WHERE id=$1', [cid])).rows[0].public_level, 1);
 });

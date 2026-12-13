@@ -6,10 +6,9 @@ import type { Pool, PoolClient } from 'pg';
 import { entries, mappings } from './export-data.js';
 import { verify, write, type FileInfo } from './export-file.js';
 import { expirePrivateExports, removeAbandonedExports } from './export-cleanup.js';
-import { exportPaths, generationDirectory, inventory, liveDirectory } from './export-paths.js';
+import { exportPaths, exportTarget, generationDirectory, inventory, liveDirectory } from './export-paths.js';
 import { isUuid } from './collections.js';
-import { checkStorage } from './media-publication.js';
-import { DiskMedia, type MediaStorage } from './media-storage.js';
+import { checkStorage, DiskMedia, type MediaStorage } from './media-storage.js';
 import { transaction } from './transaction.js';
 
 type Publication = {
@@ -147,6 +146,49 @@ async function complete(dir: string, cid: string, manifest: Manifest, collection
   }
 }
 
+async function savedGeneration(db: PoolClient, store: MediaStorage, cid: string, expected?: string) {
+  const { rows: [saved] } = await db.query(`SELECT x.generation, x.manifest, c.kind, c.content_revision,
+      EXISTS(SELECT FROM public_alphabet WHERE collection_id=c.id) AS alphabet
+    FROM collections c JOIN exports x ON x.collection_id=c.id AND x.actor_id IS NULL
+    WHERE c.id=$1 AND c.published AND c.public_level=1 AND c.archived_at IS NULL`, [cid]);
+  if (!saved?.generation || (expected && saved.generation !== expected)) return;
+  const revision = saved.manifest?.revision;
+  const current = revision === saved.content_revision ? saved : undefined;
+  if (revision <= saved.content_revision &&
+      await complete(store.exportDirectory(cid, saved.generation), cid, saved.manifest, current)) return saved.generation;
+}
+
+async function removePublication(store: MediaStorage, cid: string) {
+  await store.withdrawExports(cid);
+  await store.removeExportGenerations(cid);
+}
+
+export type WithdrawnExport = {
+  restore(db: PoolClient): Promise<void>;
+  retire(): Promise<void>;
+};
+
+// Withdrawal and rollback restoration run under the Collection and storage locks.
+export async function withdrawExports(db: PoolClient, store: MediaStorage, cid: string, reversible = false): Promise<WithdrawnExport | undefined> {
+  await db.query('UPDATE exports SET generation=NULL, manifest=NULL WHERE collection_id=$1 AND actor_id IS NULL', [cid]);
+  if (!reversible) {
+    await removePublication(store, cid);
+    return;
+  }
+  const target = await store.exportPointer(cid);
+  if (target === undefined) return;
+  const generation = target.split('/').at(-1)!;
+  if (!isUuid(generation) || target !== exportTarget(cid, generation)) throw Error('Invalid export pointer');
+  await store.withdrawExports(cid);
+  return {
+    async restore(client) {
+      // Creating the link exclusively cannot replace an intervening publication.
+      if (await savedGeneration(client, store, cid, generation)) await store.linkExport(cid, target);
+    },
+    retire: () => store.removeExportGenerations(cid, generation),
+  };
+}
+
 // Offline, with writers stopped. Unlike reconciliation, never repair or requeue.
 export async function verifyPublication(db: PoolClient, root: string) {
   const live = liveDirectory(root);
@@ -181,25 +223,20 @@ export async function reconcileExports(pool: Pool, root: string) {
     // PostgreSQL folds UUID case. Lock the canonical Collection even for a stray disk alias.
     const cid = name.toLowerCase();
     await transaction(pool, async db => {
-      const { rows: [item] } = await db.query(`SELECT kind, content_revision,
-        EXISTS(SELECT FROM public_alphabet WHERE collection_id=$1) AS alphabet,
+      const { rows: [item] } = await db.query(`SELECT content_revision,
         published AND public_level=1 AND archived_at IS NULL AS visible
         FROM collections WHERE id=$1 FOR UPDATE`, [cid]);
       await store.exclusive(cid, async () => {
         await checkStorage(db, store);
-        if (name !== cid || !item?.visible) return store.withdrawExports(name);
-        const { rows: [saved] } = await db.query(`SELECT generation, manifest FROM exports
-          WHERE collection_id=$1 AND actor_id IS NULL`, [cid]);
-        const paths = exportPaths(root, cid);
-        const revision = saved?.manifest?.revision;
-        const current = revision === item.content_revision ? item : undefined;
-        if (saved?.generation && revision <= item.content_revision &&
-            await complete(paths.directory(saved.generation), cid, saved.manifest, current)) {
+        if (name !== cid || !item?.visible) return removePublication(store, name);
+        const generation = await savedGeneration(db, store, cid);
+        if (generation) {
+          const paths = exportPaths(root, cid);
           await mkdir(live, { recursive: true });
-          await switchPointer(paths, saved.generation);
-          await prune(paths.generations, saved.generation);
+          await switchPointer(paths, generation);
+          await prune(paths.generations, generation);
         } else {
-          await store.withdrawExports(cid);
+          await removePublication(store, cid);
           // A restore can lose the job itself. Leave unpublished attempts and their leases alone.
           await db.query(`INSERT INTO exports(collection_id, revision) VALUES ($1, $2)
             ON CONFLICT (collection_id, actor_id, format) DO UPDATE SET

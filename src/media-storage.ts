@@ -1,3 +1,4 @@
+import type { Pool, PoolClient } from 'pg';
 import { exportPaths } from './export-paths.js';
 import { once } from 'node:events';
 import { execFile, spawn } from 'node:child_process';
@@ -26,11 +27,10 @@ export function publicPath(cid: string, file: Omit<Projection, 'object_key'>) {
   return uuid(cid) + '/' + uuid(file.media_generation) + '/' + uuid(file.id) + '.' + formats[file.mime].ext;
 }
 
-export type WithdrawnExport = {
-  generation: string;
-  restore(): Promise<void>;
-  retire(): Promise<void>;
-};
+export async function checkStorage(db: Pool | PoolClient, store: MediaStorage) {
+  const { rows: [instance] } = await db.query('SELECT id, NOT exports_enabled AND NOT EXISTS(SELECT FROM media) AS empty FROM media_installation');
+  await store.checkInstance(instance.id, instance.empty);
+}
 
 export interface MediaStorage {
   checkInstance(id: string, initialize: boolean): Promise<void>;
@@ -41,7 +41,11 @@ export interface MediaStorage {
   open(cid: string, key: string, range?: ByteRange): Promise<Readable>;
   delete(cid: string, key: string): Promise<void>;
   publish(cid: string, file: Projection): Promise<void>;
-  withdrawExports(cid: string, reversible?: boolean): Promise<WithdrawnExport | undefined>;
+  exportDirectory(cid: string, generation: string): string;
+  exportPointer(cid: string): Promise<string | undefined>;
+  withdrawExports(cid: string): Promise<void>;
+  linkExport(cid: string, target: string): Promise<void>;
+  removeExportGenerations(cid: string, generation?: string): Promise<void>;
   withdraw(cid: string, file?: Projection): Promise<void>;
   inventory(): Promise<string[]>;
   prune(cid: string, files: Projection[], visible: boolean): Promise<void>;
@@ -210,28 +214,28 @@ export class DiskMedia implements MediaStorage {
     }
   }
 
-  async withdrawExports(cid: string, reversible = false) {
-    const paths = exportPaths(this.root, uuid(cid));
-    const { pointer: live, generations } = paths;
-    // nginx serves only the live pointer. Keep its immutable generation
-    // until the session adapter has confirmed the transaction.
-    if (reversible) {
-      const target = await readlink(live).catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-      });
-      if (target) {
-        const generation = uuid(target.split('/').at(-1)!);
-        if (target !== paths.target(generation)) throw Error('Invalid export pointer');
-        await rm(live);
-        return {
-          generation,
-          restore: () => symlink(target, live),
-          retire: () => rm(paths.directory(generation), { recursive: true, force: true }),
-        };
-      }
+  exportDirectory(cid: string, generation: string) {
+    return exportPaths(this.root, uuid(cid)).directory(uuid(generation));
+  }
+
+  async exportPointer(cid: string) {
+    try { return await readlink(exportPaths(this.root, uuid(cid)).pointer); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
-    await rm(live, { force: true });
-    await rm(generations, { recursive: true, force: true });
+  }
+
+  async withdrawExports(cid: string) {
+    await rm(exportPaths(this.root, uuid(cid)).pointer, { force: true });
+  }
+
+  async linkExport(cid: string, target: string) {
+    await symlink(target, exportPaths(this.root, uuid(cid)).pointer);
+  }
+
+  async removeExportGenerations(cid: string, generation?: string) {
+    const paths = exportPaths(this.root, uuid(cid));
+    await rm(generation === undefined ? paths.generations : paths.directory(uuid(generation)), { recursive: true, force: true });
   }
 
   async withdraw(cid: string, file?: Projection) {

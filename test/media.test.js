@@ -1,4 +1,5 @@
 import { chromium } from 'playwright';
+import { exportWorker } from '../dist/export-worker.js';
 import { DiskMedia } from '../dist/media-storage.js';
 import { publishMedia, reconcileMedia } from '../dist/media-publication.js';
 import { randomUUID } from 'node:crypto';
@@ -531,10 +532,12 @@ test('losing authorization during replacement leaves the public URL, object and 
   const replace = entry + '/media/' + original.id + '/replace';
   const objects = join(root, 'objects', cid);
   const keys = await readdir(objects);
-  const exportDir = join(root, 'exports', 'generations', cid, randomUUID());
-  const archive = join(exportDir, 'entries.csv');
-  await mkdir(exportDir, { recursive: true });
-  await writeFile(archive, 'garden');
+  await owner.query('UPDATE collections SET published=false WHERE legacy_sgn=43');
+  assert.equal(await exportWorker(db, root)(), true);
+  const { rows: [saved] } = await owner.query('SELECT generation FROM exports WHERE collection_id=$1 AND actor_id IS NULL', [cid]);
+  const archive = join(root, 'exports/generations', cid, saved.generation, 'entries.csv');
+  const live = join(root, 'exports/live', cid, 'entries.csv');
+  const csv = await readFile(live);
 
   await owner.query('UPDATE collections SET require_site_grant=true WHERE legacy_sgn=42');
   const grant = { role: 'edit', scope: 'region', country: 'BR', region: 'BR-SP', site: '*' };
@@ -549,7 +552,8 @@ test('losing authorization during replacement leaves the public URL, object and 
     assert.equal(await link(), url);
     assert.equal((await form()).revision, '2');
     assert.deepEqual(await readdir(objects), keys);
-    assert.equal(await readFile(archive, 'utf8'), 'garden');
+    assert.deepEqual(await readFile(live), csv);
+    assert.deepEqual(await readFile(archive), csv);
     assert.deepEqual(Buffer.from(await (await fetch(nginx + url)).arrayBuffer()), png);
   }
 
@@ -558,6 +562,7 @@ test('losing authorization during replacement leaves the public URL, object and 
   assert.equal((await fetch(nginx + url)).status, 404);
   assert.equal((await fetch(nginx + await link())).status, 200);
   await assert.rejects(readFile(join(objects, original.object_key)), { code: 'ENOENT' });
+  await assert.rejects(readFile(live), { code: 'ENOENT' });
   await assert.rejects(readFile(archive), { code: 'ENOENT' });
 });
 

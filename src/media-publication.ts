@@ -1,12 +1,10 @@
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type { Withdraw } from './administration.js';
-import type { MediaStorage, Projection, WithdrawnExport } from './media-storage.js';
+import { checkStorage, type MediaStorage, type Projection } from './media-storage.js';
+import { withdrawExports, type WithdrawnExport } from './static-exports.js';
 
-export async function checkStorage(db: Pool | PoolClient, store: MediaStorage) {
-  const { rows: [instance] } = await db.query('SELECT id, NOT exports_enabled AND NOT EXISTS(SELECT FROM media) AS empty FROM media_installation');
-  await store.checkInstance(instance.id, instance.empty);
-}
+export { checkStorage };
 
 type Publication = { reconcile?: boolean; key?: string; restoreExport?: WithdrawnExport };
 
@@ -17,12 +15,6 @@ async function attachments(db: PoolClient, cid: string, eid?: string, { reconcil
     WHERE c.id=$1 AND ($2::uuid IS NULL OR e.id=$2) AND ($4::uuid IS NULL OR m.object_key=$4)
       AND (m.state='ready' OR ($3 AND m.state='damaged'))`, [cid, eid, reconcile, key]);
   return rows;
-}
-
-// Caller holds both the Collection row lock and the storage lock.
-export async function withdrawExports(db: PoolClient, store: MediaStorage, cid: string, reversible = false) {
-  await db.query('UPDATE exports SET generation=NULL, manifest=NULL WHERE collection_id=$1 AND actor_id IS NULL', [cid]);
-  return store.withdrawExports(cid, reversible);
 }
 
 export function withdrawal(store: MediaStorage | undefined, additional: Withdraw): Withdraw {
@@ -89,9 +81,7 @@ export async function publishMedia(pool: Pool, store: MediaStorage, cid: string,
         if (item?.visible) await store.publish(cid, file);
       }
       if (item?.visible && job.restoreExport && files.length) {
-        const current = await db.query(`SELECT FROM exports WHERE collection_id=$1 AND actor_id IS NULL
-          AND generation=$2`, [cid, job.restoreExport.generation]);
-        if (current.rowCount) await job.restoreExport.restore();
+        await job.restoreExport.restore(db);
       }
     });
     if (changed || restored) {
