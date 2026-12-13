@@ -31,3 +31,7 @@
 - `test/cutover.test.js` exercises CLI exit codes and counts. `test/exports.test.js` covers worker and nginx delivery, installation checks and failed commits. `test/media.test.js` exercises media reconciliation and withdrawal.
 
 `npm run check:ticket -- a9df861` passed typechecking and all 409 tests with no skips. Verification used disposable infrastructure only. Live cutover remains an operator task.
+
+Review added cases for a missing public job, a succeeded job with both publication fields cleared, and an uppercase alias alongside the canonical live link. The first two cases must rebuild and pass verification. The alias must disappear without invalidating the committed publication.
+
+The final `npm run check:ticket -- a9df861` passed typechecking and all 412 tests with no skips.

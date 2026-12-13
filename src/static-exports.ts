@@ -177,7 +177,9 @@ export async function reconcileExports(pool: Pool, root: string) {
   const ids = new Set([...await inventory(live), ...await inventory(generations)].filter(isUuid));
   const { rows } = await pool.query('SELECT id FROM public_collections');
   for (const item of rows) ids.add(item.id);
-  for (const cid of ids) {
+  for (const name of ids) {
+    // PostgreSQL folds UUID case. Lock the canonical Collection even for a stray disk alias.
+    const cid = name.toLowerCase();
     await transaction(pool, async db => {
       const { rows: [item] } = await db.query(`SELECT kind, content_revision,
         EXISTS(SELECT FROM public_alphabet WHERE collection_id=$1) AS alphabet,
@@ -185,7 +187,7 @@ export async function reconcileExports(pool: Pool, root: string) {
         FROM collections WHERE id=$1 FOR UPDATE`, [cid]);
       await store.exclusive(cid, async () => {
         await checkStorage(db, store);
-        if (!item?.visible) return store.withdrawExports(cid);
+        if (name !== cid || !item?.visible) return store.withdrawExports(name);
         const { rows: [saved] } = await db.query(`SELECT generation, manifest FROM exports
           WHERE collection_id=$1 AND actor_id IS NULL`, [cid]);
         const paths = exportPaths(root, cid);
@@ -198,10 +200,13 @@ export async function reconcileExports(pool: Pool, root: string) {
           await prune(paths.generations, saved.generation);
         } else {
           await store.withdrawExports(cid);
-          await db.query(`UPDATE exports SET status='queued', revision=$2, available_at=now(), attempts=0,
-            generation=NULL, manifest=NULL, progress=0, failure=NULL, lease=NULL, lease_until=NULL
-            WHERE collection_id=$1 AND actor_id IS NULL
-              AND (generation IS NOT NULL OR manifest IS NOT NULL OR status='succeeded')`, [cid, item.content_revision]);
+          // A restore can lose the job itself. Leave unpublished attempts and their leases alone.
+          await db.query(`INSERT INTO exports(collection_id, revision) VALUES ($1, $2)
+            ON CONFLICT (collection_id, actor_id, format) DO UPDATE SET
+              status='queued', revision=excluded.revision, available_at=now(), attempts=0,
+              generation=NULL, manifest=NULL, progress=0, failure=NULL, lease=NULL, lease_until=NULL
+            WHERE exports.generation IS NOT NULL OR exports.manifest IS NOT NULL OR exports.status='succeeded'`,
+            [cid, item.content_revision]);
         }
       });
     });

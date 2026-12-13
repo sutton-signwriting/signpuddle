@@ -46,6 +46,11 @@ async function assertLive(previous) {
   assert.deepEqual(JSON.parse(await readFile(join(live, 'manifest.json'))), previous.manifest);
 }
 
+async function assertWithdrawn() {
+  await assert.rejects(lstat(live), { code: 'ENOENT' });
+  await assert.rejects(lstat(join(root, 'exports/generations', cid)), { code: 'ENOENT' });
+}
+
 async function interruptRefresh(intervene) {
   await owner.query('UPDATE collections SET content_revision=2');
   const lock = await owner.connect();
@@ -197,7 +202,7 @@ for (const [fault, change] of [
   test('recovery rejects matching manifests with ' + fault, async () => {
     await work();
     await changeManifest(change);
-    await inspect(0);
+    await assertVerification({ expected: 1, verified: 0, unexpected: 0 });
     await reconcileExports(db, root);
     await assert.rejects(readlink(live), { code: 'ENOENT' });
     const result = await publication();
@@ -235,12 +240,12 @@ async function evidence() {
   return { rows, storage: await inventory(root) };
 }
 
-async function inspect(verified, expected = 1, unexpected = 0) {
+async function assertVerification(report) {
   const before = await evidence();
   const client = await db.connect();
   try {
     await client.query('BEGIN READ ONLY');
-    assert.deepEqual(await verifyPublication(client, root), { expected, verified, unexpected });
+    assert.deepEqual(await verifyPublication(client, root), report);
   } finally {
     await client.query('ROLLBACK');
     client.release();
@@ -254,11 +259,11 @@ for (const fault of ['missing', 'absolute']) {
     const saved = await publication();
     await rm(live);
     if (fault === 'absolute') await symlink(join(root, 'exports/generations', cid, saved.generation), live);
-    await inspect(0);
+    await assertVerification({ expected: 1, verified: 0, unexpected: 0 });
     await reconcileExports(db, root);
     await assertLive(saved);
     assert.deepEqual(await publication(), saved);
-    await inspect(1);
+    await assertVerification({ expected: 1, verified: 1, unexpected: 0 });
   });
 }
 
@@ -267,6 +272,8 @@ for (const [fault, damage] of [
   ['extra file', () => writeFile(join(live, 'extra'), 'unexpected')],
   ['manifest mismatch', () => writeFile(join(live, 'manifest.json'), '{}')],
   ['missing saved manifest', () => owner.query('UPDATE exports SET manifest=NULL WHERE collection_id=$1', [cid])],
+  ['missing publication metadata', () => owner.query('UPDATE exports SET generation=NULL, manifest=NULL WHERE collection_id=$1', [cid])],
+  ['missing public job', () => owner.query('DELETE FROM exports WHERE collection_id=$1', [cid])],
   ['same-size corruption', async () => {
     const path = join(live, 'entries.json');
     const bytes = await readFile(path);
@@ -282,18 +289,18 @@ for (const [fault, damage] of [
   test(fault + ' blocks cutover until reconciliation and rebuild', async () => {
     await work();
     await damage();
-    await inspect(0);
+    await assertVerification({ expected: 1, verified: 0, unexpected: 0 });
     await reconcileExports(db, root);
-    await assert.rejects(lstat(live), { code: 'ENOENT' });
-    await assert.rejects(lstat(join(root, 'exports/generations', cid)), { code: 'ENOENT' });
+    await assertWithdrawn();
     const job = await publication();
+    assert.ok(job);
     assert.equal(job.status, 'queued');
     assert.equal(job.generation, null);
     assert.equal(job.manifest, null);
     assert.equal(job.attempts, 0);
     assert.equal(job.progress, 0);
     await work();
-    await inspect(1);
+    await assertVerification({ expected: 1, verified: 1, unexpected: 0 });
   });
 }
 
@@ -306,12 +313,11 @@ for (const [state, hide] of [
   test(state + ' Collection is unexpected at cutover and withdrawn without a rebuild', async () => {
     await work();
     await owner.query(hide);
-    await inspect(0, 0, 1);
+    await assertVerification({ expected: 0, verified: 0, unexpected: 1 });
     await reconcileExports(db, root);
-    await assert.rejects(lstat(live), { code: 'ENOENT' });
-    await assert.rejects(lstat(join(root, 'exports/generations', cid)), { code: 'ENOENT' });
+    await assertWithdrawn();
     assert.equal(await publication(), undefined);
-    await inspect(0, 0);
+    await assertVerification({ expected: 0, verified: 0, unexpected: 0 });
   });
 }
 
@@ -334,12 +340,12 @@ test('a failed switch commit leaves evidence for cutover and a recoverable pendi
   assert.deepEqual(pending.manifest, saved.manifest);
   assert.equal(JSON.parse(await readFile(join(live, 'manifest.json'))).revision, 2);
   assert.deepEqual(await inventory(join(generations, saved.generation)), original);
-  await inspect(0);
+  await assertVerification({ expected: 1, verified: 0, unexpected: 0 });
   await reconcileExports(db, root);
   await assertLive(saved);
   assert.deepEqual(await readdir(generations), [saved.generation]);
   assert.deepEqual(await publication(), pending);
-  await inspect(0);
+  await assertVerification({ expected: 1, verified: 0, unexpected: 0 });
 });
 
 test('unreadable bytes stop verification and reconciliation without withdrawal', {
@@ -384,9 +390,25 @@ test('reconciliation expires private downloads and cleans only abandoned tempora
   for (const path of [download, old, fresh]) await writeFile(path, 'fixture');
   await utimes(old, 1, 1);
   await writeFile(join(root, 'exports/live', 'unknown'), 'unexpected');
-  await inspect(1, 1, 1);
+  await assertVerification({ expected: 1, verified: 1, unexpected: 1 });
   await reconcileExports(db, root);
   for (const path of [download, old]) await assert.rejects(lstat(path), { code: 'ENOENT' });
   assert.equal(await readFile(fresh, 'utf8'), 'fixture');
   assert.equal((await owner.query('SELECT FROM exports WHERE actor_id IS NOT NULL')).rowCount, 0);
+});
+
+test('an uppercase alias cannot invalidate the committed lowercase publication', async () => {
+  const id = 'aaaaaaaa-0000-4000-8000-000000000001';
+  await owner.query('UPDATE collections SET published=false WHERE id=$1', [cid]);
+  await owner.query(`UPDATE collections SET id=$1, published=true WHERE legacy_sgn=43`, [id]);
+  await work();
+  const pointer = join(root, 'exports/live', id);
+  const alias = join(root, 'exports/live', id.toUpperCase());
+  const target = await readlink(pointer);
+  await symlink(target, alias);
+  await assertVerification({ expected: 1, verified: 1, unexpected: 1 });
+  await reconcileExports(db, root);
+  assert.equal(await readlink(pointer), target);
+  await assert.rejects(lstat(alias), { code: 'ENOENT' });
+  await assertVerification({ expected: 1, verified: 1, unexpected: 0 });
 });
