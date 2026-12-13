@@ -6,6 +6,8 @@
 
 **Status:** ready-for-human
 
+**Model used:** `gpt-6.3-astra` (reasoning effort: high, `-p astra` — deployment hardening, runtime grants, and isolated Debian 13 staging rehearsal)
+
 **Model tier recommendation:** astra-high
 
 **Spec:** [Nexus deployment](../../../docs/spec.md#nexus-deployment)
