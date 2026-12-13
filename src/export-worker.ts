@@ -4,7 +4,7 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import { chmod, lstat, mkdir, readdir, readFile, readlink, rename, rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { entries, mappings, type Format } from './export-data.js';
 import { isUuid } from './collections.js';
 import { checkStorage } from './media-publication.js';
@@ -210,6 +210,29 @@ async function complete(dir: string, manifest: { files: Record<string, FileInfo>
   } catch {
     return false;
   }
+}
+
+// Offline, with writers stopped. Unlike reconciliation, never repair or requeue.
+export async function verifyPublication(db: PoolClient, root: string) {
+  const live = join(root, 'exports/live');
+  const pointers = new Set(await inventory(live));
+  const { rows } = await db.query(`SELECT c.id, c.kind, c.content_revision, x.status,
+      x.revision, x.generation, x.manifest,
+      EXISTS(SELECT FROM public_alphabet WHERE collection_id=c.id) AS alphabet
+    FROM collections c LEFT JOIN exports x ON x.collection_id=c.id AND x.actor_id IS NULL
+    WHERE c.published AND c.public_level=1 AND c.archived_at IS NULL`);
+  let verified = 0;
+  for (const item of rows) {
+    const { id, content_revision, generation, manifest } = item;
+    if (!pointers.delete(id) || item.status !== 'succeeded' || item.revision !== content_revision ||
+        !generation || manifest?.version !== 1 || manifest.collection !== id || manifest.revision !== content_revision ||
+        !manifest.files?.['entries.csv'] || !manifest.files['entries.json'] ||
+        !!manifest.files['dictionary.json'] !== (item.kind === 'dictionary') ||
+        !!manifest.files['alphabet.json'] !== item.alphabet) continue;
+    const target = '../generations/' + id + '/' + generation;
+    if (await readlink(join(live, id)) === target && await complete(join(live, target), manifest)) verified++;
+  }
+  return { expected: rows.length, verified, unexpected: pointers.size };
 }
 
 // Run after a restart or restore and periodically alongside media reconciliation.

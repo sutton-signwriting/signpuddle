@@ -6,7 +6,8 @@ Clean TypeScript/Node.js + PostgreSQL rewrite of legacy PHP SignPuddle 2.0 (`sig
 - Domain vocabulary lives in `GLOSSARY.md`.
 - Public staging target: `test.signpuddle.org` (paired with `login-test.signwriting.org` on Nexus).
 
-For a release, follow [Nexus deployment](#nexus-deployment).
+For a release, follow [Nexus deployment](#nexus-deployment). Use the separate
+[production cutover](#production-cutover) procedure for the legacy switch.
 
 ## Local development
 
@@ -1007,7 +1008,8 @@ or backup contents in a ticket.
 
 Rehearse on an isolated, network-restricted PostgreSQL 17 cluster with no
 outbound Login, telemetry, timers or public ingress. Use a backup taken after
-migration 019. Recreate the four role names with fresh credentials and create
+migration 019. Recreate the four role names with fresh credentials and any additional grant
+recipients such as `signpuddle_import` (NOLOGIN for restore). Create
 an empty `signpuddle_test_restore` owned by `signpuddle_test_owner`. Verify
 the archive and media checksums before extraction. Set PGHOST, PGPORT and
 PGPASSFILE for this isolated cluster only. Run from the matching release.
@@ -1031,3 +1033,170 @@ Keep the copy offline on any failure. For actual recovery retire old credentials
 with Login, replace the renewal key, reconcile accepted writes and outstanding
 reports, reapply runtime grants on the matched database and require fresh
 sign-in before allowing writes. Never point a live service at the rehearsal.
+
+## Production cutover
+
+**Hold production until [ticket 24](.scratch/signpuddle/issues/24-rehearse-and-cut-over-production.md)
+has live evidence and a recorded 302 decision.** Keep separate decisions for
+the freeze window, opening writes, 301 and retiring jobs. Record UTC times,
+release and configuration revisions, aggregate totals, synthetic route samples
+and operator approval references. Keep snapshots, identities, credentials,
+raw logs and detailed reconciliation outside the tracker and checkout.
+
+Rehearse locally with the [test prerequisites](#local-development).
+
+```sh
+npm run build
+node --test --test-concurrency=1 test/cutover.test.js test/bookmarks.test.js \
+  test/exports.test.js test/legacy-claims.test.js test/nexus*.test.js
+```
+
+### Evidence required before scheduling
+
+1. Complete [Nexus staging](#synthetic-staging-smoke), including Access,
+   restart, signer overlap, logout, telemetry correction, isolated outage
+   recovery and restore. With Login, close [the claim handoff](#proposed-login-handoff).
+   Use different synthetic pending grants for password, email and reviewed
+   conflict. Observe denial before proof, the intended Collection and level
+   after delivery, the audit, denial to the other account and safe backfill
+   after revocation. Stop if any link is inferred or delivery is unavailable.
+2. Rehearse the signbank.org include on an isolated staging virtual host
+   behind Access, pointing only to the staging resolver. Verify old PHP
+   search parameter names with the legacy operator. Repeat the GET and HEAD
+   matrix in test/bookmarks.test.js for **each** prefix. Check one hop,
+   exact origin, locale, Collection, Entry, search and tools, plus 404 for
+   missing, duplicate, ambiguous and private targets. Fetch the destinations.
+3. Round-trip synthetic public and private CSV and JSON through export,
+   import preview, approval and download. Compare counts, ordered terms,
+   FSW and media references. Check manifest sizes and SHA-256, private
+   no-store, anonymous and revoked denial, and withdrawal of stale public
+   files. Load dictionary and alphabet in SignMaker and select an alternate.
+   Record the source of each alphabet mapping. The SQLite snapshot has no
+   alphabet table. Populate and verify mappings separately before publication.
+4. Repeat [host checks](#host-checks-and-monitoring) using the production
+   column, including ports 3180, 3100 and 5432, `@production` units, the
+   `signpuddle` database, `svc-signpuddle` and both read-only projections.
+   Verify distinct credentials and key custody, Login issuer, client, site,
+   callback, logout, renewal, claim and activity registrations with Login.
+   Verify a production backup restored in isolation using the production
+   role names and `deploy/restore production`. Check capacity for both
+   snapshots, builds and rollback. Keep production ingress closed.
+
+### Consumer inventory and rollback path
+
+Confirm each producer, mirror and reader with its owner. Record the last
+successful run, replacement URL or disposition, freshness target, comparison
+result, rollback command reference and acceptance. Unidentified readers or
+missing replacements block the switch.
+
+| Legacy workflow | Evidence to obtain |
+| --- | --- |
+| `daily-swserver.sh` public fetch, `swserver_data/swserver.db`, per-Puddle `sgn<N>.db` and `ui<N>.db`, `signpuddle.net/data/` mirror | Verify index, reference data and UI Catalog consumers individually. Move Entry readers to versioned CSV/JSON. Keep independent reference data such as `iswa.sql3` available. |
+| Packed `data/spml/{sgn,ui}<N>.spml` | Verify archive and downstream readers, conversion of terms and signs, and UI locale mapping. No SPML writer ships here. |
+| `daily-dict.sh` and `daily-alpha.sh` producing `dictionary-<code>.js` and `alphabet-<code>.js` | Map each code to a Collection, verify the corresponding public JSON feed and ordered alternatives in the actual client. |
+
+Even 302 can break the nightly fetch. Preserve the old vhost, scripts,
+scheduler settings, input tree and last good outputs separately. Point a
+copy of the job at a private read-only legacy origin outside the redirect
+include with redirects disabled. Require the expected bytes and parseable
+records before replacing any output. Run into scratch storage, compare
+counts and checksums and verify the mirror. On staging interrupt the public
+fetch, confirm no partial overwrite and repeat through the independent
+origin. Keep this path usable throughout rollback. Never test an outage
+against production or modify legacy backups.
+
+### Freeze and final import
+
+1. Name the responsible operators, window, stop thresholds, observation
+   interval and rollback owner. Obtain permission for the freeze. Put legacy
+   PHP and every alias into maintenance, including GET-based writes. Stop
+   legacy writers and scheduled mutations, drain requests, confirm no new
+   changes and take a consistent final snapshot with an independent source
+   inventory. Keep the original immutable.
+2. In the [release procedure](#release-and-rollback), render the canonical
+   origin with `deploy/nginx/render "$instance" --freeze`. Check the command
+   succeeded before installation. Run `nginx -t`, reload and drain old workers.
+   Verify dynamic POST returns 503 with no-store and GET health returns 200.
+   This blocks **all** dynamic non-GET/HEAD requests, including browser
+   logout. Loopback, session activity, workers and timers remain independent.
+   Keep ingress restricted, stop timers, web, worker and other writers,
+   check for active transactions and take a matched database and storage
+   backup. Never run an import against a publicly serving instance.
+3. Use [offline migration](#offline-legacy-migration) with the current
+   `db/import-grants.sql`, the instance service account for file ownership,
+   and a dedicated import login in protected configuration. Confirm the
+   database, storage and final six-table snapshot before applying. Stop at
+   every error or unexpected count. Compare the plan to the source inventory.
+
+```sh
+set -eu
+npm run --silent signpuddle-import -- --dry-run --snapshot "$SNAPSHOT"
+# After reviewing the plan, apply the full snapshot. Checkpoints select the delta.
+npm run --silent signpuddle-import -- --apply --snapshot "$SNAPSHOT"
+npm run --silent signpuddle-import -- --reconcile --snapshot "$SNAPSHOT"
+```
+
+4. Resolve omissions, policy review and conflicts before proceeding.
+   After interruption use `--resume` on the same snapshot and reconcile again.
+   Check no queued or running imports can apply. Start the instance's
+   reconciliation service and then its worker to publish. Drain exports,
+   stop the worker, rerun reconciliation and inspect queues again. A repair
+   can requeue a build. Repeat until current. With writers still stopped run
+
+```sh
+npm run --silent signpuddle-import -- --cutover --snapshot "$SNAPSHOT"
+```
+
+This read-only **initial migration** check requires the full snapshot and
+initialized MEDIA_ROOT. It repeats reconciliation, checks the installation,
+requires nonempty Collections, Entries and public exports, and rejects
+unreviewed policy, missing or changed data, unverified originals and Entries
+outside the legacy numbering scheme (including tombstones). It verifies live
+pointers, successful current revisions, manifests, expected formats and file
+digests for every public Collection. Unexpected live exports also block.
+Exit 1 indicates an operational failure and 2 a failed comparison. On zero
+still match every total, including pending grants, against the independent
+inventory. Check media through nginx, review jobs and verify claim backfill.
+Save a matched baseline before opening writes. The check cannot authorize
+routing or detect data omitted from both inputs.
+
+### Burn-in, rollback and permanent redirects
+
+- **302 decision.** Start web behind the freeze with
+  `LEGACY_REDIRECT_STATUS=302` in production web.env. Smoke both origins
+  privately, including the [bookmark include](#legacy-bookmarks-on-signbankorg),
+  sign-in, private denial, representative searches, files and job fallback.
+  Obtain the recorded 302 approval. Open canonical reads first, activate
+  only the five prefixes, validate nginx and reload. Check public 302,
+  no-store and canonical 200 again. Keep legacy writes closed. Only after
+  explicit write release, render without `--freeze`, validate and reload,
+  restart worker and timers and confirm an authorized synthetic write,
+  its publication and withdrawal.
+- **Watch.** Compare the [operational checks](#host-checks-and-monitoring)
+  to the pre-switch baseline at activation and throughout the agreed window.
+  Include a full export, nightly consumer and telemetry cycle. Stop on access
+  leakage, unexpected permanent or broken destinations, reconciliation drift,
+  unavailable Login or storage, stale files, stalled jobs or lost rollback
+  capability. Investigate spikes in misses, denials and errors against the
+  agreed thresholds. Record each go, hold or rollback decision.
+- **Rollback.** Reapply the freeze, drain and stop writers, capture the
+  post-switch database, files and outstanding jobs. Restore the prior
+  signbank.org configuration read-only and a compatible canonical release.
+  Keep canonical links working. Resume required jobs from the independent
+  path with verified inputs. Compare pre-open and post-freeze copies in
+  isolation by stable keys, revisions and checksums. Include new, changed
+  and deleted Entries, terms, drafts, media, policies, grants, claim events,
+  queued approvals and pending telemetry. Use audit events to cross-check.
+  Preserve the newer database where compatible. Otherwise reconcile each
+  change into the chosen authoritative store with its owner and validate
+  access, counts, files, exports and reports again. No automatic reverse
+  importer exists. Keep both sides write-closed on any unresolved change.
+  Never restore the baseline over accepted writes or infer safety from
+  `additionalEntries` alone. Reopen only one writer after sign-off.
+- **301 decision.** After successful burn-in obtain a separate dated approval
+  against the reviewed release and results. Only then change production
+  web.env to `LEGACY_REDIRECT_STATUS=301`, restart web and repeat the matrix
+  and monitoring. Reverting configuration cannot recall cached redirects.
+  Maintain canonical targets through future rollbacks. Retire each superseded
+  schedule separately after verified reader migration and owner approval.
+  Retain the recovery copy and check the next expected refresh.

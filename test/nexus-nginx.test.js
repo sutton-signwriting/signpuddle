@@ -12,7 +12,8 @@ test('Tunnel origins isolate projections, gate staging, rewrite forwarding and d
   const entry = '/' + uuid + '/entries.json';
   let config = '';
   for (const instance of ['production', 'staging']) {
-    const server = execFileSync('deploy/nginx/render', [instance], { encoding: 'utf8' });
+    const options = instance === 'production' ? ['--freeze'] : [];
+    const server = execFileSync('deploy/nginx/render', [instance, ...options], { encoding: 'utf8' });
     // Only Docker's network namespace gets a bridge listener for the test client.
     config += server.replace('listen 127.0.0.1:', 'set_real_ip_from 172.16.0.0/12; listen ');
     for (const path of ['/public' + media, '/exports/live' + entry]) {
@@ -43,6 +44,13 @@ test('Tunnel origins isolate projections, gate staging, rewrite forwarding and d
       forwarded: 'for=wrong', 'x-real-ip': 'wrong', origin: 'https://' + host,
       cookie: 'CF_Authorization=gate; __Host-signpuddle=abc; __Host-signpuddle-login=xyz',
     };
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      const response = await fetch(base + '/en/collections/new', {
+        method, headers: { ...headers, 'cf-access-jwt-assertion': 'synthetic' },
+      });
+      assert.equal(response.status, stage ? 200 : 503);
+      if (!stage) assert.equal(response.headers.get('cache-control'), 'no-store');
+    }
     for (const path of paths) {
       if (stage) assert.equal((await fetch(base + path, { headers })).status, 403);
       const response = await fetch(base + path, {
