@@ -8,13 +8,13 @@ import type { Challenge } from './auth.js';
 import { locales, uiContext } from './catalogs/v1/index.js';
 import { isUuid } from './collections.js';
 import { prepareTarget, type Target } from './drafts.js';
-import { lockCollection } from './write-auth.js';
+import { preflightCollection, writeCollection } from './write-auth.js';
 import { formats, publicPath, type MediaStorage, type Mime, type Projection, type Staged } from './media-storage.js';
 import { checkStorage, publishMedia, withdrawExports } from './media-publication.js';
 import { upload } from './media-upload.js';
 import { levels } from './policy.js';
-import { checkAuthority, recordChange } from './publication.js';
-import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type Authority, type SessionStore } from './session-store.js';
+import { recordChange } from './publication.js';
+import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type SessionStore } from './session-store.js';
 
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 const route = '/:locale/collections/:cid/entries/:eid/media';
@@ -40,11 +40,13 @@ export async function attachments(db: Pool, cid: string, eid: string, actor?: st
 
 type MediaTarget = Target & { mid?: string };
 
-async function authorize(db: PoolClient, target: MediaTarget) {
-  const item = await lockCollection(db, target.owner, target.cid, 'add', target.eid);
+type MediaSnapshot = { role: 'add' | 'edit'; revision: number; prior?: Projection };
+
+async function prepareMedia(db: PoolClient, target: MediaTarget, before?: MediaSnapshot): Promise<MediaSnapshot> {
   const { entry } = await prepareTarget(db, target);
   const initial = !target.mid && initialAttachment(entry.created_by === target.owner, entry.revision);
-  requireLevel(item, initial ? levels.add : levels.edit);
+  const role = initial ? 'add' : 'edit';
+  if (before && (entry.revision !== before.revision || role !== before.role)) throw new AdminError(409);
   let prior: Projection | undefined;
   if (target.mid) {
     const result = await db.query<Projection>(`SELECT m.id, m.mime, m.object_key, c.media_generation
@@ -52,18 +54,18 @@ async function authorize(db: PoolClient, target: MediaTarget) {
       WHERE m.id=$1 AND m.entry_id=$2 AND m.state='ready' FOR UPDATE OF m`, [target.mid, target.eid]);
     prior = result.rows[0];
     if (!prior) throw new AdminError(404);
+    if (before && prior.object_key !== before.prior?.object_key) throw new AdminError(409);
   }
-  return { item, prior, revision: entry.revision, role: initial ? 'add' as const : 'edit' as const };
+  return { prior, revision: entry.revision, role };
 }
 
 async function changeMedia(db: PoolClient, store: MediaStorage, target: MediaTarget,
-  current: Awaited<ReturnType<typeof authorize>>, file?: Staged) {
+  visible: boolean, prior?: Projection, file?: Staged) {
   const { cid, eid, owner } = target;
-  const { prior, item } = current;
   await checkStorage(db, store);
   await store.exclusive(cid, async () => {
     if (file) await store.put(cid, file.key);
-    if (prior && item.public_level) {
+    if (prior && visible) {
       await withdrawExports(db, store, cid);
       await store.withdraw(cid, prior);
     }
@@ -126,36 +128,40 @@ export function mediaRoutes(db: Pool, store: MediaStorage, login: { origin: stri
     const context = uiContext(locale);
     const { t } = context;
     const csrf = sessions.csrfToken(req);
-    let actor, file: Staged | undefined;
+    let actor;
     try {
       if (!csrf || req.get('origin') !== login.origin) throw new AdminError(403);
       actor = await sessions.use(req);
       if (!actor) throw new SessionEnded();
       if (!actor.id) throw new AuthorizationRequired();
       const target = { cid, eid, mid, owner: actor.id };
-      const before = await sessions.write(actor, 'ordinary', client => authorize(client, target));
-      const reauthorize = async (client: PoolClient, authority: Authority) => {
-        const current = await authorize(client, target);
-        checkAuthority(before.item, current.item, authority, current.role);
-        if (current.revision !== before.revision) throw new AdminError(409);
-        return current;
-      };
-      if (!deleting && before.item.require_site_grant) await sessions.write(actor, 'site', reauthorize);
+      const { item, prepared: before } = await preflightCollection(sessions, actor, target,
+        mid ? 'edit' : 'add', prepareMedia);
+      requireLevel(item, levels[before.role]);
+      const prepare = (db: PoolClient) => prepareMedia(db, target, before);
+      if (!deleting && item.require_site_grant) {
+        await preflightCollection(sessions, actor, target, before.role, prepare, item);
+      }
       if (deleting) {
         const parse = urlencoded({ extended: false, limit: '1kb' });
         await new Promise<void>((resolve, reject) => parse(req, res, error =>
           error ? reject(new AdminError(error.status === 413 ? 413 : 422)) : resolve()));
         if (req.body?.csrf !== csrf || req.body.confirm !== 'yes') throw new AdminError(403);
         if (req.body.revision !== String(before.revision)) throw new AdminError(409);
-      } else file = await upload(req, store, csrf, before.revision);
-      const check = deleting ? 'privileged' : before.item.require_site_grant ? 'site' : 'ordinary';
-      await sessions.write(actor, check, async (client, authority, recheck) => {
-        const current = await reauthorize(client, authority);
-        await recheck();
-        await changeMedia(client, store, target, current, file);
-      });
-      if (before.prior) await store.delete(cid, before.prior.object_key);
-      if (file && before.item.public_level) await publishMedia(db, store, cid, { key: file.key });
+      }
+      const file = deleting ? undefined : await upload(req, store, csrf, before.revision);
+      const access = deleting ? { role: 'edit', privileged: true } as const : { role: before.role };
+      const { prior, visible } = await writeCollection(sessions, actor, {
+        target, previous: item, ...access,
+        prepare: ({ db }) => prepare(db),
+        async commit({ db, item, prepared: { prior } }) {
+          const visible = !!item.public_level;
+          await changeMedia(db, store, target, visible, prior, file);
+          return { prior, visible };
+        },
+      }).finally(() => file && store.discard(file.key));
+      if (prior) await store.delete(cid, prior.object_key);
+      if (file && visible) await publishMedia(db, store, cid, { key: file.key });
       res.redirect(303, path);
     } catch (error) {
       if (actor && error instanceof ConfirmationRequired) return start(res, path, 'step-up', actor.sessionId);
@@ -169,8 +175,6 @@ export function mediaRoutes(db: Pool, store: MediaStorage, login: { origin: stri
         ...context, message: messages[status] ?? t.unavailable, signIn: status === 401 && '/auth/sign-in',
         retry: status !== 404 && path,
       }));
-    } finally {
-      if (file) await store.discard(file.key);
     }
   });
   return routes;

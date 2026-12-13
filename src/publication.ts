@@ -1,9 +1,8 @@
 import type { PoolClient } from 'pg';
-import { covers } from './policy.js';
-import type { Actor, Authority, SessionStore } from './session-store.js';
+import type { Actor, SessionStore } from './session-store.js';
 import { AdminError, type CollectionPolicySnapshot, type Withdraw } from './administration.js';
 import { prepareTarget, writerRole, type Draft, type Fields, type Target } from './drafts.js';
-import { checkPolicyDrift, preflightCollection, writeCollection } from './write-auth.js';
+import { preflightCollection, writeCollection } from './write-auth.js';
 import { parseTerms } from './term-lines.js';
 import { canonical } from './signwriting.js';
 
@@ -43,11 +42,6 @@ export async function recordChange(db: PoolClient, target: Target, entry: { id: 
   await db.query('UPDATE collections SET content_revision=content_revision+1 WHERE id=$1', [target.cid]);
   await db.query(`INSERT INTO audit_events (actor_id, collection_id, action, revision, new_policy)
     VALUES ($1,$2,$3,$4,$5)`, [target.owner, target.cid, action, entry.revision, { entry_id: entry.id }]);
-}
-
-export function checkAuthority(previous: CollectionPolicySnapshot, item: CollectionPolicySnapshot, authority: Authority, role: 'add' | 'edit' | 'manage') {
-  checkPolicyDrift(previous, item);
-  if (item.require_site_grant && !covers(authority.grants, role, item)) throw new AdminError(403);
 }
 
 export async function publish(sessions: SessionStore, actor: Actor, target: Target, saved: Draft, snapshot?: CollectionPolicySnapshot) {

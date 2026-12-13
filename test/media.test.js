@@ -199,6 +199,9 @@ test('replacement, attachment removal and Entry deletion withdraw obsolete publi
   assert.deepEqual(Buffer.from(await (await fetch(nginx + second)).arrayBuffer()), gif);
   const fields = await form();
   const remove = action(second, 'delete');
+  assert.equal((await post(remove, fields)).status, 403);
+  assert.equal((await post(remove, { ...fields, revision: '2', confirm: 'yes' })).status, 409);
+  assert.equal((await fetch(nginx + second)).status, 200);
   assert.equal((await post(remove, { ...fields, confirm: 'yes' })).status, 303);
   assert.equal((await fetch(nginx + second)).status, 404);
   assert.equal(await link(), undefined);
@@ -446,7 +449,7 @@ test('nginx supports seeking and HEAD on a published MP4 linked from an anonymou
   assert.equal((await fetch(nginx + url, { headers: { range: 'bytes=0-2' } })).status, 404);
 });
 
-test('an interrupted multipart request clears partial staging bytes', async () => {
+async function duringUpload(path, change) {
   const { request } = await import('node:https');
   const { setTimeout: delay } = await import('node:timers/promises');
   const fields = await form();
@@ -455,7 +458,7 @@ test('an interrupted multipart request clears partial staging bytes', async () =
     throw error;
   });
   const original = await stages();
-  const req = request(origin + entry + '/media', {
+  const req = request(origin + path, {
     method: 'POST', headers: { origin, cookie, 'content-type': 'multipart/form-data; boundary=synthetic' },
   });
   req.on('error', () => {});
@@ -463,12 +466,107 @@ test('an interrupted multipart request clears partial staging bytes', async () =
     req.write('--synthetic\r\nContent-Disposition: form-data; name="' + name + '"\r\n\r\n' + value + '\r\n');
   }
   req.write('--synthetic\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n');
-  req.write(Buffer.alloc(65536));
+  req.write(change ? png : Buffer.alloc(65536));
+  let status;
   try {
     for (let n = 0; n < 100 && (await stages()).length === original.length; n++) await delay(20);
     assert.equal((await stages()).length, original.length + 1);
+    if (change) {
+      await change();
+      status = await new Promise((resolve, reject) => {
+        req.once('error', reject);
+        req.once('response', res => {
+          res.resume();
+          resolve(res.statusCode);
+        });
+        req.end('\r\n--synthetic--\r\n');
+      });
+    }
   } finally { req.destroy(); }
   for (let n = 0; n < 100 && (await stages()).length !== original.length; n++) await delay(20);
   assert.deepEqual(await stages(), original);
+  return status;
+}
+
+test('an interrupted multipart request clears partial staging bytes', async () => {
+  await duringUpload(entry + '/media');
   assert.equal(await link(), undefined);
+});
+
+test('an Entry edit during the creator’s initial upload conflicts before it can become a later attachment', async () => {
+  await owner.query('UPDATE collection_grants SET level=2');
+  await owner.query('UPDATE entries SET created_by=(SELECT principal_id FROM collection_grants)');
+  const status = await duringUpload(entry + '/media', async () => {
+    await owner.query('SELECT id FROM collections FOR UPDATE NOWAIT');
+    await owner.query('SELECT id FROM entries FOR UPDATE NOWAIT');
+    await owner.query('UPDATE entries SET revision=2');
+  });
+  assert.equal(status, 409);
+  assert.deepEqual((await owner.query('SELECT revision FROM entries')).rows, [{ revision: 2 }]);
+  assert.equal(await link(), undefined);
+});
+
+test('the initial attachment exception is checked again even without a revision change', async () => {
+  await owner.query('UPDATE entries SET created_by=(SELECT principal_id FROM collection_grants)');
+  assert.equal(await duringUpload(entry + '/media', () => owner.query('UPDATE entries SET created_by=NULL')), 409);
+  assert.equal(await link(), undefined);
+});
+
+test('replacement rejects a changed attachment object even at the same Entry revision', async () => {
+  assert.equal((await upload()).status, 303);
+  const path = await link();
+  const key = randomUUID();
+  const status = await duringUpload(path + '/replace', () => owner.query('UPDATE media SET object_key=$1', [key]));
+  assert.equal(status, 409);
+  assert.deepEqual((await owner.query('SELECT object_key FROM media')).rows, [{ object_key: key }]);
+  assert.equal((await form()).revision, '2');
+});
+
+test('losing authorization during replacement leaves the public URL, object and export available', async t => {
+  await owner.query('UPDATE collections SET public_level=1 WHERE legacy_sgn=42');
+  assert.equal((await upload()).status, 303);
+  const nginx = await proxy(t);
+  const url = await link();
+  const { rows: [original] } = await owner.query('SELECT id, object_key FROM media');
+  const replace = entry + '/media/' + original.id + '/replace';
+  const objects = join(root, 'objects', cid);
+  const keys = await readdir(objects);
+  const exportDir = join(root, 'exports', 'generations', cid, randomUUID());
+  const archive = join(exportDir, 'entries.csv');
+  await mkdir(exportDir, { recursive: true });
+  await writeFile(archive, 'garden');
+
+  await owner.query('UPDATE collections SET require_site_grant=true WHERE legacy_sgn=42');
+  const grant = { role: 'edit', scope: 'region', country: 'BR', region: 'BR-SP', site: '*' };
+  provider.response.profile = { site_grants: [grant] };
+  t.after(() => { delete provider.response.profile; });
+  for (const [status, change] of [
+    [403, () => { provider.response.profile.site_grants = [{ ...grant, role: 'add' }]; }],
+    [409, () => owner.query("UPDATE collections SET region='BR-RJ' WHERE legacy_sgn=42")],
+  ]) {
+    provider.response.profile.site_grants = [grant];
+    assert.equal(await duringUpload(replace, change), status);
+    assert.equal(await link(), url);
+    assert.equal((await form()).revision, '2');
+    assert.deepEqual(await readdir(objects), keys);
+    assert.equal(await readFile(archive, 'utf8'), 'garden');
+    assert.deepEqual(Buffer.from(await (await fetch(nginx + url)).arrayBuffer()), png);
+  }
+
+  provider.response.profile.site_grants = [{ ...grant, region: 'BR-RJ' }];
+  assert.equal((await upload(sample('gif'), 'revised.gif', 'image/gif', replace)).status, 303);
+  assert.equal((await fetch(nginx + url)).status, 404);
+  assert.equal((await fetch(nginx + await link())).status, 200);
+  await assert.rejects(readFile(join(objects, original.object_key)), { code: 'ENOENT' });
+  await assert.rejects(readFile(archive), { code: 'ENOENT' });
+});
+
+test('a viewer gets 404 for a missing attachment and 403 for a forbidden change', async () => {
+  assert.equal((await upload()).status, 303);
+  const path = await link();
+  const fields = { ...await form(), confirm: 'yes' };
+  await owner.query('UPDATE collection_grants SET level=1');
+  assert.equal((await post(entry + '/media/' + randomUUID() + '/delete', fields)).status, 404);
+  assert.equal((await post(path + '/delete', fields)).status, 403);
+  assert.equal((await get(path)).status, 200);
 });

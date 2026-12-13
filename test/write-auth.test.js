@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import express from 'express';
 import { before, beforeEach, test } from 'node:test';
 import { Pool } from 'pg';
 import { administer, changeGrant, loadPolicy } from '../dist/administration.js';
 import { deposit, fields, issueForm, saveDraft, selectVersion } from '../dist/drafts.js';
+import { mediaRoutes } from '../dist/media.js';
+import { DiskMedia } from '../dist/media-storage.js';
 import { deleteEntry, publish } from '../dist/publication.js';
 import { ConfirmationRequired, SessionEnded, SessionStore } from '../dist/session-store.js';
 import { writeCollection } from '../dist/write-auth.js';
+import { httpsFixture } from '../support/login.js';
+import { sample } from '../support/media.js';
 import { startDatabase } from '../support/service.js';
 
 const actor = { id: randomUUID(), sessionId: randomUUID() };
@@ -398,4 +406,69 @@ test('an Entry removed during authorization stays missing even without the requi
   const remove = () => deleteEntry(sessions, actor, { ...target, eid }, item, '1', async () => sessions.events.push('withdraw'));
   await assert.rejects(whileLocked('collections', remove, 'UPDATE entries SET deleted_at=now()'), { status: 404 });
   assert.deepEqual(sessions.events, []);
+});
+
+test('media replacement and confirmed removal keep the original when the final recheck expires', async t => {
+  const { eid } = await restrictedEntry();
+  await db.query('UPDATE collection_grants SET level=3');
+  sessions.authority.grants = [{ ...regional, role: 'edit' }];
+  sessions.use = async () => actor;
+  sessions.csrfToken = () => 'csrf';
+  sessions.write = function(who, check, change) {
+    this.events.push(check);
+    this.check = check;
+    return ControlledSessions.prototype.write.call(this, who, check, change);
+  };
+
+  const root = await mkdtemp(join(tmpdir(), 'media-write-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new DiskMedia(root);
+  for (const operation of ['stage', 'put', 'withdrawExports', 'withdraw', 'delete', 'publish', 'discard']) {
+    t.mock.method(store, operation, function(...args) {
+      sessions.events.push(operation);
+      return DiskMedia.prototype[operation].apply(this, args);
+    });
+  }
+  const app = express();
+  const listen = await httpsFixture(t);
+  const origin = await listen('127.0.0.1', app);
+  app.use(mediaRoutes(db, store, { origin }, sessions, (res, path, mode) => res.send(mode)));
+  const url = origin + '/en/collections/' + cid + '/entries/' + eid + '/media';
+  const post = (path, body) => fetch(url + path, { method: 'POST', headers: { origin }, redirect: 'manual', body });
+  const png = sample('png');
+  const upload = (path, revision) => {
+    const body = new FormData();
+    body.set('csrf', 'csrf');
+    body.set('revision', revision);
+    body.set('file', new Blob([png], { type: 'image/png' }), 'garden.png');
+    return post(path, body);
+  };
+  assert.equal((await upload('', '1')).status, 303);
+  assert.deepEqual(sessions.events, ['ordinary', 'site', 'stage', 'site', 'recheck', 'put', 'discard', 'publish']);
+  const original = (await db.query('SELECT * FROM media')).rows;
+  const path = '/' + original[0].id;
+
+  sessions.events = [];
+  sessions.expired = new SessionEnded();
+  assert.equal((await upload(path + '/replace', '2')).status, 401);
+  assert.deepEqual(sessions.events, ['ordinary', 'site', 'stage', 'site', 'recheck', 'discard']);
+  assert.deepEqual(await readdir(join(root, 'stage')), []);
+
+  sessions.events = [];
+  sessions.expired = new ConfirmationRequired();
+  const remove = () => post(path + '/delete', new URLSearchParams({ csrf: 'csrf', revision: '2', confirm: 'yes' }));
+  assert.equal(await (await remove()).text(), 'step-up');
+  assert.deepEqual(sessions.events, ['ordinary', 'privileged', 'recheck']);
+  assert.deepEqual((await db.query('SELECT * FROM media')).rows, original);
+  assert.deepEqual((await db.query('SELECT revision FROM entries')).rows, [{ revision: 2 }]);
+  assert.equal((await loadPolicy(db, cid, actor.id)).content_revision, 2);
+  assert.deepEqual((await db.query('SELECT action, revision FROM audit_events')).rows,
+    [{ action: 'media-attach', revision: 2 }]);
+
+  sessions.events = [];
+  sessions.expired = undefined;
+  assert.equal((await remove()).status, 303);
+  assert.deepEqual(sessions.events, ['ordinary', 'privileged', 'recheck', 'withdrawExports', 'withdraw', 'delete']);
+  assert.deepEqual(await readdir(join(root, 'objects', cid)), []);
+  assert.deepEqual((await db.query('SELECT state FROM media')).rows, [{ state: 'deleted' }]);
 });
