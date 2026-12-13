@@ -6,6 +6,8 @@
 
 **Status:** resolved
 
+**Model used:** `gpt-6.3-astra` (reasoning effort: medium, default profile)
+
 **Model tier recommendation:** default
 
 **Spec:** [Legacy redirects](../../../docs/spec.md#legacy-redirects)
