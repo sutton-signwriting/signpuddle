@@ -3,6 +3,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { sample } from '../support/media.js';
 
+export function accessChallenge(url, response) {
+  const target = new URL(response.headers.get('location') || '/', url);
+  const challenge = target.protocol === 'https:' && (target.hostname.endsWith('.cloudflareaccess.com') ||
+    (target.origin === new URL(url).origin && target.pathname.startsWith('/cdn-cgi/access/')));
+  return [301, 302, 303, 307, 308].includes(response.status) && challenge;
+}
+
 async function eventually(check) {
   for (let attempt = 0; attempt < 60; attempt++) {
     if (await check()) return;
@@ -33,6 +40,29 @@ export async function browserSmoke(page, origin, cid, checkpoint) {
   await checkpoint('restart');
   // An expired token without renewal yields 401 here. Never follow a fresh login.
   assert.equal((await get(session)).status(), 200);
+  async function signOut(tab) {
+    await tab.goto(session);
+    await tab.locator('form[action="/auth/sign-out"] button').click();
+    await checkpoint('logout');
+    await tab.waitForURL(origin + '/en/');
+    assert.equal((await get(session)).status(), 401);
+  }
+
+  // End the session in a second tab, then deposit the still-open form.
+  const other = await page.context().newPage();
+  await signOut(other);
+  await other.close();
+  const late = 'Recovered ' + randomUUID();
+  await page.locator('#editor [name=text]').fill(late);
+  await page.locator('#editor [value=publish]').click();
+  assert.ok(!(await page.content()).includes(late));
+  await page.locator('a[href^="/auth/sign-in"]').click();
+  await checkpoint('login');
+  await page.waitForURL(create);
+  assert.equal(await page.locator('#editor [name=text]').inputValue(), '');
+  await page.getByText(late, { exact: true }).waitFor();
+  await page.locator('[value=restore]').click();
+  assert.equal(await page.locator('#editor [name=text]').inputValue(), late);
   await page.goto(session);
   await page.locator('form[action="/auth/step-up"] button').click();
   await checkpoint('step-up');
@@ -81,13 +111,9 @@ export async function browserSmoke(page, origin, cid, checkpoint) {
     const json = await get(base + 'entries.json');
     if (createHash('sha256').update(await json.body()).digest('hex') !== expected) return false;
     const entries = (await json.json()).entries;
-    return entries.some(e => e.terms.includes(term) && e.media.length === 1) &&
+    return entries.some(e => e.terms.includes(term) && e.text === late && e.media.length === 1) &&
       entries.some(e => e.terms.includes(imported));
   });
-  await page.goto(session);
-  await page.locator('form[action="/auth/sign-out"] button').click();
-  await checkpoint('logout');
-  await page.waitForURL(origin + '/en/');
-  assert.equal((await get(session)).status(), 401);
+  await signOut(page);
   return media;
 }

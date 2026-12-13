@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
-import { browserSmoke } from './smoke.mjs';
+import { accessChallenge, browserSmoke } from './smoke.mjs';
 
 const site = 'https://test.signpuddle.org';
 const issuer = 'https://login-test.signwriting.org';
@@ -13,10 +13,7 @@ let phase = 'anonymous Access checks';
 async function gated(url) {
   const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
   await response.body?.cancel();
-  const target = new URL(response.headers.get('location') || '/', url);
-  const challenge = target.protocol === 'https:' && (target.hostname.endsWith('.cloudflareaccess.com') ||
-    (target.origin === new URL(url).origin && target.pathname.startsWith('/cdn-cgi/access/')));
-  return [401, 403].includes(response.status) || ([301, 302, 303, 307, 308].includes(response.status) && challenge);
+  return accessChallenge(url, response);
 }
 
 async function checkGate() {
@@ -24,9 +21,9 @@ async function checkGate() {
     '/media/', '/exports/', logout].map(path => site + path)];
   let failed = false;
   for (const url of checks) {
-    const allowed = await gated(url).catch(() => false);
-    console.log(new URL(url).hostname + new URL(url).pathname, allowed ? 'gated' : 'gate unconfirmed');
-    if (!allowed) failed = true;
+    const challenged = await gated(url).catch(() => false);
+    console.log(new URL(url).hostname + new URL(url).pathname, challenged ? 'Access challenge' : 'gate unconfirmed');
+    if (!challenged) failed = true;
   }
   assert.ok(!failed);
 }
@@ -41,7 +38,8 @@ async function run(cid) {
     await terminal.question(message + ' Press Enter when ready.\n');
   }
   try {
-    const page = await browser.newPage({ locale: 'en', serviceWorkers: 'block' });
+    const context = await browser.newContext({ locale: 'en', serviceWorkers: 'block' });
+    const page = await context.newPage();
     async function check(url, status = 200, method = 'GET') {
       const response = await page.request.fetch(url, { method, maxRedirects: 0, timeout: 10000 });
       assert.equal(response.status(), status);

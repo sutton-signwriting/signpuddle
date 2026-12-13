@@ -12,14 +12,6 @@ ExecStart=/usr/bin/env sh deploy/start %i worker
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=90s
-UMask=0022
-ProtectSystem=strict
-ProtectHome=true
-PrivateTmp=true
-PrivateDevices=true
-NoNewPrivileges=true
-CapabilityBoundingSet=
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 MemoryMax=512M
 ReadWritePaths=/var/lib/signpuddle/%i
 

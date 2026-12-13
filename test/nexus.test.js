@@ -1,10 +1,8 @@
 import * as oidc from 'openid-client';
 import { httpsFixture, login } from '../support/login.js';
-import { exchange, renew } from '../dist/login.js';
-
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { configureLogin } from '../dist/login.js';
+import { configureLogin, exchange, renew } from '../dist/login.js';
 
 const staging = {
   SIGNPUDDLE_ORIGIN: 'https://test.signpuddle.org', OIDC_CLIENT_SECRET: 'synthetic-secret',
@@ -54,4 +52,14 @@ test('staging Login gates discovery, JWKS, exchange, UserInfo, renewal and revoc
   assert.deepEqual(paths, new Set(['/.well-known/openid-configuration', '/keys', '/exchange', '/me', '/revoke']));
   provider.metadata.jwks_uri = 'https://login.signwriting.org/keys';
   await assert.rejects(configureLogin(staging).configuration(), /Invalid Login discovery/);
+});
+
+test('only an Access challenge confirms the public gate, including on logout and static paths', async () => {
+  const { accessChallenge } = await import('../deploy/smoke.mjs');
+  for (const status of [200, 401, 403, 502]) {
+    assert.equal(accessChallenge(issuer, new Response(null, { status })), false);
+  }
+  assert.equal(accessChallenge(issuer, Response.redirect('https://elsewhere.test/')), false);
+  assert.equal(accessChallenge(issuer, Response.redirect('https://team.cloudflareaccess.com/cdn-cgi/access/login')), true);
+  assert.equal(accessChallenge(issuer, Response.redirect(issuer + '/cdn-cgi/access/login')), true);
 });

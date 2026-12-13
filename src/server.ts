@@ -1,3 +1,4 @@
+import { failures, monitorFailures } from './monitor.js';
 import { createApp } from './app.js';
 import { Pool } from 'pg';
 
@@ -31,4 +32,11 @@ const server = app.listen(port, host, (error) => {
   if (address && typeof address !== 'string') {
     console.log(`SignPuddle listening on ${address.address}:${address.port}`);
   }
+});
+monitorFailures();
+server.prependListener('request', (_request, response) => {
+  response.once('finish', () => {
+    if (response.statusCode === 403) failures.forbidden++;
+    if (response.statusCode === 503) failures.unavailable++;
+  });
 });

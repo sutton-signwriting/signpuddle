@@ -30,7 +30,8 @@ GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region, 
 GRANT INSERT, UPDATE, DELETE ON collection_grants TO :"web";
 GRANT INSERT, DELETE ON alphabet_mappings TO :"web";
 GRANT SELECT, INSERT, UPDATE, DELETE ON drafts, draft_recoveries TO :"web";
-GRANT INSERT, UPDATE ON media TO :"web";
+GRANT INSERT (entry_id, object_key, mime, size, sha256, filename, uploader, position),
+  UPDATE (id, object_key, mime, size, sha256, filename, uploader, updated_at, state) ON media TO :"web";
 GRANT INSERT ON jobs, import_inputs, activity_events TO :"web";
 
 -- Approval and publication recheck the session and Collection under row locks.
@@ -43,9 +44,15 @@ GRANT SELECT, INSERT (sign, signtext, text, source, detail, attribution, created
 GRANT UPDATE (deleted_at) ON entries TO :"web";
 GRANT SELECT, INSERT, DELETE ON terms TO :"web", :"worker";
 GRANT INSERT ON audit_events TO :"web", :"worker";
-GRANT SELECT, INSERT, UPDATE, DELETE ON exports TO :"web", :"worker";
-GRANT SELECT, UPDATE ON jobs TO :"web", :"worker";
-GRANT SELECT, DELETE ON import_inputs TO :"web", :"worker";
+GRANT SELECT, INSERT, DELETE, UPDATE (revision, status, attempts, progress, failure, available_at,
+  lease, lease_until, generation, manifest) ON exports TO :"web", :"worker";
+GRANT UPDATE (private_file) ON exports TO :"worker";
+GRANT SELECT, UPDATE (status, attempts, progress, updated_at, available_at) ON jobs TO :"web", :"worker";
+GRANT UPDATE (session_id) ON jobs TO :"web";
+GRANT UPDATE (lease, lease_until, cleaned_at, digest, total, revision, policy_revision,
+  error_row, error_field) ON jobs TO :"worker";
+GRANT SELECT (job_id), DELETE ON import_inputs TO :"web";
+GRANT SELECT, DELETE ON import_inputs TO :"worker";
 GRANT SELECT ON import_rows TO :"web", :"worker";
 GRANT INSERT, DELETE ON import_rows TO :"worker";
 -- FOR UPDATE and FOR SHARE need an update privilege on at least one column.

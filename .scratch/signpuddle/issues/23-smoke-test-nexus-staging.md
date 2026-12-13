@@ -65,3 +65,25 @@ key separation and mounts. Run the interactive staging smoke and record
 the restart, issuer signing transition, logout delivery, synthetic exchange,
 telemetry replacement, isolated cluster recovery and rollback here. Do not
 treat this local evidence as deployment acceptance.
+
+## Standards
+
+The review of 660abd1 against b039749 found one least-privilege issue and
+three maintainability concerns. The runtime grants now limit queue updates
+by column and prevent the web role from reading uploaded chunks. Denial
+tests cover both roles. The instance bindings and service hardening each
+have a shared source. The gate check now names an observed challenge.
+
+## Spec
+
+The review identified four gaps. The smoke rejects generic 401 and 403
+responses, signs out in a second tab and recovers a late form submission
+after signing back in. Web and worker journals provide aggregate operational
+counts. Live acceptance remains blocked by the unavailable SSH target and
+unconfirmed Access gate. No unrelated scope expansion was found.
+
+Local checks also built the release from a clean Git archive and ran
+`nginx -t` on both unmodified loopback configurations. An isolated Debian
+container switched synthetic release directories, rejected an invalid target
+and rolled back the symlink for each instance. This exercised the switch
+command only. Full Nexus rollback remains pending.

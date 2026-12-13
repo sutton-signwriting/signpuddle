@@ -1,3 +1,4 @@
+import { failures } from './monitor.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { covers, siteGrants } from './policy.js';
 import { fetchUserInfo, tokenRevocation, WWWAuthenticateChallengeError } from 'openid-client';
@@ -71,11 +72,12 @@ export class Sessions extends SessionStore {
   }
 
   private async currentGrants(row: SessionRow) {
-    const configuration = await this.login.configuration();
     try {
+      const configuration = await this.login.configuration();
       const profile = await fetchUserInfo(configuration, row.access_token, row.subject);
       return siteGrants(profile.site_grants, this.login.site);
     } catch (error) {
+      failures.grantChecks++;
       if (error instanceof WWWAuthenticateChallengeError && error.status === 401 &&
           error.cause.some(c => c.scheme === 'bearer' && c.parameters.error === 'invalid_token')) {
         throw new AuthorizationRequired();

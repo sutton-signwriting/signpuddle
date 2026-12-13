@@ -2,18 +2,16 @@
 # Emit one http-context include. Only cloudflared connects to these listeners.
 set -eu
 cd "$(dirname "$0")"
-case "${1-}" in
+. ../instance
+case "$1" in
   staging)
-    host=test.signpuddle.org port=3101 origin=3181
     robots='add_header X-Robots-Tag "noindex, nofollow" always;'
     # cloudflared MUST validate signature and audience before forwarding.
     gate='if ($http_cf_access_jwt_assertion = "") { return 403; }'
     ;;
   production)
-    host=signpuddle.org port=3100 origin=3180
     robots='' gate=''
     ;;
-  *) echo 'Usage: render staging|production' >&2; exit 1 ;;
 esac
 cat <<CONFIG
 map \$http_cookie \$sp_${port}_session {

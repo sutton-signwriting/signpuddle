@@ -1,0 +1,12 @@
+# Sourced by the release commands. Keep database and HTTP bindings together.
+case "${1-}" in
+  staging)
+    db=signpuddle_test pgport=5434 account=svc-signpuddle-test
+    host=test.signpuddle.org port=3101 origin=3181
+    ;;
+  production)
+    db=signpuddle pgport=5432 account=svc-signpuddle
+    host=signpuddle.org port=3100 origin=3180
+    ;;
+  *) echo 'Expected staging or production' >&2; exit 2 ;;
+esac

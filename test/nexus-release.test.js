@@ -1,4 +1,9 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { test } from 'node:test';
+import { Pool } from 'pg';
 import { chromium } from 'playwright';
 import express from 'express';
 import { createApp } from '../dist/app.js';
@@ -6,12 +11,6 @@ import { importWorker } from '../dist/import-worker.js';
 import { exportWorker } from '../dist/export-worker.js';
 import { reportActivity } from '../dist/activity.js';
 import { httpsFixture, login } from '../support/login.js';
-
-import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
-import { test } from 'node:test';
-import { Pool } from 'pg';
 import { docker, startDatabase } from '../support/service.js';
 
 async function release(t) {
@@ -51,6 +50,11 @@ test('owner migrations and runtime grants can be replayed without granting DDL o
   await web.query('SELECT * FROM public_entries');
   await worker.query('SELECT * FROM exports FOR UPDATE');
   await activity.query('SELECT * FROM activity_reports FOR UPDATE');
+  for (const db of [web, worker]) {
+    await denied(db.query('UPDATE jobs SET actor_id=actor_id'));
+    await denied(db.query('UPDATE exports SET collection_id=collection_id'));
+  }
+  await denied(web.query('SELECT data FROM import_inputs'));
   await denied(activity.query('SELECT * FROM partner_sessions'));
   await denied(web.query('SELECT * FROM activity_reports'));
   await denied(worker.query('SELECT * FROM drafts'));
@@ -85,7 +89,8 @@ test('Chromium rehearsal survives restart and key overlap, exchanges Entries and
   app.use((req, res) => current(req, res));
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const page = await context.newPage();
   page.setDefaultTimeout(5000);
   const run = importWorker(worker, env);
   const publish = exportWorker(worker, root);
@@ -107,7 +112,7 @@ test('Chromium rehearsal survives restart and key overlap, exchanges Entries and
     }
   });
   assert.equal(provider.exchanges.length, 1);
-  assert.ok(provider.revocations.length);
+  assert.equal(provider.revocations.length, 2);
   const reports = [];
   const receiver = express();
   receiver.post('/api/activity-telemetry', express.json(), (req, res) => {
@@ -125,6 +130,7 @@ async function restore(t, { root, container, sql, url }, cid) {
   await docker('exec', container, 'pg_dump', '-U', 'signpuddle_test_owner', '-Fc', '-f', '/tmp/test.dump', 'signpuddle_test');
   await cp(root, destination, { recursive: true, verbatimSymlinks: true });
   await sql('-c', 'CREATE DATABASE signpuddle_test_restore OWNER signpuddle_test_owner');
+  await docker('cp', 'deploy/instance', container + ':/tmp/instance');
   await docker('cp', 'deploy/restore', container + ':/tmp/restore');
   await docker('exec', container, 'sh', '/tmp/restore', 'staging', '/tmp/test.dump');
   const sessions = db => sql('-d', db, '-Atc', 'SELECT count(*) FROM partner_sessions');

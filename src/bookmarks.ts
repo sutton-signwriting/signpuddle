@@ -1,3 +1,4 @@
+import { failures } from './monitor.js';
 import { searchQuery } from './browse-paths.js';
 import type { RequestHandler } from 'express';
 import type { Pool } from 'pg';
@@ -88,6 +89,7 @@ export function bookmarks(db: Pool, origin: string, media: boolean, status = '30
     res.set('Referrer-Policy', 'no-referrer');
     if (status === '302' || !destination) res.set('Cache-Control', 'no-store');
     if (destination) return res.redirect(Number(status), destination);
+    failures.redirectMisses++;
     res.set('Content-Security-Policy', "default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
     const context = uiContext(locale);
     res.status(404).send(templates.render('error.njk', {

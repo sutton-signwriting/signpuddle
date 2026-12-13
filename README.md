@@ -877,7 +877,8 @@ sudo systemctl enable --now signpuddle-{reconcile,activity}@"$instance".timer
 sudo systemctl reload nginx
 ```
 
-Retain all staging user drop-ins. Template changes affect both instances
+Retain the shared signpuddle-.service.d hardening and all staging user
+drop-ins. Template changes affect both instances
 on next start. Coordinate shared unit changes before installing them.
 Open only the gated staging route after host checks. For rollback, close
 ingress again and run the following with the previous compatible revision.
@@ -934,8 +935,13 @@ SELECT count(*) FROM partner_session_status WHERE closing_at IS NOT NULL;
 Alert on health failure, service exits or restarts, missed timers, stuck
 leases, overdue queues, stale manifests, growing revocation backlog, checksum
 failures and low disk space. Separately probe issuer discovery and a synthetic
-privileged request. Monitor aggregate 403/503 rates, legacy redirect misses
-and telemetry failures. Keep URLs, queries, request bodies, authorization,
+privileged request. In the web and worker journals, each nonempty one-minute
+window emits a failures object with grantChecks (failed Site Grant fetches),
+redirectMisses (unresolved Legacy Redirects), forbidden (403) and unavailable
+(503). These process-local counts reset on restart. Alert on increases and
+check the activity service journal for separate delivery failures. For example
+run `journalctl -u signpuddle-web@staging -u signpuddle-worker@staging --since
+'-15 min' -o cat -g '"failures"'`. Keep URLs, queries, request bodies, authorization,
 cookies, SQL parameters and identifiers out of logs, screenshots and evidence.
 
 ### Synthetic staging smoke
@@ -943,7 +949,8 @@ cookies, SQL parameters and identifiers out of logs, screenshots and evidence.
 On the operator workstation use the same revision with Node LTS, Docker,
 FFmpeg, OpenSSL, util-linux, `npm ci` and `npx playwright install chromium`.
 Keep an SSH session on Nexus. First run `npm run smoke:staging -- --check-gate`.
-Any unexpected public response, including a gateway error, blocks the smoke.
+Each path must redirect to an Access challenge. Generic denials and
+gateway errors are inconclusive and block the smoke.
 Confirm Access decisions in the dashboard and check the validated Tunnel rule
 for each host. A 403 alone cannot prove that the intended policy produced it.
 
@@ -953,7 +960,9 @@ Give this account an explicit admin Collection Grant, with no existing new
 Entry draft. Confirm the staging site and new_signs metric with Login.
 Run `npm run smoke:staging -- "$collection_uuid"` in a graphical terminal.
 Use the temporary Chromium window for both Access challenges, Login, step-up
-and logout. Never paste credentials into the terminal. The smoke writes one
+and logout. After renewal, the smoke signs out in another tab and submits
+the open editor. Sign back in as the same writer to recover that version.
+Never paste credentials into the terminal. The smoke writes one
 interactive Entry, a PNG and one imported Entry per run. It checks the
 manifest digest, download contents and anonymous denial of the resulting URLs.
 

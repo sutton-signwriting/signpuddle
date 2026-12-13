@@ -1,3 +1,4 @@
+import { monitorFailures } from './monitor.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool } from 'pg';
 import { exportWorker } from './export-worker.js';
@@ -7,6 +8,7 @@ if (!process.env.DATABASE_URL) throw Error('DATABASE_URL is required');
 const db = new Pool({ connectionString: process.env.DATABASE_URL, max: 3, connectionTimeoutMillis: 5000 });
 db.on('error', () => {});
 const once = process.argv.includes('--once');
+if (!once) monitorFailures();
 let stopping = false;
 process.on('SIGTERM', () => { stopping = true; });
 process.on('SIGINT', () => { stopping = true; });

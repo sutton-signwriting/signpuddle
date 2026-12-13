@@ -1,11 +1,7 @@
 #!/bin/sh
 # Run offline against a fresh, isolated database. Never clean or replace a live DB.
 set -eu
-case "${1-}" in
-  staging) db=signpuddle_test ;;
-  production) db=signpuddle ;;
-  *) exit 2 ;;
-esac
+. "$(dirname "$0")/instance"
 export PGUSER="${db}_owner" PGDATABASE="${db}_restore"
 umask 077
 dir=$(mktemp -d)
