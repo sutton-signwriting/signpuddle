@@ -1,3 +1,4 @@
+import { caseFold } from 'unicode-case-folding';
 import { fields, isUuid, type Filters } from './collections.js';
 import { locales } from './catalogs/v1/index.js';
 
@@ -27,6 +28,23 @@ export function browseQuery(filters: Filters, page: number) {
   return params.size ? '?' + params : '';
 }
 
+const modes = ['exact', 'prefix', 'contains'];
+
+export function wordQuery(params: Record<string, unknown>) {
+  const q = typeof params.q === 'string' && params.q.length <= 256 ? params.q : '';
+  const key = caseFold(q.normalize('NFC').replace(/^[\s\u0085]+|[\s\u0085]+$/gu, ''));
+  const mode = typeof params.mode === 'string' && modes.includes(params.mode) ? params.mode : 'exact';
+  const invalid = (params.mode !== undefined && params.mode !== mode)
+    || (params.q !== undefined ? !key || q.includes('\0') : params.page !== undefined || params.mode !== undefined);
+  function query(page: number) {
+    if (!q) return '';
+    const values = new URLSearchParams({ q, mode });
+    if (page > 1) values.set('page', String(page));
+    return '?' + values;
+  }
+  return { q, key, mode, modes, invalid, query };
+}
+
 export function destination(value: unknown) {
   if (typeof value !== 'string' || value.length > 2048 || /[\\#\s]/.test(value)) return;
   const [path, query] = value.split('?');
@@ -36,16 +54,23 @@ export function destination(value: unknown) {
     const editor = /^\/collections\/([^/]+)\/entries\/(?:new|([^/]+)\/(?:edit|delete))$/.exec(route);
     if (route === '/drafts' || (editor && isUuid(editor[1]) && (!editor[2] || isUuid(editor[2])))) return { locale, path };
   }
-  if (route !== '/') {
+  const search = /^\/collections\/([^/]+)\/search$/.exec(route);
+  if (search && !isUuid(search[1])) return;
+  if (!search && route !== '/') {
     const match = /^\/collections\/([^/]+)(?:\/entries\/([^/]+))?$/.exec(route);
     if (!match || !isUuid(match[1]) || (match[2] && !isUuid(match[2]))) return;
   }
   const params = new URLSearchParams(query);
-  const allowed = new Set<string>([...fields, 'page']);
+  const allowed = new Set<string>(search ? ['q', 'mode', 'page'] : [...fields, 'page']);
   for (const key of params.keys()) {
     if (!allowed.has(key) || params.getAll(key).length !== 1) return;
   }
   const { filters, page, invalid } = parseBrowseQuery(Object.fromEntries(params));
   if (invalid) return;
+  if (search) {
+    const words = wordQuery(Object.fromEntries(params));
+    if (words.invalid) return;
+    return { locale, path: path + words.query(page) };
+  }
   return { locale, path: path + browseQuery(filters, page) };
 }

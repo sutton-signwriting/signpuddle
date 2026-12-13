@@ -19,7 +19,7 @@ type Collection = {
 };
 type Listing = Record<Field, string[]> & { total: number; items: Collection[] };
 
-// The anonymous deployment retains only SELECT on the two public views.
+// The anonymous deployment retains only SELECT on the public views.
 // Signed-in reads join the current local policy in the same snapshot as the content.
 export function readScope(actor?: string) {
   if (!actor) return `WITH visible AS (SELECT *, 1 AS level FROM public_collections WHERE $1::uuid IS NULL),

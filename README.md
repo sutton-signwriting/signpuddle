@@ -20,7 +20,7 @@ npm ci
 npm run typecheck
 npm run build
 DATABASE_URL="$OWNER_URL" npm run migrate
-psql "$OWNER_URL" -v ON_ERROR_STOP=1 -c 'GRANT SELECT ON public_collections, public_entries TO signpuddle'
+psql "$OWNER_URL" -v ON_ERROR_STOP=1 -c 'GRANT SELECT ON public_collections, public_entries, public_terms TO signpuddle'
 # Optional synthetic Collections for a fresh local database only
 psql "$OWNER_URL" -v ON_ERROR_STOP=1 -f db/demo.sql
 DATABASE_URL='postgresql://signpuddle:local-password@127.0.0.1:5432/signpuddle' PORT=3000 npm start
@@ -40,13 +40,20 @@ available. The tests build the service and use disposable PostgreSQL 17
 containers with synthetic credentials. They cover database outage recovery,
 Collection visibility, paging and localized browsing with JavaScript disabled.
 
+Search a Collection at `/:locale/collections/:cid/search` with `q`, optional
+`mode` (`exact` by default, `prefix` or `contains`) and `page` (starting at 1).
+Search accepts up to 256 UTF-16 code units and returns 12 Entries per page.
+The service allows 90 search requests per minute per IP address and limits
+each search statement to 1.2 seconds. On upgrade, apply migration 009 and
+grant the web role SELECT on `public_terms` as shown above.
+
 The demo Entry in Jardim has a sign and a passage. Open either preview
 with FSW selected, or select SWU before pasting Unicode. Copy as SWU
 provides selectable text without JavaScript. Preview never saves changes.
 
 The schema owner needs permission to install pg_trgm. Migration 002 seeds
 the ISWA inventory from the pinned font database. The anonymous web role only needs
-the two public views above. Keep the built render-child.js alongside the
+the three public views above. Keep the built render-child.js alongside the
 server. Rendering permits 128 symbols per field, 64 passage segments,
 one million pixels and two seconds per image. FSW remains readable when
 an image exceeds the limits.
@@ -54,7 +61,7 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 008 and grant the web role the following additional permissions.
+migrations through 009 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
@@ -177,7 +184,7 @@ for the web service and the account CLI. Nexus always requires OIDC.
 An unconfigured development server still supports anonymous browsing.
 A Login outage never switches authentication modes.
 
-Build and migrate through 008. The migration generates a permanent issuer
+Build and migrate through 009. The migration generates a permanent issuer
 for this database. Preserve it on restore and initialize a fresh database
 for each independent installation. In addition to the public views in
 Local development, grant the following permissions to the web role
@@ -243,9 +250,9 @@ no account sync, legacy claim binding or Activity Telemetry.
 
 ## Writing Entries
 
-For either authentication mode migrate through 008 and grant the web role
+For either authentication mode migrate through 009 and grant the web role
 these additional permissions. Anonymous-only installations still need just
-the two public views.
+the three public views.
 
 ```sql
 GRANT SELECT ON iswa_symbols, case_folds TO signpuddle;

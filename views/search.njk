@@ -1,0 +1,31 @@
+{% extends "layout.njk" %}
+{% block title %}{% if result %}{{ t.wordSearch }}{% else %}{{ t.missing }}{% endif %}{% endblock %}
+{% block content %}
+  {% if not result %}<h1>{{ t.missing }}</h1>
+  {% else %}
+  <a href="/{{ locale }}/{{ collection }}"><bdi>{{ result.name }}</bdi></a>
+  <h1>{{ t.wordSearch }}</h1>
+  <form method="get">
+    <label>{{ t.word }} <input name="q" value="{{ search.q }}" required maxlength="256"></label>
+    <label>{{ t.match }} <select name="mode">
+      {% for mode in search.modes %}
+      <option value="{{ mode }}"{% if mode == search.mode %} selected{% endif %}>{{ t[mode] }}</option>
+      {% endfor %}
+    </select></label>
+    <button>{{ t.search }}</button>
+  </form>
+  {% if search.key %}
+  <h2>{{ t.entries }} ({{ result.total }})</h2>
+  {% if not result.items.length %}<p>{{ t.noMatches }}</p>{% endif %}
+  <ul>
+    {% for row in result.items %}
+    <li><a href="/{{ locale }}/{{ collection }}/entries/{{ row.id }}"><bdi>{{ row.terms | join(" · ") }}</bdi></a></li>
+    {% endfor %}
+  </ul>
+  <nav>
+    {% if previous %}<a rel="prev" href="{{ previous }}">{{ t.previous }}</a>{% endif %}
+    {% if next %}<a rel="next" href="{{ next }}">{{ t.next }}</a>{% endif %}
+  </nav>
+  {% endif %}
+  {% endif %}
+{% endblock %}

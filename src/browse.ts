@@ -1,5 +1,7 @@
+import { rateLimit } from 'express-rate-limit';
+import { searchWords } from './word-search.js';
 import { levels } from './policy.js';
-import { parseBrowseQuery, browseQuery } from './browse-paths.js';
+import { parseBrowseQuery, browseQuery, wordQuery } from './browse-paths.js';
 import type { Challenge } from './auth.js';
 import { AuthorizationRequired, type SessionStore } from './session-store.js';
 import { render } from './render.js';
@@ -71,12 +73,13 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
       res.status(413).send(templates.render('error.njk', { ...context, message: t.tooLarge }));
       return;
     }
-    if (invalid) {
-      res.status(422).send(templates.render('error.njk', { ...context, message: t.invalid }));
+    const search = res.locals.wordSearch ? wordQuery(req.query) : null;
+    if (search?.invalid || invalid) {
+      res.status(422).send(templates.render('error.njk', { ...context, message: search ? t.invalidWord : t.invalid }));
       return;
     }
     const collection = cid ? 'collections/' + (isUuid(cid) ? cid : 'missing') : '';
-    const destination = collection + (eid ? '/entries/' + (isUuid(eid) ? eid : 'missing') : query(page));
+    const destination = collection + (search ? '/search' + search.query(page) : eid ? '/entries/' + (isUuid(eid) ? eid : 'missing') : query(page));
     const switchTo = cid && locales.find(tag => tag === req.query.switch);
     if (!prefix || switchTo) {
       res.vary('Accept-Language').redirect('/' + (switchTo || locale) + '/' + destination);
@@ -90,6 +93,15 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
     }));
     let result;
     try {
+      if (cid && search) {
+        const result = await searchWords(db, cid, search, page, principal?.id);
+        res.status(result ? 200 : 404).send(templates.render('search.njk', {
+          ...context, search, result, collection, signIn: result && signIn, switches: switches(!result),
+          previous: page > 1 ? search.query(page - 1) : null,
+          next: result?.hasNext ? search.query(page + 1) : null,
+        }));
+        return;
+      }
       if (cid && eid) {
         const entry = await findEntry(db, cid, eid, principal?.id);
         const previewResult = entry && req.method === 'POST' ? preview(req.body) : null;
@@ -99,7 +111,11 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
         return;
       }
       result = cid ? await findCollection(db, cid, page, principal?.id) : await listCollections(db, filters, page, principal?.id);
-    } catch {
+    } catch (error) {
+      if (search && error instanceof Error && 'code' in error && error.code === '57014') {
+        res.status(422).send(templates.render('error.njk', { ...context, message: t.broadSearch }));
+        return;
+      }
       res.status(503).send(templates.render('error.njk', { ...context, message: t.unavailable }));
       return;
     }
@@ -121,6 +137,19 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
       next: result.hasNext ? '/' + locale + '/' + collection + query(page + 1) : null,
     }));
   };
+  const throttle = rateLimit({
+    limit: 90, windowMs: 60_000,
+    handler: (req, res) => {
+      const context = uiContext(locales.find(tag => tag === req.params.locale) ?? 'en');
+      res.set('Cache-Control', 'no-store').status(429).send(templates.render('error.njk', {
+        ...context, message: context.t.tooManyRequests,
+      }));
+    },
+  });
+  routes.get(['/collections/:cid/search', '/:locale/collections/:cid/search'], throttle, (_req, res, next) => {
+    res.locals.wordSearch = true;
+    next();
+  }, show);
   routes.get(['/', '/collections/:cid', '/:locale/', '/:locale/collections/:cid', entryPath, '/:locale' + entryPath], show);
   const parse = urlencoded({ extended: false, limit: '32kb' });
   routes.post('/:locale' + entryPath + '/preview', (req, res, next) => {

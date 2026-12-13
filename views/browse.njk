@@ -32,6 +32,7 @@
   </article>
   {% if cid %}
   {% if item.level >= levels.add %}<a href="/{{ locale }}/collections/{{ item.id }}/entries/new">{{ t.newEntry }}</a>{% endif %}
+  <p><a href="/{{ locale }}/collections/{{ item.id }}/search">{{ t.wordSearch }}</a></p>
   <h2>{{ t.entries }} ({{ item.entry_count }})</h2>
   <ul>
     {% for row in item.entries %}
