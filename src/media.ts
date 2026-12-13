@@ -3,18 +3,19 @@ import { Router, urlencoded } from 'express';
 import { pipeline } from 'node:stream/promises';
 import nunjucks from 'nunjucks';
 import type { Pool, PoolClient } from 'pg';
-import { AdminError, requireLevel } from './administration.js';
+import { AdminError, type CollectionPolicySnapshot, requireLevel } from './administration.js';
 import type { Challenge } from './auth.js';
 import { locales, uiContext } from './catalogs/v1/index.js';
 import { isUuid } from './collections.js';
-import { prepareTarget, type Target } from './drafts.js';
-import { preflightCollection, writeCollection } from './write-auth.js';
-import { formats, publicPath, type MediaStorage, type Mime, type Projection, type Staged } from './media-storage.js';
+import { prepareTarget } from './drafts.js';
+import { type EntryTarget, preflightCollection, writeCollection } from './write-auth.js';
+import { formats, publicPath, type MediaStorage, type Mime, type Projection, type Staged, type WithdrawnExport } from './media-storage.js';
 import { checkStorage, publishMedia, withdrawExports } from './media-publication.js';
 import { upload } from './media-upload.js';
+import { failures } from './monitor.js';
 import { levels } from './policy.js';
 import { recordChange } from './publication.js';
-import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type SessionStore } from './session-store.js';
+import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type Actor, type SessionStore } from './session-store.js';
 
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 const route = '/:locale/collections/:cid/entries/:eid/media';
@@ -38,11 +39,9 @@ export async function attachments(db: Pool, cid: string, eid: string, actor?: st
   return { files, revision: rows[0]?.revision, initial: initialAttachment(rows[0]?.creator, rows[0]?.revision) };
 }
 
-type MediaTarget = Target & { mid?: string };
-
 type MediaSnapshot = { role: 'add' | 'edit'; revision: number; prior?: Projection };
 
-async function prepareMedia(db: PoolClient, target: MediaTarget, before?: MediaSnapshot): Promise<MediaSnapshot> {
+async function prepareMedia(db: PoolClient, target: EntryTarget, before?: MediaSnapshot): Promise<MediaSnapshot> {
   const { entry } = await prepareTarget(db, target);
   const initial = !target.mid && initialAttachment(entry.created_by === target.owner, entry.revision);
   const role = initial ? 'add' : 'edit';
@@ -59,17 +58,8 @@ async function prepareMedia(db: PoolClient, target: MediaTarget, before?: MediaS
   return { prior, revision: entry.revision, role };
 }
 
-async function changeMedia(db: PoolClient, store: MediaStorage, target: MediaTarget,
-  visible: boolean, prior?: Projection, file?: Staged) {
-  const { cid, eid, owner } = target;
-  await checkStorage(db, store);
-  await store.exclusive(cid, async () => {
-    if (file) await store.put(cid, file.key);
-    if (prior && visible) {
-      await withdrawExports(db, store, cid);
-      await store.withdraw(cid, prior);
-    }
-  });
+async function saveMedia(db: PoolClient, target: EntryTarget, prior?: Projection, file?: Staged) {
+  const { eid, owner } = target;
   if (file) {
     const values = [eid, file.key, file.mime, file.size, file.sha256, file.filename, owner];
     if (prior) {
@@ -85,6 +75,53 @@ async function changeMedia(db: PoolClient, store: MediaStorage, target: MediaTar
   const { rows: [updated] } = await db.query(`UPDATE entries SET revision=revision+1, updated_by=$1, updated_at=clock_timestamp()
     WHERE id=$2 RETURNING id, revision`, [owner, eid]);
   await recordChange(db, target, updated, !file ? 'media-delete' : prior ? 'media-replace' : 'media-attach');
+}
+
+// Storage reconciliation retries any remaining cleanup without masking
+// the original denial, challenge or successful commit.
+function storageFailure() {
+  failures.unavailable++;
+}
+
+async function writeMedia(db: Pool, store: MediaStorage, sessions: SessionStore, actor: Actor,
+  target: EntryTarget, previous: CollectionPolicySnapshot, before: MediaSnapshot, file?: Staged) {
+  const { cid } = target;
+  const access = file ? { role: before.role } : { role: 'edit', privileged: true } as const;
+  let stored = false;
+  let withdrawn: { key: string; restoreExport?: WithdrawnExport } | undefined;
+  const { prior, visible } = await writeCollection(sessions, actor, {
+    target, previous, ...access,
+    prepare: ({ db }) => prepareMedia(db, target, before),
+    withLock: work => store.exclusive(cid, work),
+    async commit({ db, item, prepared: { prior } }) {
+      const visible = !!item.public_level;
+      await checkStorage(db, store);
+      if (file) {
+        await store.put(cid, file.key);
+        stored = true;
+      }
+      if (prior && visible) {
+        withdrawn = { key: prior.object_key, restoreExport: await withdrawExports(db, store, cid, true) };
+        await store.withdraw(cid, prior);
+      }
+      await saveMedia(db, target, prior, file);
+      return { prior, visible };
+    },
+  }).catch(async error => {
+    // A final adapter check can still roll back after withdrawal. Restore
+    // only what is still public under a fresh Collection and storage lock.
+    if (withdrawn) await publishMedia(db, store, cid, withdrawn).catch(storageFailure);
+    // Session failures guarantee rollback. Leave ambiguous database
+    // outcomes to reconciliation rather than deleting a committed object.
+    if (file && stored && (error instanceof SessionEnded || error instanceof ConfirmationRequired ||
+        error instanceof AuthorizationRequired)) await store.delete(cid, file.key).catch(storageFailure);
+    throw error;
+  }).finally(async () => {
+    if (file) await store.discard(file.key).catch(storageFailure);
+  });
+  if (withdrawn?.restoreExport) await withdrawn.restoreExport.retire().catch(storageFailure);
+  if (prior) await store.delete(cid, prior.object_key).catch(storageFailure);
+  if (file && visible) await publishMedia(db, store, cid, { key: file.key });
 }
 
 export function mediaRoutes(db: Pool, store: MediaStorage, login: { origin: string; issuer?: string }, sessions: SessionStore, start: Challenge) {
@@ -138,9 +175,8 @@ export function mediaRoutes(db: Pool, store: MediaStorage, login: { origin: stri
       const { item, prepared: before } = await preflightCollection(sessions, actor, target,
         mid ? 'edit' : 'add', prepareMedia);
       requireLevel(item, levels[before.role]);
-      const prepare = (db: PoolClient) => prepareMedia(db, target, before);
       if (!deleting && item.require_site_grant) {
-        await preflightCollection(sessions, actor, target, before.role, prepare, item);
+        await preflightCollection(sessions, actor, target, before.role, db => prepareMedia(db, target, before), item);
       }
       if (deleting) {
         const parse = urlencoded({ extended: false, limit: '1kb' });
@@ -150,18 +186,7 @@ export function mediaRoutes(db: Pool, store: MediaStorage, login: { origin: stri
         if (req.body.revision !== String(before.revision)) throw new AdminError(409);
       }
       const file = deleting ? undefined : await upload(req, store, csrf, before.revision);
-      const access = deleting ? { role: 'edit', privileged: true } as const : { role: before.role };
-      const { prior, visible } = await writeCollection(sessions, actor, {
-        target, previous: item, ...access,
-        prepare: ({ db }) => prepare(db),
-        async commit({ db, item, prepared: { prior } }) {
-          const visible = !!item.public_level;
-          await changeMedia(db, store, target, visible, prior, file);
-          return { prior, visible };
-        },
-      }).finally(() => file && store.discard(file.key));
-      if (prior) await store.delete(cid, prior.object_key);
-      if (file && visible) await publishMedia(db, store, cid, { key: file.key });
+      await writeMedia(db, store, sessions, actor, target, item, before, file);
       res.redirect(303, path);
     } catch (error) {
       if (actor && error instanceof ConfirmationRequired) return start(res, path, 'step-up', actor.sessionId);

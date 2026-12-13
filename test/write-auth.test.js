@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
@@ -9,8 +9,9 @@ import { before, beforeEach, test } from 'node:test';
 import { Pool } from 'pg';
 import { administer, changeGrant, loadPolicy } from '../dist/administration.js';
 import { deposit, fields, issueForm, saveDraft, selectVersion } from '../dist/drafts.js';
+import { exportWorker } from '../dist/export-worker.js';
 import { mediaRoutes } from '../dist/media.js';
-import { DiskMedia } from '../dist/media-storage.js';
+import { DiskMedia, publicPath } from '../dist/media-storage.js';
 import { deleteEntry, publish } from '../dist/publication.js';
 import { ConfirmationRequired, SessionEnded, SessionStore } from '../dist/session-store.js';
 import { writeCollection } from '../dist/write-auth.js';
@@ -408,25 +409,44 @@ test('an Entry removed during authorization stays missing even without the requi
   assert.deepEqual(sessions.events, []);
 });
 
-test('media replacement and confirmed removal keep the original when the final recheck expires', async t => {
+async function attachedMedia(t) {
+  await db.query('UPDATE media_installation SET exports_enabled=false');
   const { eid } = await restrictedEntry();
   await db.query('UPDATE collection_grants SET level=3');
   sessions.authority.grants = [{ ...regional, role: 'edit' }];
   sessions.use = async () => actor;
   sessions.csrfToken = () => 'csrf';
-  sessions.write = function(who, check, change) {
+  sessions.write = async function(who, check, change) {
     this.events.push(check);
+    if (check === 'privileged') await this.onPrivileged?.();
     this.check = check;
-    return ControlledSessions.prototype.write.call(this, who, check, change);
+    try {
+      return await ControlledSessions.prototype.write.call(this, who, check, async (...args) => {
+        const result = await change(...args);
+        if (check !== 'ordinary') await this.afterChange?.(check);
+        return result;
+      });
+    } catch (error) {
+      await this.afterRollback?.();
+      throw error;
+    }
   };
 
   const root = await mkdtemp(join(tmpdir(), 'media-write-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const store = new DiskMedia(root);
+  t.mock.method(store, 'exclusive', function(cid, work) {
+    return DiskMedia.prototype.exclusive.call(this, cid, async () => {
+      if (sessions.expireAtLock) sessions.expired = sessions.expireAtLock;
+      return work();
+    });
+  });
   for (const operation of ['stage', 'put', 'withdrawExports', 'withdraw', 'delete', 'publish', 'discard']) {
-    t.mock.method(store, operation, function(...args) {
+    t.mock.method(store, operation, async function(...args) {
       sessions.events.push(operation);
-      return DiskMedia.prototype[operation].apply(this, args);
+      const result = await DiskMedia.prototype[operation].apply(this, args);
+      if (operation === 'discard' && sessions.failCleanup) throw Error('staging cleanup failed');
+      return result;
     });
   }
   const app = express();
@@ -448,15 +468,23 @@ test('media replacement and confirmed removal keep the original when the final r
   const original = (await db.query('SELECT * FROM media')).rows;
   const path = '/' + original[0].id;
 
+  const remove = () => post(path + '/delete', new URLSearchParams({ csrf: 'csrf', revision: '2', confirm: 'yes' }));
+  const replace = () => upload(path + '/replace', '2');
   sessions.events = [];
-  sessions.expired = new SessionEnded();
-  assert.equal((await upload(path + '/replace', '2')).status, 401);
+  return { root, png, original, remove, replace };
+}
+
+test('media waits for the storage lock before recheck and preserves denials despite cleanup failure', async t => {
+  sessions.failCleanup = true;
+  const { root, original, remove, replace } = await attachedMedia(t);
+  sessions.expireAtLock = new SessionEnded();
+  assert.equal((await replace()).status, 401);
   assert.deepEqual(sessions.events, ['ordinary', 'site', 'stage', 'site', 'recheck', 'discard']);
   assert.deepEqual(await readdir(join(root, 'stage')), []);
 
   sessions.events = [];
-  sessions.expired = new ConfirmationRequired();
-  const remove = () => post(path + '/delete', new URLSearchParams({ csrf: 'csrf', revision: '2', confirm: 'yes' }));
+  sessions.expired = undefined;
+  sessions.expireAtLock = new ConfirmationRequired();
   assert.equal(await (await remove()).text(), 'step-up');
   assert.deepEqual(sessions.events, ['ordinary', 'privileged', 'recheck']);
   assert.deepEqual((await db.query('SELECT * FROM media')).rows, original);
@@ -464,11 +492,53 @@ test('media replacement and confirmed removal keep the original when the final r
   assert.equal((await loadPolicy(db, cid, actor.id)).content_revision, 2);
   assert.deepEqual((await db.query('SELECT action, revision FROM audit_events')).rows,
     [{ action: 'media-attach', revision: 2 }]);
+});
 
+test('a new Entry revision stops confirmed media removal before recheck', async t => {
+  const { remove } = await attachedMedia(t);
+  sessions.onPrivileged = () => db.query('UPDATE entries SET revision=3');
+  assert.equal((await remove()).status, 409);
+  assert.deepEqual(sessions.events, ['ordinary', 'privileged']);
+});
+
+test('expiry after withdrawal restores only committed public media and exports before retry', async t => {
+  const { root, original, png, remove } = await attachedMedia(t);
+  assert.equal(await exportWorker(db, root)(), true);
+  const archive = join(root, 'exports/live', cid, 'entries.csv');
+  const csv = await readFile(archive);
+  const { rows: [saved] } = await db.query('SELECT generation FROM exports');
+  const image = join(root, 'public', publicPath(cid, (await db.query('SELECT * FROM public_media')).rows[0]));
+  sessions.afterChange = async () => {
+    await assert.rejects(readFile(image), { code: 'ENOENT' });
+    await assert.rejects(readFile(archive), { code: 'ENOENT' });
+    throw new ConfirmationRequired();
+  };
+  assert.equal(await (await remove()).text(), 'step-up');
+  assert.deepEqual(await readFile(image), png);
+  assert.deepEqual(await readFile(archive), csv);
+  assert.deepEqual((await db.query('SELECT * FROM media')).rows, original);
+
+  sessions.afterChange = undefined;
   sessions.events = [];
-  sessions.expired = undefined;
   assert.equal((await remove()).status, 303);
   assert.deepEqual(sessions.events, ['ordinary', 'privileged', 'recheck', 'withdrawExports', 'withdraw', 'delete']);
   assert.deepEqual(await readdir(join(root, 'objects', cid)), []);
+  await assert.rejects(readFile(archive), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(root, 'exports/generations', cid, saved.generation, 'entries.csv')), { code: 'ENOENT' });
   assert.deepEqual((await db.query('SELECT state FROM media')).rows, [{ state: 'deleted' }]);
+});
+
+test('an expired replacement cannot restore public files after a concurrent restriction', async t => {
+  const { root, original, replace } = await attachedMedia(t);
+  assert.equal(await exportWorker(db, root)(), true);
+  const image = join(root, 'public', publicPath(cid, (await db.query('SELECT * FROM public_media')).rows[0]));
+  sessions.afterChange = () => {
+    if (sessions.events.includes('put')) throw new SessionEnded();
+  };
+  sessions.afterRollback = () => db.query('UPDATE collections SET public_level=0');
+  assert.equal((await replace()).status, 401);
+  assert.deepEqual((await db.query('SELECT * FROM media')).rows, original);
+  await assert.rejects(readFile(image), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(root, 'exports/live', cid, 'entries.csv')), { code: 'ENOENT' });
+  assert.deepEqual(await readdir(join(root, 'objects', cid)), [original[0].object_key]);
 });

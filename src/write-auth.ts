@@ -4,18 +4,21 @@ import type { Target } from './drafts.js';
 import { covers, levels } from './policy.js';
 import type { Actor, Authority, SessionStore } from './session-store.js';
 
+export type EntryTarget = Target & { mid?: string };
 type Context = { db: PoolClient; item: CollectionPolicySnapshot; authority: Authority };
 
 type Access =
-  | { target: Target; role: 'manage'; previous: CollectionPolicySnapshot; revision?: never }
-  | { target: Target; role: 'add' | 'edit'; previous?: CollectionPolicySnapshot; revision?: never; privileged?: false }
-  | { target: Target; role: 'edit'; previous: CollectionPolicySnapshot; revision?: never; privileged: true }
+  | { target: EntryTarget; role: 'manage'; previous: CollectionPolicySnapshot; revision?: never }
+  | { target: EntryTarget; role: 'add' | 'edit'; previous?: CollectionPolicySnapshot; revision?: never; privileged?: false }
+  | { target: EntryTarget; role: 'edit'; previous: CollectionPolicySnapshot; revision?: never; privileged: true }
   | { target?: never; role: 'manage' | 'admin' | 'recover'; previous: CollectionPolicySnapshot | undefined; revision: string };
 
 // Preparation may lock and verify rows. Leave mutations and withdrawal to commit.
 type DirectWrite<T> = Access & { prepare?: never; commit(ctx: Context): Promise<T> };
 type PreparedWrite<T, Prepared> = Access & {
   prepare(ctx: Context): Promise<Prepared>;
+  // Acquire any additional resource lock before checking the session deadline.
+  withLock?<R>(work: () => Promise<R>): Promise<R>;
   commit(ctx: Context & { prepared: Prepared }): Promise<T>;
 };
 
@@ -27,7 +30,7 @@ function checkPolicy(previous: CollectionPolicySnapshot, item: CollectionPolicyS
   if (role !== 'recover' && item.require_site_grant && !covers(authority.grants, role, item)) throw new AdminError(403);
 }
 
-async function lockCollection(db: PoolClient, actor: string, cid: string, role: Access['role'], target?: Target & { mid?: string }) {
+async function lockCollection(db: PoolClient, actor: string, cid: string, role: Access['role'], target?: EntryTarget) {
   const locked = await db.query('SELECT id FROM collections WHERE id=$1 FOR UPDATE', [cid]);
   if (!locked.rowCount) throw new AdminError(404);
   // Reload grants in a new statement after waiting behind another administrator.
@@ -49,8 +52,8 @@ async function lockCollection(db: PoolClient, actor: string, cid: string, role: 
 
 // Finish the ordinary preflight before contacting Login for a required Site
 // Grant. Neither snapshot replaces authorization on the final write.
-export function preflightCollection<T>(sessions: SessionStore, actor: Actor, target: Target,
-  role: 'add' | 'edit' | 'manage', prepare: (db: PoolClient, target: Target) => Promise<T>,
+export function preflightCollection<T>(sessions: SessionStore, actor: Actor, target: EntryTarget,
+  role: 'add' | 'edit' | 'manage', prepare: (db: PoolClient, target: EntryTarget) => Promise<T>,
   previous?: CollectionPolicySnapshot) {
   return sessions.write(actor, previous?.require_site_grant ? 'site' : 'ordinary', async (db, authority) => {
     if (target.owner !== actor.id) throw new AdminError(403);
@@ -81,7 +84,10 @@ export function writeCollection<T, P>(sessions: SessionStore, actor: Actor, writ
       return write.commit(ctx);
     }
     const prepared = await write.prepare(ctx);
-    await recheck();
-    return write.commit({ ...ctx, prepared });
+    const commit = async () => {
+      await recheck();
+      return write.commit({ ...ctx, prepared });
+    };
+    return write.withLock ? write.withLock(commit) : commit();
   });
 }

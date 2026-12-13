@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream, realpathSync } from 'node:fs';
-import { chmod, link, lstat, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, open, readdir, readFile, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, sep } from 'node:path';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -25,16 +25,22 @@ export function publicPath(cid: string, file: Omit<Projection, 'object_key'>) {
   return uuid(cid) + '/' + uuid(file.media_generation) + '/' + uuid(file.id) + '.' + formats[file.mime].ext;
 }
 
+export type WithdrawnExport = {
+  generation: string;
+  restore(): Promise<void>;
+  retire(): Promise<void>;
+};
+
 export interface MediaStorage {
   checkInstance(id: string, initialize: boolean): Promise<void>;
-  exclusive(cid: string, work: () => Promise<void>): Promise<void>;
+  exclusive<T>(cid: string, work: () => Promise<T>): Promise<T>;
   stage(input: Readable, filename: string, type: string): Promise<Staged>;
   discard(key: string): Promise<void>;
   put(cid: string, key: string): Promise<void>;
   open(cid: string, key: string, range?: ByteRange): Promise<Readable>;
   delete(cid: string, key: string): Promise<void>;
   publish(cid: string, file: Projection): Promise<void>;
-  withdrawExports(cid: string): Promise<void>;
+  withdrawExports(cid: string, reversible?: boolean): Promise<WithdrawnExport | undefined>;
   withdraw(cid: string, file?: Projection): Promise<void>;
   inventory(): Promise<string[]>;
   prune(cid: string, files: Projection[], visible: boolean): Promise<void>;
@@ -131,7 +137,7 @@ export class DiskMedia implements MediaStorage {
 
   // The descriptor belongs to this process. flock(1) acquires its lock
   // on the shared open file description, which survives the child exiting.
-  async exclusive(cid: string, work: () => Promise<void>) {
+  async exclusive<T>(cid: string, work: () => Promise<T>) {
     const dir = join(this.root, 'locks');
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const lock = await open(join(dir, uuid(cid)), 'a', 0o600);
@@ -141,7 +147,7 @@ export class DiskMedia implements MediaStorage {
       });
       const [status] = await once(child, 'close');
       if (status !== 0) throw Error('Media lock unavailable');
-      await work();
+      return await work();
     } finally {
       await lock.close();
     }
@@ -203,9 +209,28 @@ export class DiskMedia implements MediaStorage {
     }
   }
 
-  async withdrawExports(cid: string) {
-    await rm(join(this.root, 'exports/live', uuid(cid)), { force: true });
-    await rm(join(this.root, 'exports/generations', cid), { recursive: true, force: true });
+  async withdrawExports(cid: string, reversible = false) {
+    const live = join(this.root, 'exports/live', uuid(cid));
+    const generations = join(this.root, 'exports/generations', cid);
+    // nginx serves only the live pointer. Keep its immutable generation
+    // until the session adapter has confirmed the transaction.
+    if (reversible) {
+      const target = await readlink(live).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      if (target) {
+        const generation = uuid(target.split('/').at(-1)!);
+        if (target !== '../generations/' + cid + '/' + generation) throw Error('Invalid export pointer');
+        await rm(live);
+        return {
+          generation,
+          restore: () => symlink(target, live),
+          retire: () => rm(join(generations, generation), { recursive: true, force: true }),
+        };
+      }
+    }
+    await rm(live, { force: true });
+    await rm(generations, { recursive: true, force: true });
   }
 
   async withdraw(cid: string, file?: Projection) {
