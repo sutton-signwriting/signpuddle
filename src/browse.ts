@@ -1,7 +1,8 @@
+import { searchSigns, BroadSearch } from './sign-search.js';
 import { rateLimit } from 'express-rate-limit';
 import { searchWords } from './word-search.js';
 import { levels } from './policy.js';
-import { parseBrowseQuery, browseQuery, wordQuery } from './browse-paths.js';
+import { parseBrowseQuery, browseQuery, searchQuery } from './browse-paths.js';
 import type { Challenge } from './auth.js';
 import { AuthorizationRequired, type SessionStore } from './session-store.js';
 import { render } from './render.js';
@@ -79,9 +80,9 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
       res.status(413).send(templates.render('error.njk', { ...context, message: t.tooLarge }));
       return;
     }
-    const search = res.locals.wordSearch ? wordQuery(req.query) : null;
+    const search = res.locals.search ? searchQuery(req.query) : null;
     if (search?.invalid || invalid) {
-      res.status(422).send(templates.render('error.njk', { ...context, message: search ? t.invalidWord : t.invalid }));
+      res.status(422).send(templates.render('error.njk', { ...context, message: !search ? t.invalid : search.type === 'word' ? t.invalidWord : t.invalidSearch }));
       return;
     }
     const collection = cid ? 'collections/' + (isUuid(cid) ? cid : 'missing') : '';
@@ -100,7 +101,9 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
     let result;
     try {
       if (cid && search) {
-        const result = await searchWords(db, cid, search, page, principal?.id);
+        const result = search.type === 'word'
+          ? await searchWords(db, cid, search, page, principal?.id)
+          : await searchSigns(db, cid, search, page, principal?.id);
         res.status(result ? 200 : 404).send(templates.render('search.njk', {
           ...context, search, result, collection, signIn: result && signIn, switches: switches(!result),
           previous: page > 1 ? search.query(page - 1) : null,
@@ -118,7 +121,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
       }
       result = cid ? await findCollection(db, cid, page, principal?.id) : await listCollections(db, filters, page, principal?.id);
     } catch (error) {
-      if (search && error instanceof Error && 'code' in error && error.code === '57014') {
+      if (search && (error instanceof BroadSearch || error instanceof Error && 'code' in error && error.code === '57014')) {
         res.status(422).send(templates.render('error.njk', { ...context, message: t.broadSearch }));
         return;
       }
@@ -151,7 +154,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
     },
   });
   routes.get(['/collections/:cid/search', '/:locale/collections/:cid/search'], throttle, (_req, res, next) => {
-    res.locals.wordSearch = true;
+    res.locals.search = true;
     next();
   }, show);
   routes.get(['/', '/collections/:cid', '/:locale/', '/:locale/collections/:cid', entryPath, '/:locale' + entryPath], show);

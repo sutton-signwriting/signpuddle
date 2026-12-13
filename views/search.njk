@@ -1,17 +1,45 @@
 {% extends "layout.njk" %}
-{% block title %}{% if result %}{{ t.wordSearch }}{% else %}{{ t.missing }}{% endif %}{% endblock %}
+{% block title %}{% if result %}{{ t[search.type + "Search"] }}{% else %}{{ t.missing }}{% endif %}{% endblock %}
 {% block content %}
   {% if not result %}<h1>{{ t.missing }}</h1>
   {% else %}
   <a href="/{{ locale }}/{{ collection }}"><bdi>{{ result.name }}</bdi></a>
-  <h1>{{ t.wordSearch }}</h1>
+  <h1>{{ t[search.type + "Search"] }}</h1>
   <form method="get">
+    {% if search.type == "symbol" %}
+    <input type="hidden" name="type" value="symbol">
+    <label>{{ t.base }} <input name="q" dir="ltr" value="{{ search.q }}" placeholder="100" required maxlength="4"></label>
+    {% for name in ["fill", "rotation", "part"] %}
+    <label>{{ t[name] }} <select name="{{ name }}">
+      {% if name != "part" %}<option value="">{{ t.any }}</option>{% endif %}
+      {% for value in search[name + "s"] %}
+      <option value="{{ value }}"{% if value == search[name] %} selected{% endif %}>{{ t[value] or value }}</option>
+      {% endfor %}
+    </select></label>
+    {% endfor %}
+    {% elif search.type == "sign" %}
+    <input type="hidden" name="type" value="sign">
+    <label>{{ t.fswSign }} <input name="q" dir="ltr" value="{{ search.q }}" placeholder="M520x520S10000490x490" required maxlength="4096"></label>
+    <label>{{ t.match }} <select name="mode">
+      <option value="exact">{{ t.exact }}</option>
+      <option value="structural"{% if search.mode == "structural" %} selected{% endif %}>{{ t.structural }}</option>
+    </select></label>
+    <fieldset><legend>{{ t.structural }}</legend>
+      {% for flag in search.flags %}
+      <label><input name="{{ flag }}" type="checkbox" value="1"{% if search[flag] %} checked{% endif %}> {{ t[flag] }}</label>
+      {% endfor %}
+    </fieldset>
+    {% elif search.type == "query" %}
+    <input type="hidden" name="type" value="query">
+    <label>{{ t.querySearch }} <input name="q" dir="ltr" value="{{ search.q }}" placeholder="QS100uu490x490V5" required maxlength="256"></label>
+    {% else %}
     <label>{{ t.word }} <input name="q" value="{{ search.q }}" required maxlength="256"></label>
     <label>{{ t.match }} <select name="mode">
       {% for mode in search.modes %}
       <option value="{{ mode }}"{% if mode == search.mode %} selected{% endif %}>{{ t[mode] }}</option>
       {% endfor %}
     </select></label>
+    {% endif %}
     <button>{{ t.search }}</button>
   </form>
   {% if search.key %}
@@ -19,7 +47,9 @@
   {% if not result.items.length %}<p>{{ t.noMatches }}</p>{% endif %}
   <ul>
     {% for row in result.items %}
-    <li><a href="/{{ locale }}/{{ collection }}/entries/{{ row.id }}"><bdi>{{ row.terms | join(" · ") }}</bdi></a></li>
+    <li><a href="/{{ locale }}/{{ collection }}/entries/{{ row.id }}"><bdi>{{ row.terms | join(" · ") or t.entry }}</bdi></a>
+      {% for hit in row.positions %}<a href="/{{ locale }}/{{ collection }}/entries/{{ row.id }}#{{ hit.field }}-{{ hit.position }}">{{ t[hit.field] }} {{ hit.position }}</a> {% endfor %}
+    </li>
     {% endfor %}
   </ul>
   {% include "pagination.njk" %}

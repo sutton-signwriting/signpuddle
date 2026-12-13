@@ -78,7 +78,7 @@ test('Collection Grants scope private counts, filters, Entries, previews and ima
   const other = await signIn();
   for (const visitor of ['', other.cookie]) {
     assert.doesNotMatch(await (await get('/en/', visitor)).text(), /Libras|Jardim/);
-    for (const path of [collection, collection + '/search?q=Flor', entry, entry + '/sign.svg']) assert.equal((await get(path, visitor)).status, 404);
+    for (const path of [collection, collection + '/search?q=Flor', collection + '/search?type=query&q=QS100uu', entry, entry + '/sign.svg']) assert.equal((await get(path, visitor)).status, 404);
     assert.equal((await post(entry + '/preview', visitor, {})).status, 404);
   }
   assert.match(await (await get('/en/?language=Libras', cookie)).text(), /Collections \(1\)[\s\S]+Entries \(1\)/);
@@ -86,6 +86,7 @@ test('Collection Grants scope private counts, filters, Entries, previews and ima
   await owner.query('REVOKE SELECT ON terms FROM health_probe');
   try {
     assert.match(await (await get(collection + '/search?q=Flor', cookie)).text(), />Flor</);
+    assert.match(await (await get(collection + '/search?type=query&q=QS100uu', cookie)).text(), /#signtext-2/);
   } finally {
     await owner.query('GRANT SELECT ON terms TO health_probe');
   }

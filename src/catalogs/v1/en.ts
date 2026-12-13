@@ -1,4 +1,21 @@
 export default {
+  signSearch: 'Search by sign',
+  fswSign: 'FSW sign',
+  structural: 'Structural',
+  variants: 'Exact variants',
+  locations: 'Locations',
+
+  querySearch: 'Search by FSW query',
+  symbolSearch: 'Search by symbol',
+  base: 'ISWA base',
+  fill: 'Fill',
+  rotation: 'Rotation',
+  part: 'Part',
+  spatial: 'Spatial',
+  sequence: 'Sequence',
+  any: 'Any',
+  invalidSearch: 'Check your SignWriting search and page.',
+
   invalidWord: 'Enter a word of up to 256 characters and check the match type and page.',
   broadSearch: 'Search took too long. Try a more specific word.',
   prefix: 'Starts with', contains: 'Contains', noMatches: 'No matching Entries on this page.',

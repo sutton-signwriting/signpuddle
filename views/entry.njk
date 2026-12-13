@@ -18,7 +18,7 @@
       <h2>{{ t[field] }}</h2>
       {% set url = "/" + locale + "/" + destination + "/" + field %}
       <img src="{{ url }}.svg" alt="{{ t[field] }} · {{ entry[field] }}">
-      <p dir="ltr">{{ entry[field] }}</p>
+      <p dir="ltr">{% for token in entry[field].split(" ") %}<span id="{{ field }}-{{ loop.index }}">{{ token }}</span>{% if not loop.last %} {% endif %}{% endfor %}</p>
       <p><a href="{{ url }}.svg">SVG</a> · <a href="{{ url }}.png">PNG</a></p>
       <form method="post" action="/{{ locale }}/{{ destination }}/preview#input-{{ field }}">
         <input type="hidden" name="field" value="{{ field }}">

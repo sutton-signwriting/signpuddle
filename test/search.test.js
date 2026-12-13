@@ -1,3 +1,4 @@
+import { fswquery } from '@sutton-signwriting/core/core.js';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
@@ -19,7 +20,7 @@ before(async t => {
   owner = new Client({ connectionString: service.ownerUrl });
   await owner.connect();
   await owner.query(await readFile('db/demo.sql', 'utf8'));
-  await owner.query('GRANT SELECT ON public_collections, public_entries, public_terms TO health_probe');
+  await owner.query('GRANT SELECT ON public_collections, public_entries, public_terms, public_signs, public_symbols TO health_probe');
 });
 
 test('a reader can search by exact term without JavaScript and share the localized URL', async t => {
@@ -52,6 +53,7 @@ test('literal matches agree with a reference scan across modes and pages', async
     ['éXXstrasse'], ...Array.from({ length: 12 }, (_, i) => [q + i]),
   ];
   const id = i => '20000000-0000-4000-8000-' + String(i).padStart(12, '0');
+  t.after(() => owner.query("DELETE FROM entries WHERE id = ANY($1)", [Array.from({ length: fixtures.length + 2 }, (_, i) => id(i))]));
   for (const [i, terms] of [...fixtures, ['deleted ' + q], ['outside ' + q]].entries()) {
     await owner.query(`WITH added AS (
       INSERT INTO entries(id, collection_id, sign, deleted_at)
@@ -128,4 +130,127 @@ test('search throttling honors the locale prefix and browser preferences', async
     assert.equal(response.status, 429);
     assert.ok((await response.text()).includes('lang="' + locale + '"'));
   }
+});
+
+test('symbol controls locate variants in the sequence or passage without JavaScript', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ javaScriptEnabled: false });
+  page.setDefaultTimeout(2500);
+  await page.goto(origin + collection);
+  await page.getByRole('link', { name: 'Search by symbol' }).click();
+  await page.getByLabel('ISWA base').fill('100');
+  await page.getByLabel('Fill').selectOption('1');
+  await page.getByLabel('Rotation').selectOption('1');
+  await page.getByLabel('Part').selectOption('spatial');
+  await page.getByRole('button', { name: 'Search' }).click();
+  await page.reload();
+  assert.equal(await page.getByLabel('Fill').inputValue(), '1');
+  assert.equal(await page.getByLabel('Rotation').inputValue(), '1');
+  assert.equal(await page.getByLabel('Part').inputValue(), 'spatial');
+  assert.match(await page.locator('main li').innerText(), /Flower.*Passage 2/s);
+  await page.getByLabel('Part').selectOption('sequence');
+  await page.getByRole('button', { name: 'Search' }).click();
+  assert.match(await page.locator('main li').innerText(), /Flower.*Sign 1/s);
+  assert.doesNotMatch(await page.locator('main li').innerText(), /Passage/);
+});
+
+const ocean = collection.replace(/1$/, '2');
+test('indexed FSW queries agree with a per-sign scan of passages', async () => {
+  const passages = [
+    'AS10000S10011M550x550S10000490x490 M550x550S10011490x490',
+    'AS10011S10000M550x550S10000495x495S10011490x490 S38700463x496 M550x550S10000496x490',
+    'M550x550S10011490x490 M550x550S10000485x485',
+  ];
+  const ids = [];
+  for (const signtext of passages) {
+    const { rows: [entry] } = await owner.query(
+      'INSERT INTO entries(collection_id,signtext) SELECT id,$1 FROM collections WHERE legacy_sgn=43 RETURNING id',
+      [signtext]);
+    ids.push(entry.id);
+  }
+  for (const q of ['QS10000S10011', 'QAS10000S10011T', 'QAS10011TS100uu', 'QR100t105',
+    'QS100uu490x490V5', 'QS10000490x490V0', 'QS100u1', 'QS10000oS10011', 'QT']) {
+    const expected = passages.flatMap((passage, i) => passage.split(' ').flatMap((sign, n) =>
+      fswquery.results(q, sign).length ? [ids[i] + '#signtext-' + (n + 1)] : []));
+    const response = await fetch(origin + ocean + '/search?type=query&q=' + q);
+    assert.equal(response.status, 200, q);
+    const html = await response.text();
+    assert.deepEqual([...html.matchAll(/entries\/([\da-f-]+#signtext-\d+)/g)].map(m => m[1]), expected.sort(), q);
+    assert.ok(html.includes('Entries (' + new Set(expected.map(hit => hit.split('#')[0])).size + ')'));
+  }
+});
+
+test('sign equality and derived queries keep selected options and position links', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ javaScriptEnabled: false });
+  page.setDefaultTimeout(2500);
+  await page.goto(origin + collection);
+  await page.getByRole('link', { name: 'Search by sign', exact: true }).click();
+  const sign = 'AS10011L520x520S10000490x490';
+  await page.getByLabel('FSW sign').fill(sign);
+  const submit = page.getByRole('button', { name: 'Search' });
+  await submit.click();
+  assert.equal(await page.locator('a[href*="#sign-"]').count(), 1);
+  assert.equal(await page.locator('a[href*="#signtext-"]').count(), 0);
+  await page.getByLabel('Match').selectOption('structural');
+  await submit.click();
+  assert.equal(await page.locator('a[href*="#signtext-"]').count(), 2);
+  await page.getByLabel('Exact variants').check();
+  await submit.click();
+  assert.equal(await page.locator('a[href*="#signtext-"]').count(), 1);
+  await page.getByLabel('Sequence').check();
+  await page.getByLabel('Locations').check();
+  await submit.click();
+  await page.reload();
+  assert.equal(await page.getByLabel('FSW sign').inputValue(), sign);
+  for (const label of ['Sequence', 'Locations', 'Exact variants']) assert.ok(await page.getByLabel(label).isChecked());
+  assert.equal(await page.locator('a[href*="#signtext-"]').count(), 0);
+  await page.getByRole('link', { name: 'Sign 1' }).click();
+  assert.equal(await page.locator(':target').innerText(), sign);
+});
+
+test('malformed, partial and excessive searches are rejected', async () => {
+  const path = origin + collection + '/search?';
+  for (const query of ['type=query&q=QS10000junk', 'type=query&q=QS10000%0A', 'type=query&q=Q',
+    'type=query&q=QR300t100', 'type=query&q=QS100uu490x490V999', 'type=query&q=QS00000oS10000',
+    'type=query&q=Q' + 'S100uu'.repeat(17), 'type=query&q=QS10000&q=QS10011',
+    'type=sign&q=M520x520S10000490x490xyz', 'type=symbol&q=100&fill=6',
+    'type=symbol&q=100&rotation=g', 'type=symbol&q=100&part=bad', 'type=query&q=QS100uu&mode=bad']) {
+    const response = await fetch(path + query, { headers: { 'x-forwarded-for': '192.0.2.23' } });
+    assert.equal(response.status, 422, query);
+  }
+});
+
+test('search follows committed edits, reindexing, visibility changes and tombstones', async () => {
+  const cid = collection.split('/').pop();
+  const { rows: [{ id }] } = await owner.query(
+    "INSERT INTO entries(collection_id,sign) VALUES ($1,'M550x550S10000460x460') RETURNING id", [cid]);
+  const lookup = async q => {
+    const response = await fetch(origin + collection + '/search?type=query&q=' + q);
+    assert.equal(response.status, 200);
+    return (await response.text()).includes(id + '#sign-1');
+  };
+  const old = 'QS10000460x460V0';
+  const current = 'QS10011460x460V0';
+  await owner.query('BEGIN');
+  await owner.query("UPDATE entries SET sign='M550x550S10011460x460' WHERE id=$1", [id]);
+  assert.ok(await lookup(old));
+  assert.ok(!await lookup(current));
+  await owner.query('COMMIT');
+  assert.ok(!await lookup(old));
+  assert.ok(await lookup(current));
+  await owner.query('SELECT reindex_collection($1)', [cid]);
+  assert.ok(await lookup(current));
+  await owner.query('UPDATE collections SET published=false WHERE id=$1', [cid]);
+  try {
+    assert.equal((await fetch(origin + collection + '/search?type=query&q=' + current)).status, 404);
+  } finally {
+    await owner.query('UPDATE collections SET published=true WHERE id=$1', [cid]);
+  }
+  await owner.query('UPDATE entries SET deleted_at=now() WHERE id=$1', [id]);
+  assert.ok(!await lookup(current));
+  await owner.query('SELECT reindex_collection($1)', [cid]);
+  assert.ok(!await lookup(current));
 });

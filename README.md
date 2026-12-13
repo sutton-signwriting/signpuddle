@@ -20,7 +20,7 @@ npm ci
 npm run typecheck
 npm run build
 DATABASE_URL="$OWNER_URL" npm run migrate
-psql "$OWNER_URL" -v ON_ERROR_STOP=1 -c 'GRANT SELECT ON public_collections, public_entries, public_terms TO signpuddle'
+psql "$OWNER_URL" -v ON_ERROR_STOP=1 -c 'GRANT SELECT ON public_collections, public_entries, public_terms, public_signs, public_symbols TO signpuddle'
 # Optional synthetic Collections for a fresh local database only
 psql "$OWNER_URL" -v ON_ERROR_STOP=1 -f db/demo.sql
 DATABASE_URL='postgresql://signpuddle:local-password@127.0.0.1:5432/signpuddle' PORT=3000 npm start
@@ -40,13 +40,34 @@ available. The tests build the service and use disposable PostgreSQL 17
 containers with synthetic credentials. They cover database outage recovery,
 Collection visibility, paging and localized browsing with JavaScript disabled.
 
-Search a Collection at `/:locale/collections/:cid/search` with `q`, optional
-`mode` (`exact` by default, `prefix` or `contains`) and `page` (starting at 1).
-Search accepts up to 256 UTF-16 code units and returns 12 Entries per page.
-The service allows 90 search requests per minute per IP address and limits
-each search statement to 1.2 seconds. On upgrade, apply migration 009 and
-grant the web role SELECT on `public_terms` as shown above. With sign-in
-enabled, also grant SELECT on `active_terms`.
+Search a Collection at `/:locale/collections/:cid/search` with `q` and an
+optional `page` starting at 1. Each page contains up to 12 distinct Entries.
+
+- Word search accepts up to 256 UTF-16 code units and `mode=exact` (default),
+  `prefix` or `contains`.
+- Use `type=symbol&q=100` for an ISWA base. Optional filters are `fill` (0–5),
+  `rotation` (0–f) and `part` (spatial by default, sequence or any).
+- Use `type=sign` with one FSW sign for equality. In `mode=structural`,
+  add `sequence=1`, `variants=1` or `locations=1` to constrain the pattern.
+- Use `type=query&q=QS100uu490x490V5` for a complete FSW query. Structural
+  and explicit queries allow 16 items including alternatives, 256 characters,
+  coordinates 250–749 and variance up to 250 (default 20). Passage positions
+  start at 1 and include punctuation.
+
+The service allows 90 searches per minute per IP address and limits each
+statement to 1.2 seconds. Sign searches reject more than 5,000 candidate
+positions or over 150 ms of pattern evaluation. Narrow a broad query by
+putting a more specific spatial constraint first.
+
+Apply migration 010 and grant the web role access to the public views above
+and, for signed-in users, the active views below. Migration 010 backfills
+existing Entries. Writes refresh projections in the same transaction.
+After a library upgrade, run `BEGIN` and `SELECT reindex_collection('collection-uuid')`
+as schema owner for each Collection. Compare representative matches and
+positions from the rebuilt views in that transaction with the still-live
+results in a second connection. Use `ROLLBACK` for unexpected differences
+or `COMMIT` to publish the rebuild. Readers retain access during the rebuild,
+which locks the Collection and its Entries against writes.
 
 The demo Entry in Jardim has a sign and a passage. Open either preview
 with FSW selected, or select SWU before pasting Unicode. Copy as SWU
@@ -54,7 +75,7 @@ provides selectable text without JavaScript. Preview never saves changes.
 
 The schema owner needs permission to install pg_trgm. Migration 002 seeds
 the ISWA inventory from the pinned font database. The anonymous web role only needs
-the three public views above. Keep the built render-child.js alongside the
+the five public views above. Keep the built render-child.js alongside the
 server. Rendering permits 128 symbols per field, 64 passage segments,
 one million pixels and two seconds per image. FSW remains readable when
 an image exceeds the limits.
@@ -62,7 +83,7 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 009 and grant the web role the following additional permissions.
+migrations through 010 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
@@ -71,7 +92,7 @@ GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, first_activity, refresh_cip
   access_token, access_expires_at, recent_auth_time, additional_sids) ON partner_sessions TO signpuddle;
 GRANT SELECT, INSERT, UPDATE (closing_at, grant_cache) ON partner_session_status TO signpuddle;
 GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON partner_ended_sessions TO signpuddle;
-GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, active_terms TO signpuddle;
+GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, active_terms, active_signs, active_symbols TO signpuddle;
 GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region,
   public_level, registered_level, policy_revision, archived_at) ON collections TO signpuddle;
 GRANT INSERT, UPDATE, DELETE ON collection_grants TO signpuddle;
@@ -185,7 +206,7 @@ for the web service and the account CLI. Nexus always requires OIDC.
 An unconfigured development server still supports anonymous browsing.
 A Login outage never switches authentication modes.
 
-Build and migrate through 009. The migration generates a permanent issuer
+Build and migrate through 010. The migration generates a permanent issuer
 for this database. Preserve it on restore and initialize a fresh database
 for each independent installation. In addition to the public views in
 Local development, grant the following permissions to the web role
@@ -194,7 +215,7 @@ need database connection and schema usage. Keep the CLI credentials
 outside the service environment.
 
 ```sql
-GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, active_terms TO signpuddle;
+GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, active_terms, active_signs, active_symbols TO signpuddle;
 GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region,
   public_level, registered_level, policy_revision, archived_at) ON collections TO signpuddle;
 GRANT INSERT, UPDATE, DELETE ON collection_grants TO signpuddle;
@@ -251,9 +272,9 @@ no account sync, legacy claim binding or Activity Telemetry.
 
 ## Writing Entries
 
-For either authentication mode migrate through 009 and grant the web role
+For either authentication mode migrate through 010 and grant the web role
 these additional permissions. Anonymous-only installations still need just
-the three public views.
+the five public views.
 
 ```sql
 GRANT SELECT ON iswa_symbols, case_folds TO signpuddle;

@@ -1,3 +1,4 @@
+import { signParams, signQuery } from './sign-search.js';
 import { caseFold } from 'unicode-case-folding';
 import { fields, isUuid, type Filters } from './collections.js';
 import { locales } from './catalogs/v1/index.js';
@@ -31,7 +32,8 @@ export function browseQuery(filters: Filters, page: number) {
 const modes = ['exact', 'prefix', 'contains'] as const;
 export type WordSearch = { key: string; mode: typeof modes[number] };
 
-export function wordQuery(params: Record<string, unknown>) {
+export function searchQuery(params: Record<string, unknown>) {
+  if (params.type !== undefined) return signQuery(params);
   const q = typeof params.q === 'string' && params.q.length <= 256 ? params.q : '';
   const key = caseFold(q.normalize('NFC').replace(/^[\s\u0085]+|[\s\u0085]+$/gu, ''));
   const mode = modes.find(value => value === params.mode) ?? 'exact';
@@ -43,7 +45,7 @@ export function wordQuery(params: Record<string, unknown>) {
     if (page > 1) values.set('page', String(page));
     return '?' + values;
   }
-  return { q, key, mode, modes, invalid, query };
+  return { type: "word" as const, q, key, mode, modes, invalid, query };
 }
 
 export function destination(value: unknown) {
@@ -63,14 +65,14 @@ export function destination(value: unknown) {
     if (!match || !isUuid(match[1]) || (match[2] && !isUuid(match[2]))) return;
   }
   const params = new URLSearchParams(query);
-  const allowed = new Set<string>(search ? ['q', 'mode', 'page'] : [...fields, 'page']);
+  const allowed = new Set<string>(search ? [...signParams, 'mode', 'page'] : [...fields, 'page']);
   for (const key of params.keys()) {
     if (!allowed.has(key) || params.getAll(key).length !== 1) return;
   }
   const { filters, page, invalid } = parseBrowseQuery(Object.fromEntries(params));
   if (invalid) return;
   if (search) {
-    const words = wordQuery(Object.fromEntries(params));
+    const words = searchQuery(Object.fromEntries(params));
     if (words.invalid) return;
     return { locale, path: path + words.query(page) };
   }

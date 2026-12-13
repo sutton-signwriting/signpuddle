@@ -1,4 +1,21 @@
 export default {
+  signSearch: 'البحث بالإشارة',
+  fswSign: 'إشارة FSW',
+  structural: 'بنيوي',
+  variants: 'أشكال مطابقة',
+  locations: 'المواقع',
+
+  querySearch: 'البحث باستعلام FSW',
+  symbolSearch: 'البحث بالرمز',
+  base: 'قاعدة ISWA',
+  fill: 'التعبئة',
+  rotation: 'الدوران',
+  part: 'الجزء',
+  spatial: 'الموضع',
+  sequence: 'التسلسل',
+  any: 'الكل',
+  invalidSearch: 'تحقق من بحث SignWriting والصفحة.',
+
   invalidWord: 'أدخل كلمة لا تتجاوز 256 حرفًا وتحقق من نوع المطابقة والصفحة.',
   broadSearch: 'استغرق البحث وقتًا طويلاً. جرّب كلمة أكثر تحديدًا.',
   prefix: 'تبدأ بـ', contains: 'تحتوي على', noMatches: 'لا توجد مداخل مطابقة في هذه الصفحة.',

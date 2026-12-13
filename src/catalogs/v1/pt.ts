@@ -1,4 +1,21 @@
 export default {
+  signSearch: 'Pesquisar por sinal',
+  fswSign: 'Sinal FSW',
+  structural: 'Estrutural',
+  variants: 'Variantes exatas',
+  locations: 'Localizações',
+
+  querySearch: 'Pesquisar por consulta FSW',
+  symbolSearch: 'Pesquisar por símbolo',
+  base: 'Base ISWA',
+  fill: 'Preenchimento',
+  rotation: 'Rotação',
+  part: 'Parte',
+  spatial: 'Espacial',
+  sequence: 'Sequência',
+  any: 'Qualquer',
+  invalidSearch: 'Verifique a pesquisa SignWriting e a página.',
+
   invalidWord: 'Insira uma palavra de até 256 caracteres e verifique o tipo de correspondência e a página.',
   broadSearch: 'A pesquisa demorou demasiado. Tente uma palavra mais específica.',
   prefix: 'Começa com', contains: 'Contém', noMatches: 'Nenhuma entrada correspondente nesta página.',
