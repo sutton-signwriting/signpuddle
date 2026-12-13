@@ -43,6 +43,12 @@
     <button>{{ t.search }}</button>
   </form>
   {% if search.submitted %}
+  {% if search.frequency.level %}
+  {% include "frequency.njk" %}
+  {% else %}
+  <a href="{{ search.frequency.base }}">{{ t.frequency }}</a>
+  {% endif %}
+  {% if result.items %}
   <h2>{{ t.entries }} ({{ result.total }})</h2>
   {% if not result.items.length %}<p>{{ t.noMatches }}</p>{% endif %}
   <ul>
@@ -52,6 +58,7 @@
     </li>
     {% endfor %}
   </ul>
+  {% endif %}
   {% include "pagination.njk" %}
   {% endif %}
   {% endif %}

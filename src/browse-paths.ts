@@ -1,3 +1,4 @@
+import { frequencyParams, frequencyQuery } from './frequency.js';
 import { signParams, signQuery } from './sign-search.js';
 import { caseFold } from 'unicode-case-folding';
 import { fields, isUuid, type Filters } from './collections.js';
@@ -33,6 +34,12 @@ const modes = ['exact', 'prefix', 'contains'] as const;
 export type WordSearch = { key: string; mode: typeof modes[number] };
 
 export function searchQuery(params: Record<string, unknown>) {
+  const search = originalSearch(params);
+  const frequency = frequencyQuery(params, search.query, search.submitted);
+  return { ...search, frequency, query: frequency.query, invalid: search.invalid || frequency.invalid };
+}
+
+function originalSearch(params: Record<string, unknown>) {
   if (params.type !== undefined) return signQuery(params);
   const q = typeof params.q === 'string' && params.q.length <= 256 ? params.q : '';
   const key = caseFold(q.normalize('NFC').replace(/^[\s\u0085]+|[\s\u0085]+$/gu, ''));
@@ -65,7 +72,7 @@ export function destination(value: unknown) {
     if (!match || !isUuid(match[1]) || (match[2] && !isUuid(match[2]))) return;
   }
   const params = new URLSearchParams(query);
-  const allowed = new Set<string>(search ? [...signParams, 'page'] : [...fields, 'page']);
+  const allowed = new Set<string>(search ? [...signParams, ...frequencyParams, 'page'] : [...fields, 'page']);
   for (const key of params.keys()) {
     if (!allowed.has(key) || params.getAll(key).length !== 1) return;
   }

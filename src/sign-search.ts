@@ -1,3 +1,4 @@
+import { frequencyPage, type Frequency } from './frequency.js';
 import { pageSize, searchSnapshot } from './search-db.js';
 import type { Pool } from 'pg';
 import { fswquery } from '@sutton-signwriting/core/core.js';
@@ -103,7 +104,7 @@ type Candidate = Position & { entry_id: string; fsw: string };
 const limit = 5000;
 export class BroadSearch extends Error {}
 
-export async function searchSigns(db: Pool, cid: string, search: ReturnType<typeof signQuery>, page: number, actor?: string) {
+export async function searchSigns(db: Pool, cid: string, search: ReturnType<typeof signQuery> & { frequency: Frequency }, page: number, actor?: string) {
   if (!isUuid(cid)) return;
   const scope = actor ? 'active' : 'public';
   return searchSnapshot(db, async client => {
@@ -134,6 +135,13 @@ export async function searchSigns(db: Pool, cid: string, search: ReturnType<type
         positions.push({ field, position });
         matches.set(entry_id, positions);
       }
+    }
+    if (collection && search.frequency.level) {
+      const result = await frequencyPage(client, readScope(actor) + `, matches AS (
+        SELECT id, terms, 0 AS rank FROM readable WHERE collection_id=$2 AND id=ANY($3)
+      )`, [actor, cid, [...matches.keys()]], search.frequency, page, actor);
+      if (result?.items) return { ...result, items: result.items.map(row => ({ ...row, positions: matches.get(row.id) })) };
+      return result;
     }
     const ids = [...matches.keys()].slice((page - 1) * pageSize, page * pageSize);
     const items = ids.length ? (await client.query<{ id: string; terms: string[] }>(

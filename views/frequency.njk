@@ -1,0 +1,29 @@
+{% set freq = search.frequency %}
+<h2>{{ t.frequency }}</h2>
+<nav>
+  <a href="{{ freq.back }}">{{ t.backToResults }}</a>
+  <a href="{{ freq.group }}">{{ t.group }}</a>
+  <a href="{{ freq.base }}">{{ t.base }}</a>
+  <a href="{{ freq.symbol }}">{{ t.symbol }}</a>
+</nav>
+{% if freq.focus %}
+<nav>
+  {{ t[freq.focus.part] }}
+  {% for step in freq.crumbs %}
+    / <a href="{{ step.href }}">{{ t[step.level] }} {{ step.label }}</a>
+    {% if loop.last %}<a href="{{ freq.remove }}">{{ t.remove }} {{ t[step.level] }}</a>{% endif %}
+  {% endfor %}
+</nav>
+{% endif %}
+{% if freq.choice %}
+{% if result.counts.length %}
+<table>
+  <thead><tr><th>{{ t.part }}</th><th>{{ t[freq.choice] }}</th><th>{{ t.occurrences }}</th><th>{{ t.entries }}</th></tr></thead>
+  <tbody>
+  {% for row in result.counts %}
+    <tr><td>{{ t[row.part] }}</td><td dir="ltr"><a href="{{ row.href }}">{{ row.label }}</a></td><td>{{ row.occurrences }}</td><td>{{ row.entries }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}<p>{{ t.noMatches }}</p>{% endif %}
+{% endif %}

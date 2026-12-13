@@ -76,15 +76,19 @@ test('Collection Grants scope private counts, filters, Entries, previews and ima
   await owner.query(`INSERT INTO collection_grants (collection_id, principal_id, level, grantor_id, origin)
     SELECT id, $1, 1, $1, 'manual' FROM collections WHERE legacy_sgn=42`, [id]);
   const other = await signIn();
+  const frequency = collection + '/search?q=Flor&frequency=base';
+  const drill = collection + '/search?type=query&q=QS100uu&frequency=symbol&focus=sequence.S10011';
   for (const visitor of ['', other.cookie]) {
     assert.doesNotMatch(await (await get('/en/', visitor)).text(), /Libras|Jardim/);
-    for (const path of [collection, collection + '/search?q=Flor', collection + '/search?type=query&q=QS100uu', entry, entry + '/sign.svg']) assert.equal((await get(path, visitor)).status, 404);
+    for (const path of [collection, frequency, drill, collection + '/search?q=Flor', collection + '/search?type=query&q=QS100uu', entry, entry + '/sign.svg']) assert.equal((await get(path, visitor)).status, 404);
     assert.equal((await post(entry + '/preview', visitor, {})).status, 404);
   }
   assert.match(await (await get('/en/?language=Libras', cookie)).text(), /Collections \(1\)[\s\S]+Entries \(1\)/);
   assert.match(await (await get(collection, cookie)).text(), /Flor/);
   await owner.query('REVOKE SELECT ON terms FROM health_probe');
   try {
+    assert.match(await (await get(frequency, cookie)).text(), />S100<\/a><\/td><td>3<\/td><td>1</);
+    assert.match(await (await get(drill, cookie)).text(), /#signtext-2/);
     assert.match(await (await get(collection + '/search?q=Flor', cookie)).text(), />Flor</);
     assert.match(await (await get(collection + '/search?type=query&q=QS100uu', cookie)).text(), /#signtext-2/);
   } finally {

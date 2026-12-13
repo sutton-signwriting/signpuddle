@@ -272,6 +272,20 @@ test('structural search preserves sequence separators and options across pages',
   assert.equal(await page.getByLabel('Match').inputValue(), 'structural');
   assert.ok(await page.getByLabel('Sequence').isChecked());
   assert.ok(await page.getByLabel('Locations').isChecked());
+  const original = page.url();
+  await page.getByRole('link', { name: 'Symbol frequency' }).click();
+  const counts = () => page.locator('tbody tr').allInnerTexts();
+  assert.deepEqual(await counts(), ['Spatial\tS100\t13\t13', 'Sequence\tS100\t13\t13']);
+  const report = page.url();
+  await page.locator('tbody tr').first().getByRole('link').click();
+  await page.locator('[rel=next]').click();
+  assert.equal(await page.locator('main li').count(), 1);
+  await page.getByRole('link', { name: 'Back to search results' }).click();
+  assert.equal(page.url(), original);
+  await owner.query("UPDATE entries SET sign='M550x550S10011490x490' WHERE id=$1", [rows[0].id]);
+  await owner.query('UPDATE entries SET deleted_at=now() WHERE id=$1', [rows[1].id]);
+  await page.goto(report);
+  assert.deepEqual(await counts(), ['Spatial\tS100\t11\t11', 'Sequence\tS100\t11\t11']);
 });
 
 test('a broad sign query asks for a narrower pattern without returning partial results', async t => {
@@ -282,4 +296,55 @@ test('a broad sign query asks for a narrower pattern without returning partial r
   const response = await fetch(origin + collection + '/search?type=query&q=QS10011');
   assert.equal(response.status, 422);
   assert.match(await response.text(), /more specific pattern/);
+});
+
+test('frequency counts all occurrences once per matching Entry across spellings and fields', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ javaScriptEnabled: false, extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.83' } });
+  page.setDefaultTimeout(2500);
+  await page.goto(origin + collection + '/search?q=Flo&mode=prefix');
+  await page.getByRole('link', { name: 'Symbol frequency' }).click();
+  const counts = () => page.locator('tbody tr').allInnerTexts();
+  assert.deepEqual(await counts(), ['Spatial\tS100\t3\t1', 'Sequence\tS100\t1\t1', 'Spatial\tS387\t1\t1']);
+  await page.getByRole('link', { name: 'Complete symbol' }).click();
+  assert.deepEqual(await counts(), ['Spatial\tS10000\t2\t1', 'Spatial\tS10011\t1\t1',
+    'Sequence\tS10011\t1\t1', 'Spatial\tS38700\t1\t1']);
+});
+
+test('drill from group to rotation and remove constraints without JavaScript', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ javaScriptEnabled: false, extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.83' } });
+  page.setDefaultTimeout(2500);
+  await page.goto(origin + collection + '/search?q=Flo&mode=prefix');
+  const follow = name => page.getByRole('link', { name, exact: true }).click();
+  await follow('Symbol frequency');
+  await follow('ISWA group');
+  const choose = async (code, occurrences) => {
+    const row = page.locator('tbody tr').filter({ hasText: 'Spatial' }).filter({ hasText: code });
+    assert.equal(await row.innerText(), 'Spatial\t' + code + '\t' + occurrences + '\t1');
+    await row.getByRole('link').click();
+  };
+  await choose('G100', 3);
+  await choose('S100', 3);
+  await choose('0', 2);
+  await choose('0', 2);
+  assert.equal(await page.locator('main li').innerText(), 'Flor · Flower');
+  await follow('Remove Rotation');
+  assert.equal(await page.locator('tbody tr').count(), 1);
+  await follow('ISWA group G100');
+  assert.equal(await page.locator('tbody tr').innerText(), 'Spatial\tS100\t3\t1');
+  await follow('Back to search results');
+  assert.equal(page.url(), origin + collection + '/search?q=Flo&mode=prefix');
+});
+
+test('invalid frequency views and occurrence constraints are rejected', async () => {
+  const headers = { 'x-forwarded-for': '192.0.2.85' };
+  for (const query of ['frequency=base', 'q=Flor&frequency=bad', 'q=Flor&focus=spatial.S100',
+    'q=Flor&frequency=group&focus=spatial.G101', 'q=Flor&frequency=base&focus=sequence.S00000',
+    'q=Flor&frequency=symbol&focus=any.S10000', 'q=Flor&frequency=symbol&returnPage=0']) {
+    const response = await fetch(origin + collection + '/search?' + query, { headers });
+    assert.equal(response.status, 422, query);
+  }
 });
