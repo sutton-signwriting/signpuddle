@@ -6,6 +6,7 @@ import nunjucks from 'nunjucks';
 import { locales, uiContext } from './catalogs/v1/index.js';
 
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
+const wordModes = new Map([['any', 'contains'], ['start', 'prefix'], ['exact', 'exact']]);
 const prefix = /^\/(?:sp20|(?:signpuddle|SignPuddle)(?:2\.0|1\.6))\//;
 
 function positive(value: string) {
@@ -29,7 +30,8 @@ async function resolve(db: Pool, page: string, params: URLSearchParams, origin: 
   const tool = page === 'signmaker.php' || page === 'signtext.php';
   const feed = page === 'dictionary.php' || page === 'alphabet.php';
   if (!browse && !entry && !search && !tool && !feed) return;
-  const filters = word ? ['word', 'search', 'q', 'mode'] : ['query', 'q'];
+  const termKeys = word ? ['word', 'search', 'q', 'sTrm'] : ['query', 'q', 'qsearch'];
+  const filters = word ? [...termKeys, 'mode', 'type'] : termKeys;
   for (const [key, value] of params) {
     if (params.getAll(key).length !== 1) return;
     if (['ui', 'sgn', 'sid'].includes(key)) {
@@ -49,10 +51,13 @@ async function resolve(db: Pool, page: string, params: URLSearchParams, origin: 
   let suffix = '';
   if (search) {
     if (sid) return;
-    const terms = filters.filter(key => key !== 'mode' && params.has(key));
+    const terms = termKeys.filter(key => params.has(key));
     if (terms.length > 1) return;
     const q = params.get(terms[0]) ?? undefined;
-    const parsed = searchQuery(word ? { q, mode: params.get('mode') ?? undefined } : { type: 'query', q });
+    const type = params.get('type');
+    if (type !== null && (params.has('mode') || !wordModes.has(type))) return;
+    const mode = type === null ? params.get('mode') ?? undefined : wordModes.get(type);
+    const parsed = searchQuery(word ? { q, mode } : { type: 'query', q });
     if (parsed.invalid) return;
     suffix = '/search' + parsed.query(1);
   }

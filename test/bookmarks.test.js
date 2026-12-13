@@ -111,7 +111,21 @@ test('search bookmarks preserve validated terms and reject conflicting filters',
   assert.equal(spaced.headers.get('location'), origin + collection + '/search?q=%C2%85Flor&mode=exact');
   const word = await get('word.php?sgn=42&word=Flor+%26+Sol&mode=prefix');
   assert.equal(word.headers.get('location'), origin + collection + '/search?q=Flor+%26+Sol&mode=prefix');
+  for (const [path, query] of [
+    ['word.php?ui=1&sgn=42&sTrm=Flor&type=any', 'q=Flor&mode=contains'],
+    ['word.php?sgn=42&sTrm=Flor&type=start', 'q=Flor&mode=prefix'],
+    ['word.php?sgn=42&sTrm=Flor&type=exact', 'q=Flor&mode=exact'],
+    ['word.php?sgn=42&sTrm=Flor', 'q=Flor&mode=exact'],
+    ['query.php?sgn=42&qsearch=QS100uu', 'type=query&q=QS100uu'],
+  ]) {
+    const response = await get(path);
+    assert.equal(response.status, 302, path);
+    assert.equal(response.headers.get('location'), origin + collection + '/search?' + query, path);
+  }
   for (const path of ['word.php?sgn=42&word=a&q=b', 'word.php?sgn=42&word=a&mode=bad',
+    'word.php?sgn=42&sTrm=a&type=prefix', 'word.php?sgn=42&type=any',
+    'word.php?sgn=42&sTrm=a&mode=exact&type=exact', 'word.php?sgn=42&sTrm=a&q=b',
+    'query.php?sgn=42&qsearch=QS100uu&query=QS100uu',
     'word.php?sgn=42&word=%FF', 'query.php?sgn=42&query=bad', 'word.php?sgn=42&sid=1',
     'word.php?word=Flor', 'word.php?sgn=42&q=one&q=two']) {
     assert.equal((await get(path)).status, 404, path);
