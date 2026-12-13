@@ -159,7 +159,7 @@ async function savedGeneration(db: PoolClient, store: MediaStorage, cid: string,
 }
 
 async function removePublication(store: MediaStorage, cid: string) {
-  await store.withdrawExports(cid);
+  await store.unlinkExportPointer(cid);
   await store.removeExportGenerations(cid);
 }
 
@@ -179,7 +179,7 @@ export async function withdrawExports(db: PoolClient, store: MediaStorage, cid: 
   if (target === undefined) return;
   const generation = target.split('/').at(-1)!;
   if (!isUuid(generation) || target !== exportTarget(cid, generation)) throw Error('Invalid export pointer');
-  await store.withdrawExports(cid);
+  await store.unlinkExportPointer(cid);
   return {
     async restore(client) {
       // Creating the link exclusively cannot replace an intervening publication.

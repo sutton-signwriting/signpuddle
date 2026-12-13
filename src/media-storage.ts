@@ -43,7 +43,7 @@ export interface MediaStorage {
   publish(cid: string, file: Projection): Promise<void>;
   exportDirectory(cid: string, generation: string): string;
   exportPointer(cid: string): Promise<string | undefined>;
-  withdrawExports(cid: string): Promise<void>;
+  unlinkExportPointer(cid: string): Promise<void>;
   linkExport(cid: string, target: string): Promise<void>;
   removeExportGenerations(cid: string, generation?: string): Promise<void>;
   withdraw(cid: string, file?: Projection): Promise<void>;
@@ -225,7 +225,7 @@ export class DiskMedia implements MediaStorage {
     }
   }
 
-  async withdrawExports(cid: string) {
+  async unlinkExportPointer(cid: string) {
     await rm(exportPaths(this.root, uuid(cid)).pointer, { force: true });
   }
 

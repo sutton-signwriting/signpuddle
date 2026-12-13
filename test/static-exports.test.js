@@ -462,9 +462,14 @@ async function attachment(t) {
     body: new URLSearchParams({ csrf: 'csrf', revision: '1', confirm: 'yes', ...fields }),
   });
   const entry = '/entries/' + eid;
+  const remove = () => post(entry + '/media/' + file.id + '/delete');
   return {
-    sessions, saved, dir,
-    remove: () => post(entry + '/media/' + file.id + '/delete'),
+    sessions, saved, dir, remove,
+    async rollbackRemoval(intervene) {
+      sessions.afterChange = () => { throw new SessionEnded(); };
+      sessions.afterRollback = intervene;
+      assert.equal((await remove()).status, 401);
+    },
     deleteEntry: () => post(entry + '/delete', { action: 'delete' }),
     archive: () => post('/admin', { action: 'archive' }),
     restrict: () => post('/admin', { action: 'policy', country: 'BR', public_level: '0', registered_level: '0' }),
@@ -481,10 +486,8 @@ test('removal without a live pointer leaves retained generations for reconciliat
 });
 
 test('rollback cannot reopen damaged retained bytes', async t => {
-  const { sessions, dir, remove } = await attachment(t);
-  sessions.afterChange = () => { throw new SessionEnded(); };
-  sessions.afterRollback = () => writeFile(join(dir, 'entries.json'), 'damaged');
-  assert.equal((await remove()).status, 401);
+  const { dir, rollbackRemoval } = await attachment(t);
+  await rollbackRemoval(() => writeFile(join(dir, 'entries.json'), 'damaged'));
   await assert.rejects(lstat(live), { code: 'ENOENT' });
 });
 
@@ -531,24 +534,20 @@ for (const [change, sql] of [
   ['attachment damage', "UPDATE media SET state='damaged'"],
 ]) {
   test('rollback after ' + change + ' keeps the export offline', async t => {
-    const { sessions, remove } = await attachment(t);
-    sessions.afterChange = () => { throw new SessionEnded(); };
-    sessions.afterRollback = () => owner.query(sql);
-    assert.equal((await remove()).status, 401);
+    const { rollbackRemoval } = await attachment(t);
+    await rollbackRemoval(() => owner.query(sql));
     await assert.rejects(lstat(live), { code: 'ENOENT' });
   });
 }
 
 test('rollback leaves a successor publication intact', async t => {
-  const { sessions, saved, remove } = await attachment(t);
+  const { saved, rollbackRemoval } = await attachment(t);
   let successor;
-  sessions.afterChange = () => { throw new SessionEnded(); };
-  sessions.afterRollback = async () => {
+  await rollbackRemoval(async () => {
     await owner.query('UPDATE collections SET content_revision=2 WHERE id=$1', [cid]);
     await work();
     successor = await publication();
-  };
-  assert.equal((await remove()).status, 401);
+  });
   assert.notEqual(successor.generation, saved.generation);
   await assertLive(successor);
   assert.deepEqual(await publication(), successor);

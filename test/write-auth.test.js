@@ -617,7 +617,7 @@ async function attachedMedia(t) {
       return work();
     });
   });
-  for (const operation of ['stage', 'put', 'withdrawExports', 'withdraw', 'delete', 'publish', 'discard']) {
+  for (const operation of ['stage', 'put', 'unlinkExportPointer', 'withdraw', 'delete', 'publish', 'discard']) {
     t.mock.method(store, operation, async function(...args) {
       sessions.events.push(operation);
       const result = await DiskMedia.prototype[operation].apply(this, args);
@@ -697,7 +697,7 @@ test('expiry after withdrawal restores only committed public media and exports b
   sessions.afterChange = undefined;
   sessions.events = [];
   assert.equal((await remove()).status, 303);
-  assert.deepEqual(sessions.events, ['ordinary', 'privileged', 'recheck', 'withdrawExports', 'withdraw', 'delete']);
+  assert.deepEqual(sessions.events, ['ordinary', 'privileged', 'recheck', 'unlinkExportPointer', 'withdraw', 'delete']);
   assert.deepEqual(await readdir(join(root, 'objects', cid)), []);
   await assert.rejects(readFile(archive), { code: 'ENOENT' });
   await assert.rejects(readFile(join(root, 'exports/generations', cid, saved.generation, 'entries.csv')), { code: 'ENOENT' });
