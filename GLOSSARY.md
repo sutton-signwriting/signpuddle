@@ -7,6 +7,7 @@
 - **UI Catalog:** Localized interface strings (replacing legacy `ui` puddles) served via BCP 47 URL prefixes (`/en/`, `/pt-BR/`, etc.) with graceful fallback.
 - **Collection Grant:** A permission (`view`, `add`, `edit`, `manage`, `admin`) scoped to a specific Collection and keyed by OIDC `sub` (owned by `signpuddle`, distinct from global/country/region grants owned by `login`).
 - **Site Grant:** A `global`, `country`, or `region` grant owned by `login.signwriting.org` and read via OIDC UserInfo (short cache for reads, fresh UserInfo before privileged writes).
+- **Collection Write Authorization:** The shared check that locks an existing Collection, verifies current authority and expected revisions, then rechecks the session before any change or withdrawal.
 - **Activity Telemetry:** Daily aggregate counts (`date`, `geographicCode`, `site`, `metric`, `count`) pushed idempotently from `signpuddle` to `login` via site-bound service token.
 - **Legacy Redirect:** Bookmark-preserving `302` (burn-in) / `301` (post-cutover) forwarding from the five `signbank.org` prefixes (`/sp20/`, `/signpuddle2.0/`, `/SignPuddle2.0/`, `/signpuddle1.6/`, `/SignPuddle1.6/`) to `signpuddle.org`.
 - **Static Export:** Atomically replaced downloadable CSV/JSON (and optional offline) archive of a public Collection served by nginx outside the app tree; private collections export on demand behind auth.

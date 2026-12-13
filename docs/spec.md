@@ -99,6 +99,73 @@ Validate the entire UserInfo `site_grants` array. An empty array conveys no site
 - Ordinary Collection writes need a live session and the local action level. For privileged OIDC mutations fetch fresh subject-matched UserInfo immediately before applying the change. For site-authorized actions use `authorizeSiteWrite(handle, requiredRole, resourceGeography, recentAuthRequired)` semantics. Creation and fallback administration require global `admin`. A write requiring both site and Collection authority, as in Login's writer fixture, must pass both checks. Do not require a geographic appointment merely to contribute to a Collection.
 - A UserInfo Bearer `invalid_token` (`PartnerAuthorizationRequired`) starts session-bound code authorization and a fresh check. Other validation errors or outages defer the mutation. Explicit denial leaves state unchanged. After any external check, lock the live session and local permissions, confirm deadlines, actor, policy and target version again, then commit immediately. Roll back on logout, expiry, stale geography or revocation. Avoid holding resource locks during external calls.
 
+## Collection Write Authorization Refactor
+
+**Status:** ready-for-agent
+
+### Problem Statement
+
+A writer can lose access while an upload streams, a draft can change during sign-in, and an administrator's confirmation can expire while waiting for a lock. Each workflow currently decides when to lock, compare revisions and recheck the session. A missed or late check can overwrite newer work or withdraw public files even if the database rolls back.
+
+### Solution
+
+Use Collection Write Authorization for every in-scope change to an existing Collection. Check current access and versions under lock, then confirm the session immediately before the first change. Keep private work recoverable when publication fails and give the same response to the same conflict across forms and jobs.
+
+### User Stories
+
+1. As a visitor, I want hidden and missing targets to look alike, so that private Collections stay private.
+2. As a contributor, I want a clear denial when I can view but cannot change a Collection, so that I know when to request access.
+3. As a writer, I want to save unfinished work before a challenge, so that I can resume it after signing back in.
+4. As a writer using two tabs, I want stale saves, version choices and publications rejected, so that I keep the newer draft.
+5. As an editor, I want publication to consume only the approved draft revision, so that a concurrent edit survives.
+6. As a manager, I want deletion to check the Entry revision and recent sign-in after waiting, so that a failed request leaves public files available.
+7. As a Collection administrator, I want changes to settings and grants checked against current policy, so that an old form cannot undo a newer decision.
+8. As a global administrator or local operator, I want to recover an orphaned Collection through an audited self-grant, so that administration can resume without exposing private content beforehand.
+9. As a media contributor, I want attachment rights checked again after streaming, so that revoked access cannot publish bytes.
+10. As an importer, I want the upload and its job saved together, so that a failed submission leaves no orphan input.
+11. As an approver, I want only the reviewed batch applied to the reviewed Collection revision, so that a stale preview cannot overwrite changes.
+12. As an administrator, I want the worker to pause if my authorization expires, so that I can confirm again without a partial import.
+
+### Implementation Decisions
+
+Keep the [auth adapter](adr/0003-auth-oidc-and-local-adapter.md) and [Collection permission boundaries](adr/0004-collection-permissions-and-grants.md). The shared module owns the following sequence for each write.
+
+1. Enter `sessions.write(...)` with the actor and existing `ordinary`, `site` or `privileged` check. Leave identity, fresh subject-matched OIDC UserInfo, recent authentication and final deadline checks with the adapter. Finish external checks before holding resource locks. Local mode stays independent.
+2. On the session's transaction client, lock the Collection `FOR UPDATE`, then reload the actor's `CollectionPolicySnapshot` in a separate read after the wait.
+3. Check the required cumulative Collection level. For actions subject to `require_site_grant`, also check a fresh Site Grant for the exact role and stored geography. A country or region appointment never confers private access. Explicit `recover` mode checks `authority.canCreateAndRecover` in place of a Collection Grant and follows the same remaining steps.
+4. Compare the locked policy with the earlier snapshot and any submitted revision. Centralize comparisons of `policy_revision`, `require_site_grant`, `country` and `region`. Compare `content_revision` only when pinned by an import. Never treat an unpinned content change as a policy conflict.
+5. Run the optional caller hook `prepare(ctx)` with the transaction client, locked snapshot and authority. Lock the Entry before its draft, or the import job after the Collection. Verify row revisions and pass prepared state forward without mutations or withdrawal.
+6. The module owns and awaits `recheck()` after all waits and revision checks. Only success invokes the caller's `commit(ctx)` on that client. Keep withdrawal inside this callback before committing restricted visibility, and publish public files after database commit.
+
+Return **404** for absent or hidden targets and no view access, **403** for visible targets with insufficient level or a missing required Site Grant, and **409** for policy, pinned content or row drift before `recheck()`. Preserve non-disclosure first. A changed grant requirement or geography during authorization is drift (409), even if the old grant no longer matches. Preserve session challenges, worker pause and rollback behavior.
+
+| Workflow | Authorization and transaction boundary |
+| --- | --- |
+| Collection administration | Use privileged writes for metadata and export refresh (`manage`), policy, grants, alphabet and archive (`admin`), and explicit recovery. Preserve last-admin protection and audit the recovery grant before exposing private content. |
+| Drafts and Entries | Use ordinary writes for saves, autosave, reconciliation and version selection or discard. Share target locking across these and publication. Save the draft independently before publishing. Publish with `add` or `edit` and the required Site Grant when configured. Delete with privileged `manage`. Consume only the matching draft on successful publication. |
+| Entry media | Preserve the creator's initial `add` exception, otherwise require `edit`. Check upload rights before private staging and again for attachment or replacement. Deletion remains privileged. |
+| Import upload | Stream private chunks first. Only `ordinary` writes may accept a caller-supplied `PoolClient`. Reauthorize Collection `admin` and enqueue on that client so the outer transaction commits or rolls back both chunks and job. |
+| Import approval and worker apply | Independently authorize privileged `admin` writes with fresh applicable Site Grants, pin the preview's policy and content revisions, then verify the locked job, digest and state. Preserve retries, idempotent receipts, lease ownership and all-or-nothing application. |
+
+Provide a companion preflight helper for the writer's pre-publication snapshot and media uploads. Release locks before streaming or contacting Login. A preflight snapshot supplies expected values only. Repeat authorization in the final write.
+
+### Testing Decisions
+
+Keep all integration suites green, including `admin.test.js`, `writer.test.js`, `media.test.js` and `web-import.test.js`. Exercise real forms, persisted state, storage effects and worker outcomes with synthetic data. Add one shared contract suite, `test/write-auth.test.js`, using disposable PostgreSQL and a controllable `SessionStore` stub. Observe lock waits, callback order and durable effects through the public contract.
+
+- Hold a lock, change access or a revision, then release it. Verify the reloaded policy, 404 versus 403, exact Site Grant role and geography, and authorized and denied recovery.
+- Vary each policy field, pinned content and workflow row revision independently. Assert 409 before either recheck or commit. Verify unpinned content changes can proceed.
+- Expire confirmation or the session at recheck. Assert no commit callback, database mutation or `withdraw` call and an intact draft. On success observe preparation, recheck and commit in order.
+- Supply an ordinary transaction client and prove visibility and rollback of both input and job from a second connection.
+
+### Out of Scope
+
+Creating a Collection has no Collection row to lock and retains its site-level `canCreateAndRecover` check. Private export enqueue remains a `view`-level read. Neither path moves into this module.
+
+### Further Notes
+
+The [local tickets](../.scratch/signpuddle/issues/) split adoption by workflow. Steve will review the spec and ticket breakdown before implementation.
+
 ## Browse and SignWriting
 
 Use `/:locale/`, `/:locale/collections/:cid` and `/:locale/collections/:cid/entries/:eid` with stable IDs. Keep health, auth, service endpoints and static assets unprefixed. Honor explicit supported BCP 47 prefixes first, then signed-in locale, browser preferences and English for an unprefixed visit. Translate legacy UI IDs through the UI Catalog map. Fall back by message from regional variant to base language to English. Render `lang` and `dir`, support RTL, and preserve the destination and safe filters when switching locale. Keep sign language independent of interface locale.
