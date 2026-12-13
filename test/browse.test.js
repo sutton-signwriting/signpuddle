@@ -18,7 +18,7 @@ before(async (t) => {
   owner = new Client({ connectionString: service.ownerUrl });
   await owner.connect();
   await owner.query(await readFile('db/demo.sql', 'utf8'));
-  await owner.query('GRANT SELECT ON public_collections, public_entries TO health_probe');
+  await owner.query('GRANT SELECT ON public_collections, public_entries, legacy_ui TO health_probe');
 });
 
 test('Collection geography requires a real subdivision of its country', async () => {
@@ -136,7 +136,7 @@ test('read failures return a localized 503 without diagnostics', async () => {
     assert.match(html, /الخدمة غير متاحة/);
     assert.doesNotMatch(html, /public_collections|health_probe/);
   } finally {
-    await owner.query('GRANT SELECT ON public_collections, public_entries TO health_probe');
+    await owner.query('GRANT SELECT ON public_collections, public_entries, legacy_ui TO health_probe');
   }
 });
 

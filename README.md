@@ -20,7 +20,7 @@ npm ci
 npm run typecheck
 npm run build
 DATABASE_URL="$OWNER_URL" npm run migrate
-psql "$OWNER_URL" -v ON_ERROR_STOP=1 -c 'GRANT SELECT ON public_collections, public_entries, public_terms, public_alphabet, public_signs, public_symbols, public_media TO signpuddle'
+psql "$OWNER_URL" -v ON_ERROR_STOP=1 -c 'GRANT SELECT ON public_collections, public_entries, public_terms, public_alphabet, public_signs, public_symbols, public_media, legacy_ui TO signpuddle'
 # Optional synthetic Collections for a fresh local database only
 psql "$OWNER_URL" -v ON_ERROR_STOP=1 -f db/demo.sql
 DATABASE_URL='postgresql://signpuddle:local-password@127.0.0.1:5432/signpuddle' PORT=3000 npm start
@@ -107,7 +107,7 @@ Express serves the fonts, core FSW module and symbol dimensions locally.
 
 The schema owner needs permission to install pg_trgm. Migration 002 seeds
 the ISWA inventory from the pinned font database. The anonymous web role only needs
-the seven public views above. Keep the built render-child.js alongside the
+the public views listed above above. Keep the built render-child.js alongside the
 server. Rendering permits 128 symbols per field, 64 passage segments,
 one million pixels and two seconds per image. FSW remains readable when
 an image exceeds the limits.
@@ -115,7 +115,7 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 012 and grant the web role the following additional permissions.
+migrations through 013 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
@@ -286,7 +286,7 @@ for the web service and the account CLI. Nexus always requires OIDC.
 An unconfigured development server still supports anonymous browsing.
 A Login outage never switches authentication modes.
 
-Build and migrate through 012. The migration generates a permanent issuer
+Build and migrate through 013. The migration generates a permanent issuer
 for this database. Preserve it on restore and initialize a fresh database
 for each independent installation. In addition to the public views in
 Local development, grant the following permissions to the web role
@@ -354,9 +354,9 @@ no account sync, legacy claim binding or Activity Telemetry.
 
 ## Writing Entries
 
-For either authentication mode migrate through 012 and grant the web role
+For either authentication mode migrate through 013 and grant the web role
 these additional permissions. Anonymous-only installations still need just
-the seven public views.
+the public views listed above.
 
 ```sql
 GRANT SELECT ON iswa_symbols, case_folds TO signpuddle;
@@ -387,3 +387,86 @@ that additionally require a Site Grant, the schema owner can set
 in the same update. This checks fresh UserInfo for the exact add, edit or
 manage role covering the stored location. Leave the flag false on local
 installations, which cannot supply Site Grants.
+
+## Offline legacy migration
+
+Build the release, migrate through 013 and grant the web role SELECT on
+`legacy_ui`. Provision a separate database login `signpuddle_import` with
+CONNECT and apply `db/import-grants.sql` as owner. Run from the release root
+on Node 22.13+ or newer LTS with FFmpeg and util-linux. Load the operator
+`DATABASE_URL` and instance `MEDIA_ROOT` from protected configuration. Keep
+PostgreSQL statement and parameter logging disabled for this operation.
+Use invented data only in development, staging, tests and ticket evidence.
+
+Use an approved, frozen UTF-8 SQLite export in its own read-only directory
+outside the checkout and separate from the media store. Finish and close the
+export with no pending journal or WAL. Keep temporary space private. Never
+point the importer at a live database, credential store or backup tree.
+This release accepts six ordinary SQLite tables, including empty ones.
+It opens the snapshot immutable and read-only. It has no PHP or XML parser.
+
+| Table | Columns in the approved export |
+| --- | --- |
+| collections | sgn, name, description, kind, icon, language, country, region, public_level, registered_level |
+| entries | sgn, sid, sign, signtext, text, source, detail, attribution, created_at, updated_at |
+| terms | sgn, sid, ordinal, term, language |
+| attachments | sgn, sid, attachment, filename, mime |
+| puddleuser | puddle, user, security |
+| messages | ui, locale, key, message, reviewed |
+
+- Use positive 32-bit integers for sgn, sid, ordinal and ui. Scope sid to
+  sgn and ordinal to the Entry. Supply UTC timestamps ending in Z with
+  seconds and up to six fractional digits. Use NULL for absent region,
+  optional Entry fields and term language. Supply canonical FSW in at
+  least one of sign and signtext. Use the Collection form's approved kinds,
+  icons and geography. Uncertain integer access defaults become 0/0 and
+  set `collections.policy_review`.
+- Each attachment has a stable text key within the Entry. Place the actual
+  file beside the snapshot under `media/sgn<N>/<sid>/<filename>`. Supply
+  a single filename and the MIME declared by the export. Symlinks, path
+  components and invalid media are rejected. Plan for a Collection of
+  metadata in memory and enough disk for media staging and changed originals.
+- Export only the authorized three-column grant projection. Use literal
+  `sgn<N>`, exact UTF-8 username and integer 0–5. Zero clears pending access.
+  No principal, credential or active grant is created. Claim binding is
+  separate. Keep user data out of logs and saved reports.
+- A UI number must map to one supported locale. Use unique v1 message keys
+  and integer `reviewed=1` only after human review. Full imports store
+  message seeds in `legacy_catalogs` and expose only the locale map through
+  `legacy_ui`. Review `SELECT ui, locale, messages FROM legacy_catalogs` in
+  the protected environment before integrating translations into the
+  versioned catalogs. The app never renders a seed directly.
+
+Freeze writes during apply and reconciliation. The package command is
+`signpuddle-import`. Run the following commands from a built checkout,
+using a protected snapshot path in `SNAPSHOT`. Omit `--sgn 42` for a full
+snapshot, including UI Catalogs.
+
+```sh
+npm run --silent signpuddle-import -- --dry-run --snapshot "$SNAPSHOT" --sgn 42
+npm run --silent signpuddle-import -- --apply --snapshot "$SNAPSHOT" --sgn 42
+# After interruption
+npm run --silent signpuddle-import -- --resume --snapshot "$SNAPSHOT" --sgn 42
+npm run --silent signpuddle-import -- --reconcile --snapshot "$SNAPSHOT" --sgn 42
+```
+
+Dry run and reconciliation use read-only PostgreSQL transactions and
+temporary media validation. Apply and resume use the same durable sp20
+checkpoints. A Collection commits as a unit. Valid rows from an incomplete
+new Collection remain unpublished until a corrected replay succeeds. A
+failed delta to a published Collection rolls back. Never infer deletion
+from a missing source identity. Review conflicts and omissions before
+cutover. Run `npm run reconcile-media` to clean up abandoned objects and
+verify publication after failures or replacement.
+
+Exit 1 means a command, storage or database failure. Exit 2 means rejected
+or missing data. Exit 0 means the requested pass completed without those
+errors. JSON reports count source, accepted, skipped and rejected records
+by kind. Accepted counts describe validated changes before rollback.
+`rolledBack` counts discarded Collection updates. `pending` counts current
+pending grants, `verified` counts matching stored originals, and
+`policyReview` counts closed policies requiring review. Quarantine lists
+up to 100 safe references by kind, one-based processing order and reason.
+Keep the original snapshot immutable and correct a separate export.
+Before cutover run full reconciliation and check missing, conflicts,
+rejections, pending totals, verified checksums and policy reviews.

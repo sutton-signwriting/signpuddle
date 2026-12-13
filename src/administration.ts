@@ -13,7 +13,7 @@ type Form = Record<string, string>;
 export const kinds = ['dictionary', 'literature', 'encyclopedia'];
 export const icons = ['📘', '📚', '🌐'];
 
-function metadata(form: Form) {
+export function metadata(form: Form) {
   const name = form.name?.trim();
   const language = form.language?.trim();
   const { kind, icon, description = '' } = form;
@@ -23,7 +23,7 @@ function metadata(form: Form) {
   return { name, description, kind, icon, language };
 }
 
-function policy(form: Form) {
+export function policy(form: Form) {
   const { country, region, public_level, registered_level } = form;
   if (!validPlace(country, region || null) || !/^[01]$/.test(public_level) ||
       !/^[0-3]$/.test(registered_level) || (public_level === '0' && registered_level !== '0')) throw new AdminError(422);

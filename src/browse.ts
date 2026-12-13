@@ -16,7 +16,7 @@ import { fields, findCollection, isUuid, listCollections } from './collections.j
 import { Router, urlencoded, type RequestHandler } from 'express';
 import type { Pool } from 'pg';
 import nunjucks from 'nunjucks';
-import { languages, locales, messages, legacyUI, uiContext } from './catalogs/v1/index.js';
+import { languages, locales, messages, uiContext } from './catalogs/v1/index.js';
 
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
@@ -48,12 +48,16 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     const { filters, page, invalid } = parseBrowseQuery(cid ? { page: eid ? undefined : req.query.page } : req.query);
     const query = (n: number) => browseQuery(filters, n);
     const ui = req.query.ui;
-    const mapped = typeof ui === 'string' && /^[1-9]\d*$/.test(ui) ? legacyUI[Number(ui)] : undefined;
+    let mapped;
     const accepted = req.acceptsLanguages(...locales);
     const fallback = locales.find(tag => tag === accepted) ?? 'en';
     let principal;
     let canCreate = false;
     try {
+      if (!prefix && typeof ui === 'string' && /^[1-9]\d{0,9}$/.test(ui) && Number(ui) <= 2147483647) {
+        const { rows: [match] } = await db.query('SELECT locale FROM legacy_ui WHERE ui=$1', [ui]);
+        mapped = locales.find(locale => locale === match?.locale);
+      }
       const continued = !cid && req.query.continued === '1';
       if (!res.locals.throttled || !prefix) {
         principal = await sessions?.use(req, continued || res.locals.throttled ? 'background' : undefined);

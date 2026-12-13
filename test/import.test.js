@@ -1,0 +1,230 @@
+import { sample } from '../support/media.js';
+import { createHash } from 'node:crypto';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { before, beforeEach, test } from 'node:test';
+import { promisify } from 'node:util';
+import { Client } from 'pg';
+import { startService } from '../support/service.js';
+
+const exec = promisify(execFile);
+let owner, url, origin;
+before(async t => {
+  t.after(() => owner?.end());
+  const service = await startService(t);
+  origin = service.origin;
+  const { ownerUrl } = service;
+  url = ownerUrl;
+  await exec(process.execPath, ['dist/migrate.js'], { env: { DATABASE_URL: url } });
+  owner = new Client({ connectionString: url });
+  await owner.connect();
+  await owner.query("CREATE ROLE signpuddle_import LOGIN PASSWORD 'synthetic-import'; GRANT CONNECT ON DATABASE health_test TO signpuddle_import");
+  await owner.query(await readFile('db/import-grants.sql', 'utf8'));
+  const operator = new URL(ownerUrl);
+  operator.username = 'signpuddle_import';
+  operator.password = 'synthetic-import';
+  url = operator.href;
+});
+
+beforeEach(() => owner.query('TRUNCATE collections,legacy_catalogs CASCADE'));
+
+async function snapshot(t, ...numbers) {
+  const dir = await mkdtemp(join(tmpdir(), 'legacy-'));
+  const root = await mkdtemp(join(tmpdir(), 'destination-'));
+  const file = join(dir, 'snapshot.db');
+  const source = new DatabaseSync(file);
+  t.after(async () => {
+    source.close();
+    for (const path of [dir, root]) await rm(path, { recursive: true, force: true });
+  });
+  source.exec(`
+    CREATE TABLE collections(sgn,name,description,kind,icon,language,country,region,public_level,registered_level);
+    CREATE TABLE entries(sgn,sid,sign,signtext,text,source,detail,attribution,created_at,updated_at);
+    CREATE TABLE terms(sgn,sid,ordinal,term,language);
+    CREATE TABLE attachments(sgn,sid,attachment,filename,mime);
+    CREATE TABLE puddleuser(puddle,user,security);
+    CREATE TABLE messages(ui,locale,key,message,reviewed);
+  `);
+  for (const n of numbers) source.exec(`
+    INSERT INTO collections VALUES (${n},'Invented ${n}','Sample','dictionary','📘','Libras','BR','BR-SP',1,2);
+    INSERT INTO entries VALUES (${n},9,'AS10011L520x520S10000490x490','R520x520S10011490x490',
+      'Private phrase','Book','Detail','Imaginary author','2010-01-01T12:00:00Z','2011-02-03T12:00:00Z');
+    INSERT INTO terms VALUES (${n},9,2,'Flower','en'),(${n},9,1,'Flôr','pt');
+  `);
+  const env = { DATABASE_URL: url, MEDIA_ROOT: root, PATH: process.env.PATH };
+  async function run(mode, sgn, code = 0) {
+    const args = ['dist/signpuddle-import.js', mode, '--snapshot', file];
+    if (sgn) args.push('--sgn', String(sgn));
+    const result = await exec(process.execPath, args, { env }).catch(e => e);
+    assert.equal(result.code ?? 0, code, result.stderr + result.stdout);
+    assert.doesNotMatch(result.stderr + result.stdout, /Imaginary|Private phrase|Invented|Flôr|Secret|\.db|postgres:|legacy-/);
+    if (code === 1) { assert.match(result.stderr, /Import failed/); return; }
+    return JSON.parse(result.stdout);
+  }
+  return { source, root, dir, run, file, env };
+}
+
+test('dry run isolates writes, apply scopes sid and publishes searchable Entries with original history', async t => {
+  const { run, root } = await snapshot(t, 41, 42);
+  const plan = await run('--dry-run', 41);
+  assert.deepEqual(plan.entries, { source: 1, accepted: 1, skipped: 0, rejected: 0 });
+  assert.deepEqual(await readdir(root), []);
+  assert.equal((await owner.query('SELECT * FROM collections')).rowCount, 0);
+  await run('--apply', 41);
+  const { rows } = await owner.query(`SELECT legacy_sgn, legacy_sid, name, region, e.attribution, e.created_at, e.updated_at,
+    terms, e.signtext, e.source, e.detail, e.text FROM public_entries e JOIN entries x ON x.id=e.id JOIN collections c ON c.id=e.collection_id`);
+  assert.deepEqual(rows, [{ legacy_sgn: 41, legacy_sid: 9, name: 'Invented 41', region: 'BR-SP',
+    attribution: 'Imaginary author', created_at: new Date('2010-01-01T12:00:00Z'), updated_at: new Date('2011-02-03T12:00:00Z'),
+    terms: ['Flôr', 'Flower'], signtext: 'R520x520S10011490x490', source: 'Book', detail: 'Detail', text: 'Private phrase' }]);
+  await run('--apply', 42);
+  assert.equal((await owner.query("SELECT * FROM public_terms WHERE search_key='flôr'")).rowCount, 2);
+  assert.equal((await owner.query("SELECT * FROM public_symbols WHERE part='sequence' AND base='100'")).rowCount, 2);
+});
+
+test('restart skips durable checkpoints, reconciles deltas and protects local edits and retired identities', async t => {
+  const { source, run } = await snapshot(t, 51, 52);
+  await owner.query(`ALTER TABLE collections ADD CONSTRAINT interrupt CHECK (legacy_sgn<>52)`);
+  await run('--apply', undefined, 1);
+  await owner.query('ALTER TABLE collections DROP CONSTRAINT interrupt');
+  const resumed = await run('--resume');
+  assert.deepEqual(resumed.entries, { source: 2, accepted: 1, skipped: 1, rejected: 0 });
+  assert.equal((await run('--apply')).collections.skipped, 2);
+  source.exec("UPDATE entries SET text='Second version' WHERE sgn=51; UPDATE collections SET name='Edited' WHERE sgn=51");
+  assert.equal((await run('--reconcile', 51, 2)).entries.rejected, 1);
+  assert.equal((await run('--apply', 51)).entries.accepted, 1);
+  assert.equal((await run('--reconcile')).entries.skipped, 2);
+  const current = `SELECT e.id, text, revision, name FROM entries e JOIN collections c ON c.id=e.collection_id WHERE legacy_sgn=51`;
+  const { rows: [edited] } = await owner.query(current);
+  assert.equal(edited.text, 'Second version');
+  assert.equal(edited.name, 'Edited');
+  assert.equal(edited.revision, 2);
+  await owner.query("UPDATE entries SET revision=revision+1, text='Local' WHERE id=$1", [edited.id]);
+  source.exec("UPDATE entries SET text='Third version' WHERE sgn=51");
+  const conflict = await run('--apply', 51, 2);
+  assert.equal(conflict.conflicts, 1);
+  assert.equal((await owner.query(current)).rows[0].text, 'Local');
+  source.exec('DELETE FROM entries WHERE sgn=52; DELETE FROM terms WHERE sgn=52');
+  assert.equal((await run('--reconcile', 52, 2)).missing, 1);
+});
+
+test('quarantine all duplicates, bad FSW and orphan terms, keep partial Collections unpublished and uncertain defaults closed', async t => {
+  const { source, run } = await snapshot(t, 61, 62);
+  source.exec(`
+    UPDATE collections SET public_level=NULL WHERE sgn=62;
+    INSERT INTO entries SELECT sgn,10,sign,NULL,NULL,NULL,NULL,NULL,created_at,updated_at FROM entries WHERE sgn=61;
+    INSERT INTO entries SELECT * FROM entries WHERE sid=10;
+    INSERT INTO entries SELECT sgn,11,'Secret invalid sign',NULL,NULL,NULL,NULL,NULL,created_at,updated_at FROM entries WHERE sid=9 AND sgn=61;
+    INSERT INTO terms VALUES (61,12,1,'Secret orphan',NULL);
+  `);
+  const report = await run('--apply', undefined, 2);
+  assert.equal(report.entries.rejected, 3);
+  assert.equal(report.policyReview, 1);
+  assert.equal(report.quarantine.length, 4);
+  const { rows } = await owner.query(`SELECT legacy_sgn,published,public_level,registered_level FROM collections
+    WHERE legacy_sgn IN (61,62) ORDER BY legacy_sgn`);
+  assert.deepEqual(rows, [
+    { legacy_sgn: 61, published: false, public_level: 1, registered_level: 2 },
+    { legacy_sgn: 62, published: true, public_level: 0, registered_level: 0 },
+  ]);
+  source.exec('DELETE FROM entries WHERE sid<>9; DELETE FROM terms WHERE sid=12');
+  assert.equal((await run('--resume', 61)).entries.skipped, 1);
+  assert.equal((await owner.query("SELECT * FROM public_collections WHERE name='Invented 61'")).rowCount, 1);
+  source.exec('INSERT INTO collections SELECT * FROM collections WHERE sgn=61');
+  assert.equal((await run('--apply', 61, 2)).collections.rejected, 2);
+});
+
+test('only exact, unique authorized puddleuser mappings become pending, zero removes pending access', async t => {
+  const { source, run } = await snapshot(t, 71, 72);
+  source.exec(`CREATE TABLE users(user,password);
+    INSERT INTO users VALUES('Secret administrator','Secret credential');
+    INSERT INTO puddleuser VALUES ('sgn71','Secret',1),('sgn71','secret',2),('sgn71',' Secret ',3),
+      ('sgn71','Secret B',4),('sgn71','Secret C',5),('sgn71','Secret D',0),
+      ('sgn72','Secret',5),('sgn72','Secret',1),('sgn72','Secret E',6),('sgn72','Secret F','5');`);
+  const result = await run('--apply', undefined, 2);
+  assert.equal(result.pending, 5);
+  assert.deepEqual(result.grants, { source: 10, accepted: 6, skipped: 0, rejected: 4 });
+  const query = "SELECT username,level FROM pending_grants WHERE source='sp20' AND disposition='pending' ORDER BY level";
+  assert.deepEqual((await owner.query(query)).rows.map(r => r.username), ['Secret', 'secret', ' Secret ', 'Secret B', 'Secret C']);
+  assert.equal((await owner.query('SELECT * FROM principals')).rowCount, 0);
+  assert.equal((await owner.query('SELECT * FROM collection_grants')).rowCount, 0);
+  assert.equal((await run('--reconcile', 71)).grants.skipped, 6);
+  source.exec("UPDATE puddleuser SET security=0 WHERE user='Secret C'");
+  await run('--apply', 71);
+  assert.equal((await run('--reconcile', 71)).pending, 4);
+  await owner.query("UPDATE pending_grants SET disposition='revoked' WHERE level=1");
+  source.exec("UPDATE puddleuser SET security=5 WHERE user='Secret' AND puddle='sgn71'");
+  assert.equal((await run('--resume', 71, 2)).conflicts, 1);
+  source.exec("DROP TABLE puddleuser; CREATE VIEW puddleuser AS SELECT 'sgn71' AS puddle,user,5 AS security FROM users");
+  await run('--apply', 71, 1);
+});
+
+test('sniff attachments, isolate rehearsals, reconcile bytes and withdraw public paths on a policy delta', async t => {
+  const { source, dir, root, run, file } = await snapshot(t, 81, 82);
+  const files = join(dir, 'media', 'sgn81', '9');
+  const other = join(dir, 'media', 'sgn82', '9');
+  await mkdir(files, { recursive: true });
+  await mkdir(other, { recursive: true });
+  const png = sample('png');
+  await writeFile(join(files, 'Secret.png'), png);
+  await symlink(join(files, 'Secret.png'), join(other, 'link.png'));
+  source.exec(`INSERT INTO attachments VALUES (81,9,'a','Secret.png','image/png'),(82,9,'a','link.png','image/png')`);
+  const original = await readFile(file);
+  await run('--dry-run', 81);
+  assert.deepEqual(await readdir(root), []);
+  const applied = await run('--apply', undefined, 2);
+  assert.equal(applied.attachments.rejected, 1);
+  assert.equal(applied.attachments.accepted, 1);
+  assert.deepEqual(await readFile(file), original);
+  const { rows: [media] } = await owner.query(`SELECT c.id AS cid,m.id,object_key,sha256,media_generation FROM media m
+    JOIN entries e ON e.id=m.entry_id JOIN collections c ON c.id=e.collection_id WHERE legacy_sgn=81`);
+  assert.deepEqual(media.sha256, createHash('sha256').update(png).digest());
+  const path = join(root, 'public', media.cid, media.media_generation, media.id + '.png');
+  assert.deepEqual(await readFile(path), png);
+  assert.equal((await run('--resume', 81)).attachments.skipped, 1);
+  assert.equal((await run('--reconcile', 81)).verified, 1);
+  source.exec('UPDATE collections SET public_level=0,registered_level=0 WHERE sgn=81');
+  await run('--apply', 81);
+  await assert.rejects(readFile(path), { code: 'ENOENT' });
+  await writeFile(join(root, 'objects', media.cid, media.object_key), 'broken');
+  assert.equal((await run('--reconcile', 81, 2)).attachments.rejected, 1);
+  await writeFile(join(other, 'fake.png'), 'Secret');
+  source.exec("UPDATE attachments SET filename='fake.png' WHERE sgn=82");
+  assert.equal((await run('--apply', 82, 2)).attachments.rejected, 1);
+  source.exec("UPDATE attachments SET filename='../Secret.png' WHERE sgn=82");
+  assert.equal((await run('--apply', 82, 2)).attachments.rejected, 1);
+});
+
+test('reviewed UI Catalog seeds map old UI numbers, ambiguous or unreviewed catalogs stay out', async t => {
+  const { source, run } = await snapshot(t);
+  source.exec(`INSERT INTO messages VALUES (18,'pt-BR','media','Secret seed',1),(18,'pt-BR','accept','Aceitar',1),
+    (19,'pt','accept','Secret',0),(20,'pt','accept','Secret',1),(20,'ar','media','Secret',1)`);
+  const report = await run('--apply', undefined, 2);
+  assert.deepEqual(report.catalogs, { source: 3, accepted: 1, skipped: 0, rejected: 2 });
+  assert.deepEqual((await owner.query('SELECT ui,locale,messages FROM legacy_catalogs')).rows,
+    [{ ui: 18, locale: 'pt-BR', messages: { accept: 'Aceitar', media: 'Secret seed' } }]);
+  await owner.query('GRANT SELECT ON legacy_ui TO health_probe');
+  const response = await fetch(origin + '/?ui=18', { redirect: 'manual' });
+  assert.equal(response.headers.get('location'), '/pt-BR/');
+  source.exec('DELETE FROM messages WHERE ui<>18');
+  assert.equal((await run('--reconcile')).catalogs.skipped, 1);
+  await owner.query("UPDATE legacy_catalogs SET messages='{}'");
+  assert.equal((await run('--apply', undefined, 2)).conflicts, 1);
+});
+
+test('reconciliation detects missing Collections, term drift and altered pending levels even without a revision bump', async t => {
+  const { source, run } = await snapshot(t, 91, 92);
+  source.exec("INSERT INTO puddleuser VALUES ('sgn91','Secret',2)");
+  await run('--apply');
+  source.exec('DELETE FROM collections WHERE sgn=92; DELETE FROM entries WHERE sgn=92; DELETE FROM terms WHERE sgn=92');
+  await owner.query("UPDATE pending_grants SET level=5; UPDATE terms SET term='Local' WHERE ordinal=1");
+  const report = await run('--reconcile', undefined, 2);
+  assert.equal(report.missing, 1);
+  assert.equal(report.entries.rejected, 1);
+  assert.equal(report.grants.rejected, 1);
+  source.exec("UPDATE entries SET text='Changed'; UPDATE puddleuser SET security=1");
+  assert.equal((await run('--apply', 91, 2)).conflicts, 2);
+});
