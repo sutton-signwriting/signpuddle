@@ -88,8 +88,8 @@ test('heartbeat reports progress and transaction renewal uses elapsed database t
   assert.deepEqual(after.lease_until, stopped.lease_until);
 });
 
-async function assertUnchanged({ exhausted, ...claim }) {
-  const { time, ...saved } = await state();
+async function assertUnchanged({ exhausted: _exhausted, ...claim }) {
+  const { time: _time, ...saved } = await state();
   assert.deepEqual(saved, claim);
 }
 

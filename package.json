@@ -11,7 +11,8 @@
     "reconcile-media": "node dist/reconcile-media.js",
     "signpuddle-import": "node dist/signpuddle-import.js",
     "worker": "node dist/worker.js",
-    "smoke:staging": "node deploy/staging.mjs"
+    "smoke:staging": "node deploy/staging.mjs",
+    "lint": "oxlint --deny-warnings --ignore-pattern public/signmaker.js src test support public deploy vendor"
   },
   "private": true,
   "type": "module",
@@ -42,6 +43,7 @@
     "@types/node": "^22.20.8",
     "@types/nunjucks": "^3.2.7",
     "@types/pg": "^8.23.1",
+    "oxlint": "1.97.0",
     "playwright": "^1.66.0",
     "typescript": "^5.9.3"
   },

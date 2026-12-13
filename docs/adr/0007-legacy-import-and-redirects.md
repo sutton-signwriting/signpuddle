@@ -1,7 +1,7 @@
 # 0007. Legacy sp20 Import and Bookmark Redirects
 
 **Status:** accepted
-**Source:** `~/Office/platform-plan` Decisions 04, 15, 17 + SignPuddle grill Q6
+**Source:** Platform Decisions 04, 15, 17 + SignPuddle grill Q6
 
 ## Decision
 

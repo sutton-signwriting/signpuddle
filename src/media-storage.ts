@@ -59,7 +59,7 @@ function uuid(value: string) {
 function declaredType(filename: string, type: string) {
   const ext = filename.split('.').pop()?.toLowerCase();
   if (!Object.hasOwn(formats, type) || !/^.+\.[^.]+$/.test(filename) ||
-      /[\/\\\p{Cc}\p{Cf}]/u.test(filename) || filename.length > 200 ||
+      /[/\\\p{Cc}\p{Cf}]/u.test(filename) || filename.length > 200 ||
       formats[type as Mime].ext !== (ext === 'jpeg' ? 'jpg' : ext)) throw new AdminError(422);
   return type as Mime;
 }

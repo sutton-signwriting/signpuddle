@@ -1,7 +1,7 @@
 # 0008. Async Static Exports and Daily Activity Telemetry
 
 **Status:** accepted
-**Source:** `~/Office/platform-plan` Decisions 13, 14 + SignPuddle grill Q7
+**Source:** Platform Decisions 13, 14 + SignPuddle grill Q7
 
 ## Decision
 

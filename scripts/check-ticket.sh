@@ -13,7 +13,7 @@ git merge-base --is-ancestor "$base" HEAD || {
 
 # The suite reads the working tree, while the coverage check reads the index.
 implementation=(src db views public deploy vendor catalogs)
-unstaged=$(git ls-files --modified --others --exclude-standard -- "${implementation[@]}" test support package*.json tsconfig.json)
+unstaged=$(git ls-files --modified --others --exclude-standard -- "${implementation[@]}" test support scripts package*.json tsconfig.json)
 if [[ -n "$unstaged" ]]; then
   echo 'Stage ticket edits and isolate unrelated changes before checking the ticket.' >&2
   echo "$unstaged" >&2
@@ -35,5 +35,6 @@ if [[ -n "$changed" ]]; then
   fi
 fi
 
+npm run lint
 npm run typecheck
 npm test

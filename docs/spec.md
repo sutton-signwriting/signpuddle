@@ -2,7 +2,7 @@
 
 A visitor follows an old bookmark, finds a sign, and prints or shares it. A writer signs in, edits a sign or passage, recovers work across reauthentication and publishes to a Collection. A Collection administrator controls access, migrates records and exchanges data. An operator can rehearse the entire move on Nexus before changing permanent links.
 
-[ADRs 0001–0008](adr/) and the [glossary](../GLOSSARY.md) govern v1. The [implementation tickets](../.scratch/signpuddle/issues/) follow this specification. Table names, paths, level defaults, interchange formats and reporting metric below are proposed SignPuddle implementation choices. The Login contract follows `~/Office/login/README.md` and its partner examples at `4d55944`. Keep contract tests here and deploy independently.
+[ADRs 0001–0008](adr/) and the [glossary](../GLOSSARY.md) govern v1. The [implementation tickets](../.scratch/signpuddle/issues/) follow this specification. Table names, paths, level defaults, interchange formats and reporting metric below are proposed SignPuddle implementation choices. The Login contract follows the Login README and its partner examples at `4d55944`. Keep contract tests here and deploy independently.
 
 ## Service boundaries
 

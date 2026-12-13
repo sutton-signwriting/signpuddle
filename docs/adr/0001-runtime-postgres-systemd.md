@@ -1,7 +1,7 @@
 # 0001. Runtime, PostgreSQL, and systemd Isolation
 
 **Status:** accepted
-**Source:** `~/Office/platform-plan` Decision 07 + Nexus guardrails
+**Source:** Platform Decision 07 + Nexus guardrails
 
 ## Decision
 

@@ -14,7 +14,7 @@ async function stage(storage: Storage, path: string, row: Row) {
   const filename = string(row.filename);
   const attachment = string(row.attachment);
   const mime = string(row.mime);
-  if (!attachment || attachment.length > 200 || !filename || /[\/\\]/.test(filename) ||
+  if (!attachment || attachment.length > 200 || !filename || /[/\\]/.test(filename) ||
       filename === '.' || filename === '..') throw new AdminError(422);
   const file = join(path, filename);
   try {
@@ -63,7 +63,7 @@ export class Attachments {
         this.run.report.verified++;
       }
     }
-    return this.files.map(({ key, sha256, ...metadata }) => ({ ...metadata, sha256: sha256.toString('hex') }));
+    return this.files.map(({ key: _key, sha256, ...metadata }) => ({ ...metadata, sha256: sha256.toString('hex') }));
   }
 
   async save(eid: string) {

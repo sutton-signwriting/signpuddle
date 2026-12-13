@@ -1,7 +1,7 @@
 # 0003. Pluggable Auth Adapter (OIDC Default + Standalone Local Mode)
 
 **Status:** accepted
-**Source:** `~/Office/platform-plan` Decisions 01, 08, 16 + SignPuddle grill Q8
+**Source:** Platform Decisions 01, 08, 16 + SignPuddle grill Q8
 
 ## Decision
 

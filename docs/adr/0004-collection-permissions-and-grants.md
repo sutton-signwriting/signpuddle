@@ -1,7 +1,7 @@
 # 0004. Collection Permissions and Grant Boundaries
 
 **Status:** accepted
-**Source:** `~/Office/platform-plan` Decisions 05, 10, 11 + SignPuddle grill Q4
+**Source:** Platform Decisions 05, 10, 11 + SignPuddle grill Q4
 
 ## Decision
 

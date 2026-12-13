@@ -1,7 +1,7 @@
 # 0005. Canonical FSW Storage and BCP 47 Localization
 
 **Status:** accepted
-**Source:** `~/Office/platform-plan` Decision 18 + `~/Projects/sutton-signwriting` SCOPE
+**Source:** Platform Decision 18 + Sutton SignWriting scope
 
 ## Decision
 
