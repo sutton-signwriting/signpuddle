@@ -1072,7 +1072,7 @@ node --test --test-concurrency=1 test/cutover.test.js test/bookmarks.test.js \
    no-store, anonymous and revoked denial, and withdrawal of stale public
    files. Load dictionary and alphabet in SignMaker and select an alternate.
    Record the source of each alphabet mapping. The SQLite snapshot has no
-   alphabet table. Populate and verify mappings separately before publication.
+   alphabet table. Use the offline step below for the initial mappings.
 4. Repeat [host checks](#host-checks-and-monitoring) using the production
    column, including ports 3180, 3100 and 5432, `@production` units, the
    `signpuddle` database, `svc-signpuddle` and both read-only projections.
@@ -1099,10 +1099,12 @@ Even 302 can break the nightly fetch. Preserve the old vhost, scripts,
 scheduler settings, input tree and last good outputs separately. Point a
 copy of the job at a private read-only legacy origin outside the redirect
 include with redirects disabled. Require the expected bytes and parseable
-records before replacing any output. Run into scratch storage, compare
-counts and checksums and verify the mirror. On staging interrupt the public
-fetch, confirm no partial overwrite and repeat through the independent
-origin. Keep this path usable throughout rollback. Never test an outage
+records before replacing any output. Write to isolated temporary storage,
+compare counts and checksums and verify the mirror. On staging interrupt
+the public fetch, confirm no partial overwrite and repeat through the
+independent origin. Move any required jobs to the verified private path
+before activating redirects. Keep it usable throughout rollback.
+Never test an outage
 against production or modify legacy backups.
 
 ### Freeze and final import
@@ -1116,9 +1118,9 @@ against production or modify legacy backups.
 2. In the [release procedure](#release-and-rollback), render the canonical
    origin with `deploy/nginx/render "$instance" --freeze`. Check the command
    succeeded before installation. Run `nginx -t`, reload and drain old workers.
-   Verify dynamic POST returns 503 with no-store and GET health returns 200.
-   This blocks **all** dynamic non-GET/HEAD requests, including browser
-   logout. Loopback, session activity, workers and timers remain independent.
+   Verify a content POST returns 503 with no-store and GET health returns 200.
+   The app still receives reads and POST to the exact browser sign-out path.
+   Loopback, session activity, workers and timers remain independent.
    Keep ingress restricted, stop timers, web, worker and other writers,
    check for active transactions and take a matched database and storage
    backup. Never run an import against a publicly serving instance.
@@ -1138,7 +1140,27 @@ npm run --silent signpuddle-import -- --reconcile --snapshot "$SNAPSHOT"
 
 4. Resolve omissions, policy review and conflicts before proceeding.
    After interruption use `--resume` on the same snapshot and reconcile again.
-   Check no queued or running imports can apply. Start the instance's
+   With the worker still stopped, seed each approved public alphabet once
+   as `signpuddle_import`. Supply one protected UTF-8 JSON file per Collection.
+   Each pair gives a character and up to 64 ordered legacy Entry numbers in
+   that Collection. For example, the invented input
+   `{"sgn":91,"mappings":[["D",[9]],["a",[10,11]]}` supplies two keys.
+
+```sh
+node deploy/seed-alphabet.mjs < "$APPROVED_ALPHABET"
+```
+
+   [The seed command](deploy/seed-alphabet.mjs) requires a current import
+   checkpoint and an empty alphabet. It rejects duplicate normalized keys,
+   missing signs and private targets. It commits the mappings, audit and
+   export request together. After interruption inspect the audit and
+   stored mappings before retrying. After publication compare every key
+   and ordered alternative with the approved list. Keep the source and
+   approval with the protected inventory. Use Collection settings only
+   after migration, since interactive edits advance the policy revision
+   and correctly block replay.
+
+5. Check no queued or running imports can apply. Start the instance's
    reconciliation service and then its worker to publish. Drain exports,
    stop the worker, rerun reconciliation and inspect queues again. A repair
    can requeue a build. Repeat until current. With writers still stopped run
@@ -1150,15 +1172,17 @@ npm run --silent signpuddle-import -- --cutover --snapshot "$SNAPSHOT"
 This read-only **initial migration** check requires the full snapshot and
 initialized MEDIA_ROOT. It repeats reconciliation, checks the installation,
 requires nonempty Collections, Entries and public exports, and rejects
-unreviewed policy, missing or changed data, unverified originals and Entries
-outside the legacy numbering scheme (including tombstones). It verifies live
-pointers, successful current revisions, manifests, expected formats and file
+unreviewed policy, missing or changed data, unverified originals, Collections
+without import checkpoints and Entries without legacy numbers (including
+tombstones). It verifies live pointers, successful current revisions,
+manifests, expected formats and file
 digests for every public Collection. Unexpected live exports also block.
 Exit 1 indicates an operational failure and 2 a failed comparison. On zero
 still match every total, including pending grants, against the independent
 inventory. Check media through nginx, review jobs and verify claim backfill.
-Save a matched baseline before opening writes. The check cannot authorize
-routing or detect data omitted from both inputs.
+Disable the offline login after verification. Save a matched baseline
+before opening writes. The check cannot authorize routing or detect
+data omitted from both inputs.
 
 ### Burn-in, rollback and permanent redirects
 

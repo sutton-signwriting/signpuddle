@@ -33,19 +33,22 @@ Ran `npm run typecheck`, `deploy/verify-units`, `npm run build` and
 with disposable PostgreSQL 17, separate import, web and worker roles,
 a synthetic HTTPS issuer and nginx 1.28 on loopback.
 
-- The frozen canonical origin returned 503 for a write. A changed term
-  before apply failed the full check with one differing Entry. Legacy
+- The legacy fixture accepted a final term change, then returned 503
+  for a write after freeze and on rollback. The frozen canonical origin
+  also blocked a write. Before apply the full check correctly failed
+  with one differing Entry. Legacy
   routing remained in place. Applying the delta changed one Entry.
   Resume skipped both. The final check matched 2 Collections, 2 Entries,
   4 terms, 1 UI Catalog, 1 pending grant and 1 verified PNG. No missing
-  or rejected records, policy reviews or extra Entries. The single public
-  generation verified. Queued work, a wrong installation marker, same-size
-  file corruption and an extra live pointer each stopped verification.
+  or rejected records, policy reviews or extra Collections or Entries.
+  The single public generation verified. Queued work, a wrong installation
+  marker, same-size file corruption and incorrect or extra live pointers
+  each stopped verification.
 - Health returned 200. After a synthetic 302 switch,
   `/sp20/canvas.php?sgn=91&sid=9&ui=8` sent no-store and resolved to the
   Brazilian Portuguese Entry with the updated term and PNG. SignMaker
-  read the new dictionary mapping. Private `sgn=92&sid=9` and ambiguous
-  bare `sid=9` returned 404. The public
+  read the updated dictionary and the seeded alphabet. Private
+  `sgn=92&sid=9` and ambiguous bare `sid=9` returned 404. The public
   `/signpuddle2.0/data/spml/sgn91.spml` fetch changed from 200 to 404.
   A separate loopback origin still supplied the frozen fixture.
 - After write admission, a signed-in writer created one Entry (303).
@@ -57,11 +60,26 @@ a synthetic HTTPS issuer and nginx 1.28 on loopback.
   with a simulated legacy source. No real cron, PHP, reverse migration or
   Nexus switch was exercised.
 
-All 262 tests passed without skips in `npm test -- --test-concurrency=1`.
-This included the 200 synthetic nginx redirect checks (10 destinations,
+The initial serial suite passed all 262 tests. After review,
+`npm run typecheck`, `deploy/verify-units` and all 263 tests in
+`npm test -- --test-concurrency=2` passed without skips. This included the 200 synthetic nginx redirect checks (10 destinations,
 5 prefixes, GET and HEAD, 302 and 301), public and authorized private
 CSV/JSON round trips, withdrawal, dictionary and alphabet consumption,
 synthetic claim delivery, browser recovery and isolated restore.
+
+### Isolated production settings
+
+In a disposable Debian 13 `postgres:17` container with networking disabled,
+`deploy/start production migrate` applied through 019. The production
+reconcile, web and worker commands ran directly as `svc-signpuddle` with
+a mode-700 data root, synthetic credentials and demo Collections.
+PostgreSQL showed `signpuddle_web` and `signpuddle_worker` on database
+`signpuddle` via loopback. Health on 3100 returned 200, both export jobs
+succeeded and the public JSON was nonempty. After stopping the processes,
+`pg_dump -Fc` and `deploy/restore production` restored one public Entry
+and zero sessions to `signpuddle_restore`. The pg driver repeated the
+pgpass deprecation warning recorded in #23. This did not exercise systemd
+enforcement, a live backup, real credentials or external services.
 
 ### Live prerequisites and decisions
 
@@ -80,3 +98,28 @@ The local rehearsal cannot satisfy staging or production acceptance.
 | Open writes | Not authorized | Read-only smoke, matched baseline, operator decision and first verified write |
 | 301 promotion | No approval, remain on hold | Burn-in interval and results for misses, access, integrity, exports, telemetry and jobs, canonical continuity plan and separate dated approval |
 | Retire nightly jobs | No changes | Replacement checks per reader and mirror, owner acceptance, retained recovery path and next refresh evidence |
+
+## Standards
+
+Review of `704a0f4` against `1eb595a` found that the freeze blocked browser
+sign-out and lost the staging noindex header on 503. Both environments now
+exercise both modes, with sign-out available and the public back-channel
+path denied. Invalid live pointers now fail comparison, while storage I/O
+errors stop verification and reconciliation. The rehearsal derives routing
+and write access from the phase to avoid contradictory flags.
+
+## Spec
+
+Review found that interactive alphabet configuration would invalidate
+the import revision, that the legacy fixture never demonstrated a freeze
+and that an empty additional Collection could escape comparison. The
+offline seed now imports an approved alphabet without advancing policy.
+Tests cover private, missing, duplicate and overwrite attempts. The
+drill checks a final legacy write and subsequent denial, the extra
+Collection check and actual SignMaker consumption of both feeds.
+Production and Nexus acceptance remain blocked as recorded above.
+
+The review raised three standards findings, led by blocked sign-out, and
+one readability suggestion. Three local spec gaps, led by the alphabet
+conflict, were corrected. The fourth spec finding remains open because
+it requires live staging, production checks and authorized promotion.

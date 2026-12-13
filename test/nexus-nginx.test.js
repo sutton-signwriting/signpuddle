@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { docker } from '../support/service.js';
 
-test('Tunnel origins isolate projections, gate staging, rewrite forwarding and drop Access headers and cookies', async t => {
+for (const frozen of [true, false]) test('Tunnel origins isolate projections, enforce Access and rewrite headers, freeze=' + frozen, async t => {
   const root = await mkdtemp('/tmp/nexus-nginx-');
   t.after(() => rm(root, { recursive: true }));
   const uuid = '00000000-0000-4000-8000-000000000001';
@@ -12,7 +12,7 @@ test('Tunnel origins isolate projections, gate staging, rewrite forwarding and d
   const entry = '/' + uuid + '/entries.json';
   let config = '';
   for (const instance of ['production', 'staging']) {
-    const options = instance === 'production' ? ['--freeze'] : [];
+    const options = frozen ? ['--freeze'] : [];
     const server = execFileSync('deploy/nginx/render', [instance, ...options], { encoding: 'utf8' });
     // Only Docker's network namespace gets a bridge listener for the test client.
     config += server.replace('listen 127.0.0.1:', 'set_real_ip_from 172.16.0.0/12; listen ');
@@ -48,9 +48,14 @@ test('Tunnel origins isolate projections, gate staging, rewrite forwarding and d
       const response = await fetch(base + '/en/collections/new', {
         method, headers: { ...headers, 'cf-access-jwt-assertion': 'synthetic' },
       });
-      assert.equal(response.status, stage ? 200 : 503);
-      if (!stage) assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.equal(response.status, frozen ? 503 : 200);
+      if (frozen) assert.equal(response.headers.get('cache-control'), 'no-store');
+      if (stage) assert.equal(response.headers.get('x-robots-tag'), 'noindex, nofollow');
     }
+    const logout = await fetch(base + '/auth/sign-out', {
+      method: 'POST', headers: { ...headers, 'cf-access-jwt-assertion': 'synthetic' },
+    });
+    assert.equal(logout.status, 200);
     for (const path of paths) {
       if (stage) assert.equal((await fetch(base + path, { headers })).status, 403);
       const response = await fetch(base + path, {

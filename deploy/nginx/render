@@ -19,7 +19,11 @@ if [ "$#" -ne 1 ]; then
     echo 'Expected staging or production and optional --freeze' >&2
     exit 2
   fi
-  freeze='if ($request_method !~ ^(GET|HEAD)$) {
+  # Allow session closure during a content freeze. Repeat staging's header
+  # because nginx does not inherit add_header inside this condition.
+  freeze='set $operation "$request_method:$request_uri";
+        if ($operation !~ "^(GET:|HEAD:|POST:/auth/sign-out$)") {
+            '"$robots"'
             add_header Cache-Control "no-store" always;
             return 503;
         }'

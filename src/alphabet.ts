@@ -12,9 +12,13 @@ export function normalizedLookupKey(text: string) {
   return caseFold(text.normalize('NFC'));
 }
 
+export function validCharacter(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 32 && characters(value).length === 1 &&
+    !/[\s\p{Cc}]/u.test(value);
+}
+
 export async function replaceMapping(db: PoolClient, cid: string, character: string, entries: string) {
-  if (!character || character.length > 32 || characters(character).length !== 1 ||
-      /[\s\p{Cc}]/u.test(character) || entries === undefined) return;
+  if (!validCharacter(character) || entries === undefined) return;
   const ids = entries.toLowerCase().split(/\s+/).filter(Boolean);
   if (ids.length > 64 || !ids.every(isUuid) || new Set(ids).size !== ids.length) return;
   // The caller holds the Collection lock shared by all Entry mutations.

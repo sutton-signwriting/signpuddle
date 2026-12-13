@@ -207,7 +207,11 @@ async function complete(dir: string, manifest: { files: Record<string, FileInfo>
       await verify(join(dir, name), info);
     }
     return true;
-  } catch {
+  } catch (error) {
+    // Missing or corrupt files can be rebuilt. A storage fault or permission
+    // failure must stop the operation before it withdraws a valid generation.
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code && code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
     return false;
   }
 }
@@ -230,7 +234,9 @@ export async function verifyPublication(db: PoolClient, root: string) {
         !!manifest.files['dictionary.json'] !== (item.kind === 'dictionary') ||
         !!manifest.files['alphabet.json'] !== item.alphabet) continue;
     const target = '../generations/' + id + '/' + generation;
-    if (await readlink(join(live, id)) === target && await complete(join(live, target), manifest)) verified++;
+    const pointer = join(live, id);
+    if ((await lstat(pointer)).isSymbolicLink() && await readlink(pointer) === target &&
+        await complete(join(live, target), manifest)) verified++;
   }
   return { expected: rows.length, verified, unexpected: pointers.size };
 }

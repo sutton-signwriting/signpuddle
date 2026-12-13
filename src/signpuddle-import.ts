@@ -12,7 +12,8 @@ import { migrate } from './legacy-import.js';
 async function run() {
   const { values } = parseArgs({ options: {
     snapshot: { type: 'string' }, sgn: { type: 'string' },
-    cutover: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, apply: { type: 'boolean' }, resume: { type: 'boolean' }, reconcile: { type: 'boolean' },
+    cutover: { type: 'boolean' }, 'dry-run': { type: 'boolean' },
+    apply: { type: 'boolean' }, resume: { type: 'boolean' }, reconcile: { type: 'boolean' },
   } });
   const url = process.env.DATABASE_URL;
   const selection = values.sgn === undefined ? undefined : Number(values.sgn);
@@ -43,10 +44,12 @@ async function run() {
         if (!values.cutover) return report;
         // Ordinary replay intentionally ignores Entries created here. Never
         // mistake a clean replay for permission to discard those writes.
-        const { rows: [counts] } = await db.query(`SELECT count(*)::integer AS additional
-          FROM entries e JOIN collections c ON e.collection_id=c.id
-          WHERE e.legacy_sid IS NULL OR c.legacy_sgn IS NULL`);
-        return { ...report, additionalEntries: counts.additional, publication: await verifyPublication(db, root!) };
+        const { rows: [counts] } = await db.query<{ additionalCollections: number; additionalEntries: number }>(`SELECT
+          (SELECT count(*)::integer FROM collections c WHERE NOT EXISTS
+            (SELECT FROM migration_items WHERE collection_id=c.id AND entity='collections' AND source='sp20')
+          ) AS "additionalCollections",
+          (SELECT count(*)::integer FROM entries WHERE legacy_sid IS NULL) AS "additionalEntries"`);
+        return { ...report, ...counts, publication: await verifyPublication(db, root!) };
       } finally { db.release(true); }
     } finally { source.close(); }
   } finally {
@@ -61,8 +64,8 @@ try {
   if (report.rejected || report.missing) process.exitCode = 2;
   if ('publication' in report) {
     const { expected, verified, unexpected } = report.publication;
-    if (report.additionalEntries || !report.collections.source || !report.entries.source || report.policyReview ||
-        report.verified !== report.attachments.source || !expected || expected !== verified || unexpected) process.exitCode = 2;
+    if (report.additionalCollections || report.additionalEntries || !report.collections.source || !report.entries.source ||
+        report.policyReview || report.verified !== report.attachments.source || !expected || expected !== verified || unexpected) process.exitCode = 2;
   }
 } catch {
   console.error('Import failed. Check options, snapshot, database and storage.');

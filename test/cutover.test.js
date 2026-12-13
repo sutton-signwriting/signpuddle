@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
-import { mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createApp } from '../dist/app.js';
@@ -56,8 +56,18 @@ test('cutover requires a full reconciled snapshot and current, intact public exp
   await writeFile(file, Buffer.alloc(original.length));
   assert.equal((await run('--cutover', undefined, 2)).publication.verified, 0);
   await writeFile(file, original);
+  const pointer = join(live, cid);
+  await rename(pointer, join(root, 'saved'));
+  await writeFile(pointer, 'wrong type');
+  assert.equal((await run('--cutover', undefined, 2)).publication.verified, 0);
+  await rm(pointer);
+  await rename(join(root, 'saved'), pointer);
   await symlink(cid, join(live, '00000000-0000-4000-8000-000000000009'));
   assert.equal((await run('--cutover', undefined, 2)).publication.unexpected, 1);
+  await rm(join(live, '00000000-0000-4000-8000-000000000009'));
+  await copy.owner.query(`INSERT INTO collections(name,kind,icon,language,country,published)
+    VALUES ('Extra','dictionary','📘','Libras','BR',true)`);
+  assert.equal((await run('--cutover', undefined, 2)).additionalCollections, 1);
 });
 
 const origin = 'https://puddle.example';
@@ -74,7 +84,15 @@ async function listen(t, server = createServer()) {
 
 // Use the same two public listeners across reloads. The old batch job gets
 // its own loopback origin that never includes the bookmark resolver.
-async function routing(t, { web, root, dir }) {
+async function routing(t, { web, root, dir, source }) {
+  const legacyApp = await listen(t, createServer((req, res) => {
+    if (req.method === 'POST') {
+      source.exec("UPDATE terms SET term=CASE WHEN term='Flower' THEN 'Daisy' ELSE 'Unexpected' END WHERE sgn=91 AND ordinal=2");
+      res.writeHead(204).end();
+      return;
+    }
+    res.end(source.prepare('SELECT term FROM terms WHERE sgn=91 AND ordinal=2').get().term);
+  }));
   const provider = await login(await httpsFixture(t), '127.0.0.2');
   const app = createApp(web, { SIGNPUDDLE_ORIGIN: origin, MEDIA_ROOT: root,
     OIDC_ISSUER: provider.issuer, OIDC_CLIENT_ID: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-secret' });
@@ -84,12 +102,16 @@ async function routing(t, { web, root, dir }) {
   const path = join(dir, 'edge.conf');
   const resolver = await readFile('deploy/nginx/bookmarks.conf', 'utf8');
   let container;
-  async function switchRoutes(phase, redirect, freeze) {
+  async function switchRoutes(phase) {
+    const redirect = phase === 'burn' || phase === 'open';
+    const freeze = phase !== 'open';
     const args = freeze ? ['production', '--freeze'] : ['production'];
     const server = execFileSync('deploy/nginx/render', args, { encoding: 'utf8' })
       .replace('127.0.0.1:3180', canonical).replace('127.0.0.1:3100', upstream);
-    const old = `location / { return 200 'legacy read only'; }
-      location /signpuddle2.0/data/ { return 200 '${frozen}'; }`;
+    const files = `location /signpuddle2.0/data/ { return 200 '${frozen}'; }`;
+    const old = `${phase === 'initial' ? '' : 'if ($request_method !~ ^(GET|HEAD)$) { return 503; }'}
+      location / { proxy_pass http://${legacyApp}; }
+      ${files}`;
     await writeFile(path, `${server}
       upstream signpuddle_bookmarks { server ${upstream}; }
       server {
@@ -98,7 +120,7 @@ async function routing(t, { web, root, dir }) {
         location = /phase { return 200 '${phase}'; }
         ${redirect ? resolver : old}
       }
-      server { listen ${batch}; access_log off; ${old} }`);
+      server { listen ${batch}; access_log off; ${files} }`);
     if (!container) {
       for (const server of reservations) server.close();
       container = await docker('run', '-d', '--network=host',
@@ -117,7 +139,7 @@ async function routing(t, { web, root, dir }) {
     }
     assert.fail('nginx reload did not take effect');
   }
-  await switchRoutes('initial', false, true);
+  await switchRoutes('initial');
   return { site: 'http://' + canonical, old: 'http://' + legacy, job: 'http://' + batch, switchRoutes };
 }
 
@@ -157,12 +179,23 @@ test('freeze, reject an incomplete delta, burn in at 302 and roll back with a ne
   assert.equal(await (await request(job + spml)).text(), frozen);
   assert.equal((await request(site + '/en/collections/new', { method: 'POST' })).status, 503);
 
-  source.exec("UPDATE terms SET term='Daisy' WHERE sgn=91 AND ordinal=2");
+  const saveLegacy = () => request(old + '/sp20/save.php', { method: 'POST' });
+  assert.equal((await saveLegacy()).status, 204);
+  await switchRoutes('frozen');
+  assert.equal((await saveLegacy()).status, 503);
   assert.equal((await run('--cutover', undefined, 2)).entries.rejected, 1);
-  assert.equal(await (await request(old + bookmark)).text(), 'legacy read only');
+  assert.equal(await (await request(old + bookmark)).text(), 'Daisy');
   assert.equal((await run('--dry-run')).entries.accepted, 1);
   assert.equal((await run('--apply')).entries.accepted, 1);
   assert.equal((await run('--resume')).entries.skipped, 2);
+  const seed = (sgn, mappings) => execFileSync(process.execPath, ['deploy/seed-alphabet.mjs'], {
+    env: copy.env, input: JSON.stringify({ sgn, mappings: Object.entries(mappings) }), encoding: 'utf8', stdio: 'pipe',
+  });
+  assert.throws(() => seed(92, { d: [9] }));
+  assert.throws(() => seed(91, { D: [9], x: [404] }));
+  assert.throws(() => seed(91, { D: [9], d: [9] }));
+  assert.deepEqual(JSON.parse(seed(91, { D: [9] })), { alphabetKeys: 1 });
+  assert.throws(() => seed(91, { f: [9] }));
   assert.equal(await publish(), true);
   assert.equal(await publish(), false);
   reconcile(copy);
@@ -175,7 +208,7 @@ test('freeze, reject an incomplete delta, burn in at 302 and roll back with a ne
   assert.equal(report.publication.verified, 1);
   assert.equal((await request(site + '/healthz')).status, 200);
 
-  await switchRoutes('burn', true, true);
+  await switchRoutes('burn');
   const entry = await request(old + bookmark);
   assert.equal(entry.status, 302);
   assert.equal(entry.headers.get('cache-control'), 'no-store');
@@ -189,6 +222,8 @@ test('freeze, reject an incomplete delta, burn in at 302 and roll back with a ne
   const exports = site + '/exports/' + cid + '/';
   const feed = await (await request(exports + 'dictionary.json')).json();
   assert.deepEqual(alternatives(feed, cid, 'daisy'), ['AS10011L520x520S10000490x490']);
+  const alphabet = await (await request(exports + 'alphabet.json')).json();
+  assert.deepEqual(alternatives(alphabet, cid, 'd'), ['AS10011L520x520S10000490x490']);
   assert.equal((await request(old + '/sp20/doc.php?sgn=92&sid=9')).status, 404);
   assert.equal((await request(old + '/sp20/doc.php?sid=9')).status, 404);
   assert.equal((await request(old + spml)).status, 404);
@@ -196,14 +231,15 @@ test('freeze, reject an incomplete delta, burn in at 302 and roll back with a ne
 
   const submit = await writer(site, '/en/collections/' + cid);
   assert.equal((await submit()).status, 503);
-  await switchRoutes('open', true, false);
+  await switchRoutes('open');
   const accepted = await submit();
   assert.equal(accepted.status, 303);
   const created = accepted.headers.get('location');
-  await switchRoutes('rollback', false, true);
+  await switchRoutes('rollback');
+  assert.equal((await saveLegacy()).status, 503);
   assert.equal((await submit()).status, 503);
   assert.equal(await (await request(old + spml)).text(), frozen);
-  assert.equal(await (await request(old + bookmark)).text(), 'legacy read only');
+  assert.equal(await (await request(old + bookmark)).text(), 'Daisy');
   assert.match(await (await request(site + target.pathname)).text(), /Daisy/);
   assert.match(await (await request(site + created)).text(), /Sunrise/);
   assert.equal(await publish(), true);

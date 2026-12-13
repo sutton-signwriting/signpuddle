@@ -7,3 +7,4 @@ GRANT INSERT ON audit_events TO signpuddle_import;
 GRANT SELECT, INSERT, UPDATE, DELETE ON exports TO signpuddle_import;
 GRANT SELECT, INSERT, UPDATE ON legacy_entry_keys TO signpuddle_import;
 GRANT SELECT ON public_alphabet TO signpuddle_import;
+GRANT SELECT, INSERT ON alphabet_mappings TO signpuddle_import;
