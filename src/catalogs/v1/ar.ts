@@ -1,4 +1,9 @@
 export default {
+  paletteHome: 'البداية',
+  paletteUp: 'للأعلى',
+  paletteMore: 'المزيد',
+  paletteLower: 'الجزء السفلي',
+
   accept: 'قبول',
   addSymbol: 'إضافة رمز',
   addSequence: 'إضافة إلى التسلسل',

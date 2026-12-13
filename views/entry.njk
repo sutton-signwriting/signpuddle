@@ -52,5 +52,5 @@
   </dl>
 </article>
 {% endif %}
-{% if entry %}{% set root = "/" + locale + "/" + collection %}{% include "compose.njk" %}{% endif %}
+{% if entry %}{% include "compose.njk" %}{% endif %}
 {% endblock %}

@@ -169,7 +169,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         }
       }
       res.status(invalid ? 422 : 200).send(templates.render('writer.njk', {
-        ...context, ...editor, collection, path, limits, csrf, signedIn: true, cancel, eid, images, preview, invalid,
+        ...context, ...editor, root: collection, path, limits, csrf, signedIn: true, cancel, eid, images, preview, invalid,
       }));
     } catch (error) {
       if (actor && error instanceof ConfirmationRequired) return start(res, path, 'step-up', actor.sessionId);

@@ -1,10 +1,12 @@
 <script type="module" src="/assets/compose.js"></script>
 <template id="compose">
-<dialog id="maker" data-invalid="{{ t.invalidSign }}" data-unavailable="{{ t.unavailable }}" data-root="{{ root }}" aria-labelledby="maker-title">
+<dialog id="maker" data-invalid="{{ t.invalidSign }}" data-unavailable="{{ t.unavailable }}" aria-labelledby="maker-title">
   <h2 id="maker-title">SignMaker</h2>
   <p>{{ t.makerHelp }}</p>
   <div class="workbench" dir="ltr">
-    <fsw-palette size="small" orientation="vertical"></fsw-palette>
+    <fsw-palette size="small" orientation="vertical"
+      data-home="{{ t.paletteHome }}" data-up="{{ t.paletteUp }}"
+      data-more="{{ t.paletteMore }}" data-lower="{{ t.paletteLower }}"></fsw-palette>
     <fsw-signmaker sequence="right"></fsw-signmaker>
   </div>
   <div class="actions">
@@ -18,7 +20,10 @@
   <p dir="ltr"><code></code></p>
   <p role="alert"></p>
   <div class="actions"><button data-accept>{{ t.accept }}</button><button data-cancel>{{ t.cancel }}</button>
-    <a target="_blank" rel="noopener" data-search>{{ t.signSearch }}</a>
+    <form method="post" action="{{ root }}/search?type=sign" target="_blank" rel="noopener">
+      <input type="hidden" name="value">
+      <button>{{ t.signSearch }}</button>
+    </form>
   </div>
 </dialog>
 <template id="spatial">

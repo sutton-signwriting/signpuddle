@@ -61,6 +61,8 @@ export function destination(value: unknown) {
   const locale = locales.find(tag => path.startsWith('/' + tag + '/'));
   const route = locale ? path.slice(locale.length + 1) : path;
   if (locale && query === undefined) {
+    const tool = /^\/collections\/([^/]+)\/tools\/(?:signmaker|signtext)$/.exec(route);
+    if (tool && isUuid(tool[1])) return { locale, path };
     const editor = /^\/collections\/([^/]+)\/entries\/(?:new|([^/]+)\/(?:edit|delete))$/.exec(route);
     if (route === '/drafts' || (editor && isUuid(editor[1]) && (!editor[2] || isUuid(editor[2])))) return { locale, path };
   }

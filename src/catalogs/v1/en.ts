@@ -1,4 +1,9 @@
 export default {
+  paletteHome: 'Home',
+  paletteUp: 'Up',
+  paletteMore: 'More',
+  paletteLower: 'Lower',
+
   accept: 'Accept',
   addSymbol: 'Add symbol',
   addSequence: 'Add to sequence',

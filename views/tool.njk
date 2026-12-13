@@ -4,14 +4,13 @@
 {% block content %}
 {% if not item %}<h1>{{ t.missing }}</h1>
 {% else %}
-{% set root = "/" + locale + "/" + collection %}
 <a href="{{ root }}">{{ item.name }}</a>
 <h1>{{ title }}</h1>
 <article>
   <form method="post" action="/{{ locale }}/{{ destination }}">
     <input type="hidden" name="encoding" value="FSW">
     <label class="full">{{ t[field] }} (FSW)
-      <textarea data-compose="{{ field }}" name="value" dir="ltr" maxlength="4096" required>{% if result %}{{ result.value }}{% endif %}</textarea>
+      <textarea data-compose="{{ field }}" name="value" dir="ltr" maxlength="4096" required>{% if result %}{{ result.fsw or result.value }}{% endif %}</textarea>
     </label>
     <button>{{ t.preview }}</button>
   </form>
@@ -21,7 +20,12 @@
       {% if image %}<img src="data:image/svg+xml;base64,{{ image }}" alt="{{ t.preview }}">
       {% else %}<p>{{ t.noImage }}</p>{% endif %}
       <p><output dir="ltr">{{ result.fsw }}</output></p>
-      {% if field == "sign" %}<a href="{{ root }}/search?type=sign&amp;q={{ result.fsw }}">{{ t.signSearch }}</a>{% endif %}
+      {% if field == "sign" %}
+      <form method="post" action="{{ root }}/search?type=sign">
+        <input type="hidden" name="value" value="{{ result.fsw }}">
+        <button>{{ t.signSearch }}</button>
+      </form>
+      {% endif %}
     {% endif %}
   {% endif %}
 </article>

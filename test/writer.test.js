@@ -500,11 +500,15 @@ test('Login requiring interaction and subsequent application expiry preserve bot
   assert.match(await (await get(collection)).text(), /Entries \(1\)/);
 });
 
+function editorButton(page) {
+  return name => page.getByRole('button', { name, exact: true }).last().click();
+}
+
 test('SignMaker keeps edits private until accepted and ignores window messages', async t => {
   const page = await browserPage(t, true);
   await page.goto(origin + create);
   const field = page.locator('[name=sign]');
-  const button = name => page.getByRole('button', { name, exact: true }).last().click();
+  const button = editorButton(page);
   await button('SignMaker');
   await page.evaluate(() => window.postMessage({ signmaker: 'save', fsw: 'M520x520S10000490x490' }, location.origin));
   await button('Cancel');
@@ -531,11 +535,12 @@ test('SignMaker keeps edits private until accepted and ignores window messages',
 test('SignText reuses the draft sign, edits one lane, reorders punctuation and resumes after sign-in', async t => {
   const page = await browserPage(t, true);
   await page.goto(origin + create);
-  const button = name => page.getByRole('button', { name, exact: true }).last().click();
+  const button = editorButton(page);
   const passage = page.locator('[name=signtext]');
   await page.locator('[name=sign]').fill(sign);
   await button('SignText');
   await button('Use current sign');
+  await page.locator('#passage fsw-sign svg').waitFor();
   await button('Punctuation');
   await button('Move up');
   await button('Edit');
@@ -567,7 +572,7 @@ test('Collection tools preview FSW without JavaScript and reject invalid or priv
   await page.locator('[name=value]').fill(sign);
   await page.getByRole('button', { name: 'Preview' }).click();
   assert.equal(await page.locator('output').innerText(), sign);
-  await page.getByRole('link', { name: 'Search by sign' }).click();
+  await page.getByRole('button', { name: 'Search by sign' }).click();
   assert.equal(await page.locator('[name=q]').inputValue(), sign);
   await page.goto(origin + create);
   await page.locator('[name=sign]').fill(sign);
@@ -575,14 +580,19 @@ test('Collection tools preview FSW without JavaScript and reject invalid or priv
   await page.getByRole('button', { name: 'Publish' }).click();
   assert.equal(await page.locator('#signtext p[dir=ltr]').innerText(), 'S38700463x496 R520x520S10000490x490');
 
+  const converted = await page.request.post(origin + collection + '/tools/signmaker', {
+    form: { value: '𝠀񀀒𝠂𝤚𝤚񀀁𝣼𝣼', encoding: 'SWU' },
+  });
+  await page.setContent(await converted.text());
+  assert.equal(await page.locator('textarea[name=value]').inputValue(), 'AS10011L520x520S10000490x490');
+
   const form = { value: sign + 'junk', encoding: 'FSW' };
-  const headers = { Accept: 'application/json' };
-  for (const tool of ['signmaker', 'signtext']) {
+  for (const [tool, field] of [['signmaker', 'sign'], ['signtext', 'signtext']]) {
     const url = origin + collection + '/tools/' + tool;
-    const invalid = await page.request.post(url, { form, headers });
+    const invalid = await page.request.post(origin + '/validate-fsw', { form: { ...form, field } });
     assert.equal(invalid.status(), 422);
     assert.deepEqual(await invalid.json(), { fsw: null });
-    const hidden = await page.request.post(url.replace('001/tools', '003/tools'), { form, headers });
+    const hidden = await page.request.post(url.replace('001/tools', '003/tools'), { form });
     assert.equal(hidden.status(), 404);
   }
 });
@@ -593,16 +603,68 @@ test('dragging from the palette transfers a sign to search without submitting th
   page.on('console', msg => {
     if (msg.text().includes('Content Security Policy')) violations.push(msg.text().slice(0, 200));
   });
-  await page.goto(origin + create);
+  const localized = collection.replace('/en/', '/pt/');
+  await page.goto(origin + localized + '/entries/new');
   await page.getByRole('button', { name: 'SignMaker' }).click();
+  await page.getByRole('button', { name: 'Início', exact: true }).first().waitFor();
   const palette = page.locator('fsw-palette-symbol').first();
   await palette.locator('svg').first().waitFor();
   await palette.dragTo(page.locator('fsw-signbox'));
   await page.locator('#spatials strong').waitFor();
   const popup = page.waitForEvent('popup');
-  await page.getByRole('link', { name: 'Search by sign' }).click();
+  await page.getByRole('button', { name: 'Pesquisar por sinal' }).click();
   const search = await popup;
+  assert.equal(search.url(), origin + localized + '/search?type=sign');
   assert.match(await search.locator('[name=q]').inputValue(), /^M\d{3}x\d{3}S10000/);
   assert.equal(await page.locator('[name=sign]').inputValue(), '');
   assert.deepEqual(violations.slice(0, 1), []);
+});
+
+test('a writer can correct an overflowing symbol and keep the original signbox', async t => {
+  const page = await browserPage(t, true);
+  await page.goto(origin + create);
+  const field = page.locator('[name=sign]');
+  await field.fill(sign);
+  await page.getByRole('button', { name: 'SignMaker' }).click();
+  const x = page.getByRole('spinbutton', { name: 'X' });
+  await x.fill('749');
+  await x.press('Tab');
+  await page.getByRole('button', { name: 'Accept' }).click();
+  await page.locator('#maker [role=alert]').waitFor();
+  assert.equal(await field.inputValue(), sign);
+  await x.fill('490');
+  await x.press('Tab');
+  await page.getByRole('button', { name: 'Accept' }).click();
+  await page.locator('#maker').waitFor({ state: 'hidden' });
+  assert.equal(await field.inputValue(), sign);
+});
+
+test('Accept after losing private Collection access leaves a recoverable draft for the original writer', async t => {
+  const page = await browserPage(t, true);
+  await owner.query('UPDATE collections SET public_level=0, registered_level=0 WHERE legacy_sgn=42');
+  await owner.query(`INSERT INTO collection_grants (collection_id,principal_id,level,grantor_id,origin)
+    SELECT c.id,p.id,2,p.id,'manual' FROM collections c, principals p WHERE legacy_sgn=42`);
+  await page.goto(origin + create);
+  await page.getByRole('button', { name: 'SignMaker' }).click();
+  await page.getByRole('button', { name: 'Add symbol' }).click();
+  await page.context().clearCookies();
+  await page.getByRole('button', { name: 'Accept' }).click();
+  await page.getByText(/Autosave stopped/).waitFor();
+  await page.goto(origin + '/auth/sign-in?returnTo=' + create);
+  await page.getByRole('button', { name: 'Use this version' }).click();
+  assert.equal(await page.locator('[name=sign]').inputValue(), 'M505x520S10000490x490');
+});
+
+test('removing the last sign clears the optional draft passage only on Accept', async t => {
+  const page = await browserPage(t, true);
+  await page.goto(origin + create);
+  const passage = page.locator('[name=signtext]');
+  await passage.fill(sign);
+  const button = editorButton(page);
+  await button('SignText');
+  await button('Remove');
+  assert.equal(await passage.inputValue(), sign);
+  await button('Accept');
+  await page.locator('#passage').waitFor({ state: 'hidden' });
+  assert.equal(await passage.inputValue(), '');
 });

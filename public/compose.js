@@ -1,19 +1,26 @@
 import * as fsw from './fsw.mjs';
 
-document.body.append(document.querySelector("#compose").content);
+document.body.append(document.querySelector('#compose').content);
 const maker = document.querySelector('#maker');
-const root = maker.dataset.root;
 const board = maker.querySelector('fsw-signmaker');
 const key = maker.querySelector('#key');
 const lane = maker.querySelector('#lane');
-const tool = field => field === 'sign' ? 'signmaker' : 'signtext';
+const editors = {
+  sign: { label: 'SignMaker', edit: editSign },
+  signtext: { label: 'SignText', edit: editPassage },
+};
+let originalMax;
 let sizes;
 let sign;
 
+function message(err) {
+  return err.message === maker.dataset.invalid ? err.message : maker.dataset.unavailable;
+}
+
 async function validate(field, value, encoding = 'FSW') {
-  const response = await fetch(root + '/tools/' + tool(field), {
+  const response = await fetch('/validate-fsw', {
     method: 'POST', headers: { Accept: 'application/json' },
-    body: new URLSearchParams({ value, encoding }), redirect: 'error',
+    body: new URLSearchParams({ field, value, encoding }), redirect: 'error',
   });
   if (response.status === 422) throw Error(maker.dataset.invalid);
   if (!response.ok) throw Error();
@@ -26,21 +33,23 @@ function openEditor(dialog, field, value, accept) {
   error.textContent = '';
   dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
   button.disabled = false;
-  button.onclick = async () => {
+  button.onclick = async function submit() {
     button.disabled = true;
     try {
-      const result = await validate(field, value());
-      if (dialog.open && button.onclick === submit) {
+      const candidate = value();
+      // Removing the entire optional passage clears the field. No FSW is returned.
+      const clear = !candidate && field === 'signtext' && document.querySelector('#editor');
+      const result = clear ? '' : await validate(field, candidate);
+      if (dialog.open && button.onclick === submit && result === value()) {
         accept(result);
         dialog.close();
       }
     } catch (err) {
-      error.textContent = err.message === maker.dataset.invalid ? err.message : maker.dataset.unavailable;
+      if (button.onclick === submit) error.textContent = message(err);
     } finally {
-      button.disabled = false;
+      if (button.onclick === submit) button.disabled = false;
     }
   };
-  const submit = button.onclick;
   dialog.showModal();
 }
 
@@ -102,13 +111,15 @@ function spatialRow(item, index) {
 
 function draw() {
   // SignMaker retains the loaded signbox. Expand it to fit moved or changed glyphs.
+  maker.querySelector('[role=alert]').textContent = '';
+  sign.max = originalMax;
   for (const { symbol, coord } of sign.spatials) {
     sign.max = sign.max.map((n, axis) => Math.max(n, coord[axis] + sizes[symbol][axis]));
   }
   const value = fsw.compose.sign(sign);
   board.sign = value;
   maker.querySelector('code').textContent = value;
-  maker.querySelector('[data-search]').href = root + '/search?type=sign&q=' + encodeURIComponent(value);
+  maker.querySelector('[name=value]').value = value;
   lane.value = sign.box;
   maker.querySelector('#spatials').replaceChildren(...sign.spatials.map(spatialRow));
   maker.querySelector('#sequence').replaceChildren(...sign.sequence.map((symbol, index) => {
@@ -128,6 +139,7 @@ function loadSign(value) {
 
 function editSign(value, accept) {
   openEditor(maker, 'sign', () => fsw.compose.sign(sign), accept);
+  originalMax = value ? fsw.parse.sign(value).max : [500, 500];
   loadSign(value);
 }
 
@@ -149,7 +161,8 @@ for (const input of document.querySelectorAll('[data-compose]')) {
   const field = input.dataset.compose;
   const button = document.createElement('button');
   button.type = 'button';
-  button.textContent = field === 'sign' ? 'SignMaker' : 'SignText';
+  const { label, edit } = editors[field];
+  button.textContent = label;
   const error = document.createElement('span');
   error.role = 'alert';
   input.closest('label').after(button, error);
@@ -164,14 +177,13 @@ for (const input of document.querySelectorAll('[data-compose]')) {
       await import('./signmaker.js');
       const value = original ? await validate(field, original, encoding?.value) : '';
       if (input.value !== original) return;
-      const edit = field === 'sign' ? editSign : editPassage;
       edit(value, result => {
         if (encoding) encoding.value = 'FSW';
         input.value = result;
         input.dispatchEvent(new Event('input', { bubbles: true }));
       });
     } catch (err) {
-      error.textContent = err.message === maker.dataset.invalid ? err.message : maker.dataset.unavailable;
+      error.textContent = message(err);
     } finally {
       button.disabled = false;
     }
@@ -227,8 +239,8 @@ function editPassage(value, accept) {
     try {
       const token = await validate('sign', current.value, current.form.elements.encoding?.value);
       if (dialog.open) append(token);
-    } catch {
-      dialog.querySelector('[role=alert]').textContent = maker.dataset.invalid;
+    } catch (err) {
+      dialog.querySelector('[role=alert]').textContent = message(err);
     }
   };
   render();

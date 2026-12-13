@@ -17,6 +17,11 @@ await build({
   plugins: [{ name: 'signpuddle', setup(build) {
     build.onLoad({ filter: /components\/(fsw.*|dom|font)\.js$/ }, async ({ path }) => {
       let contents = await readFile(path, 'utf8');
+      // Use the localized labels supplied on the palette host.
+      if (path.endsWith('/fsw-palette.js')) {
+        contents = contents.replace(/"aria-label":"(Home|Up|More|Lower)"/g,
+          (_, label) => '"aria-label":this.dataset.' + label.toLowerCase());
+      }
       // SVG presentation attributes work under the site's strict style policy.
       contents = contents.replace(/style="pointer-events:none;font-family:'(SuttonSignWriting\w+)';font-size:30px;"/g,
         'pointer-events="none" font-family="$1" font-size="30px"');

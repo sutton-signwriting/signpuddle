@@ -81,7 +81,13 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
       res.status(413).send(templates.render('error.njk', { ...context, message: t.tooLarge }));
       return;
     }
-    const search = res.locals.search ? searchQuery(req.query) : null;
+    const transfer = res.locals.search && req.method === 'POST'
+      ? preview({ field: 'sign', encoding: 'FSW', value: req.body?.value }) : null;
+    const search = res.locals.search ? searchQuery(transfer ? { type: 'sign' } : req.query) : null;
+    if (transfer && search) {
+      if (transfer.invalid) search.invalid = true;
+      else search.q = transfer.fsw;
+    }
     if (search?.invalid || invalid) {
       const message = !search ? t.invalid : search.frequency.invalid ? t.invalidFrequency
         : search.type === 'word' ? t.invalidWord : t.invalidSearch;
@@ -92,6 +98,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
     const tool = req.params.tool;
     if (tool && tool !== 'signmaker' && tool !== 'signtext') return next();
     const destination = collection + (tool ? '/tools/' + tool : search ? '/search' + search.query(page) : eid ? '/entries/' + (isUuid(eid) ? eid : 'missing') : query(page));
+    const root = '/' + locale + '/' + collection;
     const switchTo = cid && locales.find(tag => tag === req.query.switch);
     if (!prefix || switchTo) {
       res.vary('Accept-Language').redirect('/' + (switchTo || locale) + '/' + destination);
@@ -110,13 +117,9 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
         const field = tool === 'signmaker' ? 'sign' : 'signtext';
         const result = item && req.method === 'POST' ? preview({ ...req.body, field }) : null;
         const status = !item ? 404 : result?.invalid ? 422 : 200;
-        if (req.accepts('html', 'json') === 'json') {
-          res.status(status).json({ fsw: result && !result.invalid ? result.fsw : null });
-          return;
-        }
         const image = result && !result.invalid ? await render(field, result.fsw, 'svg') : null;
         res.status(status).send(templates.render('tool.njk', {
-          ...context, item, collection, destination, field, result, image: image?.toString('base64'),
+          ...context, item, root, destination, field, result, image: image?.toString('base64'),
           signIn: item && signIn, switches: switches(!item),
         }));
         return;
@@ -126,7 +129,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
           ? await searchWords(db, cid, search, page, principal?.id)
           : await searchSigns(db, cid, search, page, principal?.id);
         res.status(result ? 200 : 404).send(templates.render('search.njk', {
-          ...context, search, result, collection, signIn: result && signIn, switches: switches(!result),
+          ...context, search, result, collection, root, signIn: result && signIn, switches: switches(!result),
           previous: page > 1 ? search.query(page - 1) : null,
           next: result?.hasNext ? search.query(page + 1) : null,
         }));
@@ -136,7 +139,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
         const entry = await findEntry(db, cid, eid, principal?.id);
         const previewResult = entry && req.method === 'POST' ? preview(req.body) : null;
         res.status(!entry ? 404 : previewResult?.invalid ? 422 : 200).send(await entryPage(entry, previewResult, {
-          ...context, levels, signIn: entry && signIn, collection, destination, switches: switches(!entry),
+          ...context, levels, signIn: entry && signIn, collection, root, destination, switches: switches(!entry),
         }));
         return;
       }
@@ -168,27 +171,42 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
       next: result.hasNext ? '/' + locale + '/' + collection + query(page + 1) : null,
     }));
   };
-  const throttle = rateLimit({
+  const throttle = () => rateLimit({
     limit: 90, windowMs: 60_000,
     handler: (_req, res, next) => {
       res.locals.throttled = true;
       next();
     },
   });
-  routes.get(['/collections/:cid/search', '/:locale/collections/:cid/search'], throttle, (_req, res, next) => {
+  const markSearch: RequestHandler = (_req, res, next) => {
     res.locals.search = true;
     next();
-  }, show);
+  };
+  routes.get(['/collections/:cid/search', '/:locale/collections/:cid/search'], throttle(), markSearch, show);
   routes.get(['/', '/collections/:cid', '/:locale/', '/:locale/collections/:cid', entryPath, '/:locale' + entryPath], show);
   const parse = urlencoded({ extended: false, limit: '32kb' });
-  routes.get(toolPath, throttle, show);
-  routes.post([toolPath, '/:locale' + entryPath + '/preview'], throttle, (req, res, next) => {
+  // Pure conversion reads no Collection or session state. A late Accept
+  // can still reach the original writer's single-use recovery binding.
+  routes.post('/validate-fsw', rateLimit({ limit: 120, windowMs: 60_000 }), (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    parse(req, res, error => {
+      if (error) return res.status(error.status === 413 ? 413 : 422).json({ fsw: null });
+      const result = preview(req.body);
+      if (result.invalid) return res.status(422).json({ fsw: null });
+      res.json({ fsw: result.fsw });
+    });
+  });
+  const parsePreview: RequestHandler = (req, res, next) => {
     parse(req, res, error => {
       if (error?.status !== 413) return next(error);
       res.locals.tooLarge = true;
       next();
     });
-  }, show);
+  };
+  const previews = throttle();
+  routes.get(toolPath, previews, show);
+  routes.post('/:locale/collections/:cid/search', previews, markSearch, parsePreview, show);
+  routes.post([toolPath, '/:locale' + entryPath + '/preview'], previews, parsePreview, show);
   routes.get('/:locale' + entryPath + '/:field.:format', async (req, res) => {
     res.set('Cache-Control', sessions ? 'private, no-store' : 'no-store');
     res.set('X-Content-Type-Options', 'nosniff');

@@ -62,5 +62,5 @@
   {% include "pagination.njk" %}
   {% endif %}
   {% endif %}
-  {% if result and search.type == "sign" %}{% set root = "/" + locale + "/" + collection %}{% include "compose.njk" %}{% endif %}
+  {% if result and search.type == "sign" %}{% include "compose.njk" %}{% endif %}
 {% endblock %}
