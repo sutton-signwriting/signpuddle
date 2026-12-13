@@ -28,7 +28,7 @@ Use synthetic fixtures only. Keep real legacy records, credentials and hashes ou
 ### Local rehearsal, 2026-12-13 UTC
 
 The [Nexus runbook](../../../README.md#nexus-deployment) covers both environments.
-`npm run typecheck`, `deploy/verify-units` and all 259 tests in
+`npm run typecheck`, `deploy/verify-units` and all 260 tests in
 `npm test -- --test-concurrency=1` passed on Node 22.22.1. The tests used
 synthetic fixtures and disposable services.
 
@@ -40,8 +40,9 @@ synthetic fixtures and disposable services.
 - Two owner migration and grant passes on PostgreSQL 17, non-owner queries,
   role denials, wrong-issuer denial and HTTPS protocol checks passed.
   Chromium signed in, saved a draft, renewed following an app restart with
-  overlapping synthetic signing keys, confirmed recent sign-in, recovered
-  and published the draft, uploaded a PNG, approved an asynchronous import,
+  overlapping synthetic signing keys, signed out in a second tab, recovered
+  a late submission after sign-in, confirmed recent sign-in, published
+  the draft, uploaded a PNG, approved an asynchronous import,
   verified JSON against the manifest and signed out. The synthetic HTTPS
   receiver counted only the interactive creation. The separate loopback
   health test returned 200, 503 and 200 across a disposable database outage.
@@ -50,6 +51,24 @@ synthetic fixtures and disposable services.
   both. A restored copy had zero sessions while its source retained one.
   Reconciliation recreated the missing public media and export links with
   matching bytes.
+
+### Release verification after review
+
+`deploy/package` built f75b65b from a clean Git archive and passed all
+260 tests. SHA-256 verification passed before extracting the runtime archive
+into a network-isolated Debian 13 container. The release switch, migration
+through 019, runtime grants, reconciliation and empty activity run passed.
+Running the packaged launcher as svc-signpuddle-test started the web listener
+on 127.0.0.1:3101. PostgreSQL 17 showed separate web and worker roles on
+signpuddle_test via loopback. Stopping and restarting only this disposable
+database returned 200 → 503 → 200 without restarting the app. A separate
+probe confirmed one-minute 503 reporting without request data.
+
+systemd-analyze verified both sets of units and resolved the shared
+hardening and staging user overrides. The container ran the launcher
+directly, so live systemd enforcement remains a host check. The pinned pg
+driver supported the operator password file but warned that pg 9 will
+remove built-in pgpass support. Revisit this before upgrading the driver.
 
 ### Nexus verification pending
 
