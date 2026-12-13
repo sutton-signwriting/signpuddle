@@ -327,6 +327,14 @@ test('a changed Entry needs reconciliation before a saved edit can publish', asy
   assert.match(await (await get(entry)).text(), /my version/);
 });
 
+async function waitForBlockedWriter() {
+  for (let wait = 0; ; wait++) {
+    if ((await owner.query('SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))')).rowCount) break;
+    assert.ok(wait < 150);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
 test('expiry behind the publish lock rolls back the Entry and retains the chosen draft after sign-in', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60000 });
   await owner.query('UPDATE collections SET registered_level=3, require_site_grant=true WHERE legacy_sgn=42');
@@ -343,11 +351,7 @@ test('expiry behind the publish lock rolls back the Entry and retains the chosen
   const response = post(edit, cookie, fields);
   try {
     await locked.promise;
-    for (let wait = 0; ; wait++) {
-      if ((await owner.query('SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))')).rowCount) break;
-      assert.ok(wait < 150);
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
+    await waitForBlockedWriter();
     t.mock.timers.tick(8 * 3600_000);
   } finally {
     delete provider.response.onUserInfo;
@@ -709,11 +713,7 @@ test('a preview cannot reuse a private submission discarded while it waited for 
   const lock = await owner.query('SELECT id FROM collections WHERE legacy_sgn=42 FOR UPDATE');
   const response = post(create, cookie, request);
   try {
-    for (let wait = 0; ; wait++) {
-      if ((await owner.query('SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))')).rowCount) break;
-      assert.ok(wait < 150);
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
+    await waitForBlockedWriter();
     const removed = await owner.query('DELETE FROM draft_recoveries WHERE collection_id=$1 AND consumed_at IS NOT NULL',
       [lock.rows[0].id]);
     assert.equal(removed.rowCount, 1);

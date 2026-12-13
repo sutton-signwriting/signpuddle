@@ -11,9 +11,10 @@ type Access =
   | { target: Target; role: 'add' | 'edit'; previous?: CollectionPolicySnapshot; revision?: never }
   | { target?: never; role: 'manage' | 'admin' | 'recover'; previous: CollectionPolicySnapshot | undefined; revision: string };
 
-type CollectionWrite<T, Prepared> = Access & {
-  // Preparation may lock and verify rows. Leave mutations and withdrawal to commit.
-  prepare?(ctx: Context): Promise<Prepared>;
+// Preparation may lock and verify rows. Leave mutations and withdrawal to commit.
+type DirectWrite<T> = Access & { prepare?: never; commit(ctx: Context): Promise<T> };
+type PreparedWrite<T, Prepared> = Access & {
+  prepare(ctx: Context): Promise<Prepared>;
   commit(ctx: Context & { prepared: Prepared }): Promise<T>;
 };
 
@@ -51,7 +52,9 @@ export function preflightCollection<T>(sessions: SessionStore, actor: Actor, tar
   });
 }
 
-export function writeCollection<T, Prepared = undefined>(sessions: SessionStore, actor: Actor, write: CollectionWrite<T, Prepared>) {
+export function writeCollection<T>(sessions: SessionStore, actor: Actor, write: DirectWrite<T>): Promise<T>;
+export function writeCollection<T, P>(sessions: SessionStore, actor: Actor, write: PreparedWrite<T, P>): Promise<T>;
+export function writeCollection<T, P>(sessions: SessionStore, actor: Actor, write: DirectWrite<T> | PreparedWrite<T, P>) {
   const { target, previous, revision, role } = write;
   const check = role === 'add' || role === 'edit'
     ? previous?.require_site_grant ? 'site' : 'ordinary'
@@ -69,8 +72,12 @@ export function writeCollection<T, Prepared = undefined>(sessions: SessionStore,
       if (role !== 'recover' && item.require_site_grant && !covers(authority.grants, role, item)) throw new AdminError(403);
     }
     const ctx = { db, item, authority };
-    const prepared = await write.prepare?.(ctx);
+    if (!write.prepare) {
+      await recheck();
+      return write.commit(ctx);
+    }
+    const prepared = await write.prepare(ctx);
     await recheck();
-    return write.commit({ ...ctx, prepared: prepared as Prepared });
+    return write.commit({ ...ctx, prepared });
   });
 }

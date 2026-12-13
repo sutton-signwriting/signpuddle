@@ -336,11 +336,36 @@ test('publishing without a saved policy snapshot releases preflight locks before
   assert.deepEqual((await db.query('SELECT * FROM drafts')).rows, [saved]);
 });
 
-test('a newer Entry or expired confirmation prevents deletion and withdrawal', async () => {
+async function restrictedEntry() {
   const eid = randomUUID();
   await db.query('INSERT INTO entries (id, collection_id, sign) VALUES ($1,$2,$3)', [eid, cid, payload.sign]);
   await db.query('UPDATE collections SET require_site_grant=true');
   const item = await loadPolicy(db, cid, actor.id);
+  return { eid, item };
+}
+
+test('an Entry changed after saving an edit stops publication before recheck and preserves the exact draft', async () => {
+  const { eid } = await restrictedEntry();
+  const edit = { ...target, eid };
+  const token = await issueForm(db, edit, 'csrf', 1);
+  const binding = await deposit(db, cid, eid, 'csrf', token, payload);
+  sessions.check = 'ordinary';
+  const { saved, item } = await saveDraft(sessions, actor, edit, binding);
+  assert.equal(saved.base_revision, 1);
+  sessions.events = [];
+  sessions.check = 'site';
+  sessions.authority.grants = [{ ...regional, role: 'edit' }];
+  const submit = () => publish(sessions, actor, edit, saved, item);
+  await assert.rejects(whileLocked('entries', submit, 'UPDATE entries SET revision=2'), { status: 409 });
+  assert.deepEqual(sessions.events, []);
+  assert.deepEqual((await db.query('SELECT * FROM drafts')).rows, [saved]);
+  assert.deepEqual((await db.query('SELECT id, revision, text FROM entries')).rows, [{ id: eid, revision: 2, text: null }]);
+  assert.equal((await db.query('SELECT FROM audit_events')).rowCount, 0);
+  assert.equal((await loadPolicy(db, cid, actor.id)).content_revision, 1);
+});
+
+test('a newer Entry or expired confirmation prevents deletion and withdrawal', async () => {
+  const { eid, item } = await restrictedEntry();
   const withdraw = async (collection, client, entry) => {
     assert.equal(collection, cid);
     assert.equal(client, sessions.client);
@@ -369,10 +394,7 @@ test('a newer Entry or expired confirmation prevents deletion and withdrawal', a
 });
 
 test('an Entry removed during authorization stays missing even without the required Site Grant', async () => {
-  const eid = randomUUID();
-  await db.query('INSERT INTO entries (id, collection_id, sign) VALUES ($1,$2,$3)', [eid, cid, payload.sign]);
-  await db.query('UPDATE collections SET require_site_grant=true');
-  const item = await loadPolicy(db, cid, actor.id);
+  const { eid, item } = await restrictedEntry();
   const remove = () => deleteEntry(sessions, actor, { ...target, eid }, item, '1', async () => sessions.events.push('withdraw'));
   await assert.rejects(whileLocked('collections', remove, 'UPDATE entries SET deleted_at=now()'), { status: 404 });
   assert.deepEqual(sessions.events, []);

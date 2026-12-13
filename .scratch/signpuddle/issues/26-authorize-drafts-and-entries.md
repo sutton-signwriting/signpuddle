@@ -26,9 +26,9 @@ Exercise forms and Chromium with JavaScript off and on in `writer.test.js`, incl
 
 ## Verification evidence
 
-`npm run check:ticket -- a5d0551` passed typechecking and all 286 tests with no skips on Node 22, disposable PostgreSQL 17 and Chromium. This includes the media and translation integration suites.
+`npm run check:ticket -- a5d0551` passed typechecking and all 287 tests with no skips on Node 22, disposable PostgreSQL 17 and Chromium. This includes the media and translation integration suites.
 
 - `test/write-auth.test.js` checks the session mode for each operation. Saving under a Site Grant requirement still uses an ordinary write. Publication reuses that snapshot. A separate preflight releases both locks before fresh authorization and detects a change of region.
-- The same suite waits behind draft and Entry locks. A later draft or changed Entry returns 409 before recheck. A missing Entry takes precedence over a missing Site Grant. Expired saves, version choices and discards preserve the submitted fields and the exact saved revision.
+- The same suite waits behind draft and Entry locks. Publication returns 409 before recheck when either the draft or its base Entry changes after saving. Both races preserve the latest saved work. Deletion also rejects a changed Entry before recheck. A missing Entry takes precedence over a missing Site Grant. Expired saves, version choices and discards preserve the submitted fields and the exact saved revision.
 - Publication rejects a mismatched role. A failed recheck leaves the draft intact, with no Entry, terms, search projections, audit, activity or content revision change. A successful retry commits all of them and consumes the matching draft. A failed privileged delete skips withdrawal and leaves the Entry and audit unchanged. A successful retry withdraws the confirmed Entry and records the new revision.
 - `test/writer.test.js` exercises forms and Chromium with JavaScript disabled and enabled. It covers preview after concurrent discard, autosave, competing tabs, reconciliation, account changes, expiry and reauthentication, fresh edit grants, revoked access, missing versus forbidden Entries, confirmed deletion and failed withdrawal.
