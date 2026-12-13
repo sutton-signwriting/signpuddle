@@ -643,7 +643,11 @@ end-to-end staging proof for all three claim paths under ticket 24.
 
 ## Legacy bookmarks on signbank.org
 
-Apply migration 017 and use the configured web service with its normal
+Apply migration 017, rerun `db/import-grants.sql` and grant the web role
+`SELECT ON legacy_entry_keys`. Replay the complete snapshot with `--apply`
+and reconcile it before enabling redirects. The importer reserves source
+numbers even for quarantined rows so bare Entry links stay unambiguous.
+Use the configured web service with its normal
 Collection, Entry, `legacy_ui` and `public_exports` read grants. The
 resolver uses the validated HTTPS `SIGNPUDDLE_ORIGIN` from the login
 configuration. Set up `MEDIA_ROOT` and the public export server before
@@ -654,7 +658,7 @@ Define the upstream in nginx's http block using the production service's
 loopback port, for example
 
 ```nginx
-upstream signpuddle_bookmarks { server 127.0.0.1:3000; }
+upstream signpuddle_bookmarks { server 127.0.0.1:3100; }
 ```
 
 Include [bookmarks.conf](deploy/nginx/bookmarks.conf) inside the

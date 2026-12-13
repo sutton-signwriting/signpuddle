@@ -11,6 +11,12 @@ function positive(value: string) {
   return /^[1-9]\d{0,9}$/.test(value) && Number(value) <= 2147483647;
 }
 
+export async function legacyLocale(db: Pool, ui: unknown) {
+  if (typeof ui !== 'string' || !positive(ui)) return;
+  const { rows: [match] } = await db.query('SELECT locale FROM legacy_ui WHERE ui=$1', [ui]);
+  return locales.find(tag => tag === match?.locale);
+}
+
 async function resolve(db: Pool, page: string, params: URLSearchParams, origin: string, locale: string, media: boolean) {
   const root = origin + '/' + locale + '/';
   const sgn = params.get('sgn');
@@ -29,7 +35,7 @@ async function resolve(db: Pool, page: string, params: URLSearchParams, origin: 
       if (!positive(value)) return;
     } else if (!search || !filters.includes(key)) return;
   }
-  if (entry && !sid) return;
+  if ((entry && !sid) || (browse && sid)) return;
   if (!sgn && !sid) return browse ? root : undefined;
   if (feed) {
     if (!media || sid) return;
@@ -56,6 +62,9 @@ async function resolve(db: Pool, page: string, params: URLSearchParams, origin: 
     LEFT JOIN entries e ON e.collection_id=c.id AND e.legacy_sid=$2 AND e.deleted_at IS NULL
     WHERE c.legacy_sgn IS NOT NULL AND ($1::integer IS NULL OR c.legacy_sgn=$1)
       AND ($2::integer IS NULL OR e.id IS NOT NULL)
+      AND NOT EXISTS (
+        SELECT FROM legacy_entry_keys k WHERE k.sid=$2
+          AND ($1 IS NULL OR k.sgn=$1) AND (k.ambiguous OR k.sgn<>c.legacy_sgn))
       AND ($1 IS NOT NULL OR NOT EXISTS (
         SELECT FROM entries other WHERE other.legacy_sid=$2 AND other.id<>e.id))`, [sgn, sid]);
   if (!target) return;
@@ -68,19 +77,18 @@ export function bookmarks(db: Pool, origin: string, media: boolean, status = '30
   if (status !== '302' && status !== '301') throw Error('Invalid LEGACY_REDIRECT_STATUS');
   return async (req, res, next) => {
     const match = prefix.exec(req.path);
-    if (!match || !['GET', 'HEAD'].includes(req.method)) return next();
+    if (!match || req.headers.host !== 'signbank.org' || !['GET', 'HEAD'].includes(req.method)) return next();
     const page = req.path.slice(match[0].length);
     const raw = req.url.slice(req.path.length);
     const params = new URLSearchParams(raw);
-    const [ui] = params.getAll('ui');
-    const mapped = ui && positive(ui) && params.getAll('ui').length === 1 &&
-      (await db.query('SELECT locale FROM legacy_ui WHERE ui=$1', [ui])).rows[0]?.locale;
-    const locale = locales.find(tag => tag === mapped) ?? 'en';
+    const ids = params.getAll('ui');
+    const locale = (ids.length === 1 ? await legacyLocale(db, ids[0]) : undefined) ?? 'en';
     const destination = !/%(?![0-9a-f]{2})/i.test(raw) && !params.toString().includes('%EF%BF%BD') &&
       await resolve(db, page, params, origin, locale, media);
     res.set('Referrer-Policy', 'no-referrer');
     if (status === '302' || !destination) res.set('Cache-Control', 'no-store');
     if (destination) return res.redirect(Number(status), destination);
+    res.set('Content-Security-Policy', "default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
     const context = uiContext(locale);
     res.status(404).send(templates.render('error.njk', {
       ...context, origin, message: context.t.missingBookmark, signIn: origin + '/auth/sign-in',

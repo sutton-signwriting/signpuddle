@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <title>{{ message }} · SignPuddle</title>
-  <link rel="stylesheet" href="{{ origin or '' }}/assets/browse.css">
+  {% if not origin %}<link rel="stylesheet" href="/assets/browse.css">{% endif %}
 </head>
 <body>
 <main>

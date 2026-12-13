@@ -1,3 +1,4 @@
+import { legacyLocale } from './bookmarks.js';
 import { attachments } from './media.js';
 import { columnOptions, fitsImage, styleOptions } from './display.js';
 import { AdminError } from './administration.js';
@@ -58,10 +59,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     let principal;
     let canCreate = false;
     try {
-      if (!prefix && typeof ui === 'string' && /^[1-9]\d{0,9}$/.test(ui) && Number(ui) <= 2147483647) {
-        const { rows: [match] } = await db.query('SELECT locale FROM legacy_ui WHERE ui=$1', [ui]);
-        mapped = locales.find(locale => locale === match?.locale);
-      }
+      if (!prefix) mapped = await legacyLocale(db, ui);
       const continued = !cid && req.query.continued === '1';
       if (!res.locals.throttled || !prefix) {
         principal = await sessions?.use(req, continued || res.locals.throttled ? 'background' : undefined);

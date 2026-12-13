@@ -4,7 +4,7 @@ import { checkStorage, publishMedia, withdrawal } from './media-publication.js';
 import { Attachments, type Storage } from './legacy-media.js';
 import type { PoolClient, Pool } from 'pg';
 import { AdminError } from './administration.js';
-import { collection, entry, group, readCollection, readGrants, type Row } from './legacy-snapshot.js';
+import { collection, entry, group, positive, readCollection, readGrants, type Row } from './legacy-snapshot.js';
 import { Report, Replay, type Mode, type Run } from './legacy-report.js';
 
 async function importGrants(replay: Replay, cid: string, grants: Row[]) {
@@ -126,6 +126,15 @@ async function importCollection(run: Run, sgn: number, grants: Row[], storage: S
   const { db, source, mode, report } = run;
   const apply = mode === 'apply';
   const rows = readCollection(source, sgn);
+  // Reserve source keys independently of publication. Even rejected rows
+  // must prevent a bare bookmark from selecting another Collection.
+  if (apply) {
+    const ids = rows.entries.map(row => row.sid).filter(positive);
+    await db.query(`INSERT INTO legacy_entry_keys(sgn, sid, ambiguous)
+      SELECT $1, sid, count(*) > 1 FROM unnest($2::integer[]) AS keys(sid) GROUP BY sid
+      ON CONFLICT (sid, sgn) DO UPDATE SET ambiguous=excluded.ambiguous
+      WHERE legacy_entry_keys.ambiguous<>excluded.ambiguous`, [sgn, ids]);
+  }
   if (apply && rows.attachments.size) {
     if (!storage.target) throw Error();
     await checkStorage(db, storage.target);

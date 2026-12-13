@@ -2,9 +2,9 @@ import { grantWebAccess } from '../support/login.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { legacySnapshot } from '../support/legacy.js';
 import { join } from 'node:path';
 import { before, test } from 'node:test';
 import { Pool } from 'pg';
@@ -15,7 +15,7 @@ const origin = 'https://puddle.example';
 const cid = '00000000-0000-4000-8000-000000000001';
 const eid = '10000000-0000-4000-8000-000000000001';
 const collection = '/en/collections/' + cid;
-let owner, db, base, root;
+let owner, db, base, canonical, root;
 
 async function listen(t, server) {
   server.listen(0, '127.0.0.1');
@@ -30,8 +30,6 @@ function app(status) {
 }
 
 before(async t => {
-  root = await mkdtemp(join(tmpdir(), 'bookmarks-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
   const { ownerUrl, webUrl } = await startDatabase(t);
   execFileSync(process.execPath, ['dist/migrate.js'], { env: { DATABASE_URL: ownerUrl } });
   owner = new Pool({ connectionString: ownerUrl });
@@ -39,14 +37,39 @@ before(async t => {
   for (const pool of [db, owner]) pool.on('error', () => {});
   await grantWebAccess(owner);
   t.after(() => Promise.all([owner.end(), db.end()]));
+  const snapshot = await legacySnapshot(t, ownerUrl, 47);
+  root = snapshot.root;
+  snapshot.source.exec("INSERT INTO messages VALUES (8,'pt-BR','media','Arquivos',1)");
+  await snapshot.run('--apply');
+  await snapshot.run('--reconcile');
+  snapshot.source.exec(`INSERT INTO collections SELECT 48,name,description,kind,icon,language,country,region,
+    public_level,registered_level FROM collections WHERE sgn=47;
+    INSERT INTO entries SELECT 48,sid,'invalid',NULL,text,source,detail,attribution,created_at,updated_at FROM entries`);
+  await snapshot.run('--apply', 48, 2);
   await owner.query(await readFile('db/demo.sql', 'utf8'));
-  await owner.query('GRANT SELECT ON legacy_ui TO health_probe');
+  await owner.query('GRANT SELECT ON legacy_ui, legacy_entry_keys TO health_probe');
   await owner.query("INSERT INTO alphabet_mappings VALUES ($1,'f',1,$2)", [cid, eid]);
   const { exportWorker } = await import('../dist/export-worker.js');
   const work = exportWorker(db, root);
-  assert.equal(await work(), true);
-  assert.equal(await work(), true);
-  base = await listen(t, createServer(app()));
+  while (await work()) { /* Drain the synthetic public export queue. */ }
+  canonical = await listen(t, createServer(app()));
+  base = await proxy(t, canonical);
+});
+
+test('a reconciled synthetic import resolves through its reviewed UI and scoped numbers', async () => {
+  const response = await fetch(base + '/SignPuddle1.6/canvas.php?ui=8&sgn=47&sid=9', { redirect: 'manual' });
+  const link = new URL(response.headers.get('location'));
+  assert.equal(link.origin, origin);
+  assert.match(link.pathname, /^\/pt-BR\/collections\/[a-f0-9-]+\/entries\/[a-f0-9-]+$/);
+  assert.match(await (await fetch(canonical + link.pathname)).text(), /Flôr/);
+});
+
+test('a quarantined namesake prevents bare resolution and the canonical host ignores old paths', async () => {
+  const get = url => fetch(url, { redirect: 'manual' });
+  assert.equal((await get(base + '/sp20/doc.php?sid=9')).status, 404);
+  assert.equal((await get(canonical + '/sp20/?sgn=42')).status, 404);
+  assert.equal((await get(base + '/sp20/index.php?sgn=42&sid=1')).status, 404);
+  assert.equal((await get(base + '/sp20/?sid=1')).status, 404);
 });
 
 test('a legacy UI selects the localized browse page on the configured origin', async () => {
@@ -60,8 +83,8 @@ test('only an unambiguous live public Entry resolves', async () => {
   const get = path => fetch(base + '/sp20/' + path, { redirect: 'manual' });
   const entry = origin + collection + '/entries/' + eid;
   assert.equal((await get('doc.php?sid=1')).headers.get('location'), entry);
-  await owner.query(`INSERT INTO entries(collection_id, legacy_sid, sign)
-    SELECT id,1,'AS10011L520x520S10000490x490' FROM collections WHERE legacy_sgn=44`);
+  const collision = await owner.query(`INSERT INTO entries(collection_id, legacy_sid, sign)
+    SELECT id,1,'AS10011L520x520S10000490x490' FROM collections WHERE legacy_sgn=44 RETURNING id`);
   try {
     assert.equal((await get('canvas.php?sgn=42&sid=1')).headers.get('location'), entry);
     let missing;
@@ -78,7 +101,7 @@ test('only an unambiguous live public Entry resolves', async () => {
     assert.ok(missing.includes(origin + '/auth/sign-in') && missing.includes(origin + '/en/'));
     assert.match(await (await get('?ui=7&sgn=44')).text(), /lang="pt-BR"/);
   } finally {
-    await owner.query('DELETE FROM entries WHERE id<>$1', [eid]);
+    await owner.query('DELETE FROM entries WHERE id=$1', [collision.rows[0].id]);
   }
 });
 
@@ -98,10 +121,10 @@ test('a tool bookmark opens the selected Entry in the public preview form', asyn
     const response = await fetch(base + '/sp20/' + tool + '.php?sid=1', { redirect: 'manual' });
     const path = collection + '/tools/' + tool + '?entry=' + eid;
     assert.equal(response.headers.get('location'), origin + path);
-    const html = await (await fetch(base + path)).text();
+    const html = await (await fetch(canonical + path)).text();
     assert.ok(html.includes('>' + value + '</textarea>'));
     assert.ok(html.includes('/pt-BR/' + path.slice(4)));
-    assert.equal((await fetch(base + path.replace(cid, cid.slice(0,-1) + '2'))).status, 404);
+    assert.equal((await fetch(canonical + path.replace(cid, cid.slice(0,-1) + '2'))).status, 404);
   }
 });
 
