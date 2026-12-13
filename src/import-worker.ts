@@ -63,19 +63,22 @@ async function stage(db: PoolClient, job: Job, batch: ImportEntry[]) {
   batch.length = 0;
 }
 
-async function validate(db: PoolClient, job: Job) {
+async function validate(db: PoolClient, job: Job, signal: AbortSignal) {
   const { rows: [item] } = await db.query('SELECT content_revision, policy_revision FROM collections WHERE id=$1', [job.collection_id]);
   const hash = createHash('sha256');
   const batch: ImportEntry[] = [];
   for await (const row of interchange(chunks(db, job), job)) {
+    signal.throwIfAborted();
     hash.update(JSON.stringify(row) + '\n');
     batch.push(row);
     if (batch.length >= 200) await stage(db, job, batch);
   }
+  signal.throwIfAborted();
   if (batch.length) await stage(db, job, batch);
-  await imports.complete(db, job, `status='preview', digest=$3, total=$4, progress=$4,
-    revision=$5, policy_revision=$6, updated_at=clock_timestamp()`,
-    [hash.digest('hex'), job.progress, item.content_revision, item.policy_revision]);
+  await imports.complete(db, job, "status='preview', updated_at=clock_timestamp()", {
+    digest: hash.digest('hex'), total: job.progress, progress: job.progress,
+    revision: item.content_revision, policy_revision: item.policy_revision,
+  });
 }
 
 type ReviewedJob = Job & { digest: string };
@@ -149,20 +152,20 @@ export async function runImport(db: Pool, sessions: SessionStore) {
 }
 
 async function processImport(db: Pool, sessions: SessionStore, job: Job) {
-  const stopHeartbeat = imports.heartbeat(db, job);
+  const { stop: stopHeartbeat, signal } = imports.heartbeat(db, job);
   try {
     if (job.digest !== null) await apply(db, sessions, job, stopHeartbeat);
-    else await transaction(db, client => validate(client, job));
+    else await transaction(db, client => validate(client, job, signal));
   } catch (error) {
     if (error instanceof LeaseLost) throw error;
-    const bad = error instanceof RowError;
+    const isRowError = error instanceof RowError;
     const paused = error instanceof AuthorizationRequired || error instanceof ConfirmationRequired ||
       error instanceof SessionEnded || (error instanceof AdminError && error.status !== 409);
     await imports.fail(db, job, {
-      status: paused ? 'paused' : bad || error instanceof AdminError ? 'failed' : imports.retryStatus(job, 'retryable'),
+      status: paused ? 'paused' : isRowError || error instanceof AdminError ? 'failed' : imports.retryStatus(job, 'retryable'),
       renewedUntil: job.renewedUntil,
-      updates: 'error_row=$5, error_field=$6, updated_at=clock_timestamp()',
-      values: [bad ? error.row : null, bad ? error.field : null],
+      updates: 'updated_at=clock_timestamp()',
+      fields: { error_row: isRowError ? error.row : null, error_field: isRowError ? error.field : null },
     });
   } finally {
     stopHeartbeat();

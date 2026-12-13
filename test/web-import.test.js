@@ -181,6 +181,37 @@ test('only the approved digest and revision publish, once, through word and sign
   assert.match(await page(collection + '/search?type=sign&q=' + sign), /Orchid/);
 });
 
+test('validation rolls back at the first batch boundary after heartbeat loss', async t => {
+  const batch = json(Array.from({ length: 401 }, () => ({ sign, terms: ['Orchid'] })));
+  assert.equal((await upload(batch)).status, 202);
+  // A sequence records attempted batches even when staging rolls back.
+  await owner.query(`
+    CREATE SEQUENCE staged_batches;
+    CREATE FUNCTION block_batch() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+    BEGIN
+      PERFORM nextval('staged_batches');
+      PERFORM pg_advisory_xact_lock(20);
+      RETURN NULL;
+    END $$;
+    CREATE TRIGGER block_batch BEFORE INSERT ON import_rows FOR EACH STATEMENT EXECUTE FUNCTION block_batch()`);
+  t.after(() => owner.query('DROP FUNCTION block_batch() CASCADE; DROP SEQUENCE staged_batches'));
+  await owner.query('SELECT pg_advisory_lock(20)');
+  const running = work();
+  try {
+    for (let attempt = 0; !(await owner.query('SELECT is_called FROM staged_batches')).rows[0].is_called; attempt++) {
+      assert.ok(attempt < 100);
+      await delay(20);
+    }
+    await owner.query('UPDATE jobs SET lease=gen_random_uuid()');
+    await delay(5500);
+  } finally {
+    await owner.query('SELECT pg_advisory_unlock(20)');
+    await running;
+  }
+  assert.equal((await owner.query('SELECT last_value FROM staged_batches')).rows[0].last_value, '1');
+  assert.equal((await owner.query('SELECT FROM import_rows')).rowCount, 0);
+});
+
 if (process.env.LONG_IMPORT) test('recover a killed worker and keep a long validation leased', async t => {
   const bytes = json(Array.from({ length: 500 }, (_, i) => ({ sign, terms: ['Orchid' + i] })));
   const start = performance.now();

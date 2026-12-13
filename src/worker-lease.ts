@@ -27,30 +27,51 @@ export function workerLease({ table, filter, onClaim }: {
     return rows.at(0);
   }
 
+  // An UPDATE predicate can run before a lock wait. Check the deadline on
+  // the locked row, allowing validation's foreign key references to coexist.
+  function liveClaim(until: string) {
+    return `id=(WITH locked AS MATERIALIZED (
+      SELECT id, lease_until FROM ${table} WHERE ${claimed} FOR NO KEY UPDATE
+    ) SELECT id FROM locked WHERE ${until}>clock_timestamp())`;
+  }
+  const live = liveClaim('lease_until');
+
   async function renew(db: Database, job: Claim) {
     const result = await db.query<{ lease_until: Date }>(`UPDATE ${table}
-      SET progress=$3, lease_until=${deadline} WHERE ${owned} RETURNING lease_until`,
+      SET progress=$3, lease_until=${deadline} WHERE ${live} RETURNING lease_until`,
       [job.id, job.lease, job.progress]);
     if (!result.rowCount) throw new LeaseLost();
     return result.rows[0].lease_until;
   }
 
   function heartbeat(db: Pool, job: Claim) {
+    const controller = new AbortController();
     const timer = setInterval(async () => {
       try {
         await renew(db, job);
       } catch (error) {
         // Retry temporary connection failures at the next tick.
-        if (error instanceof LeaseLost) stop();
+        if (error instanceof LeaseLost) {
+          stop();
+          controller.abort(error);
+        }
       }
     }, heartbeatMs);
     const stop = () => clearInterval(timer);
-    return stop;
+    return { stop, signal: controller.signal };
   }
 
-  async function complete(db: Database, job: Claim, updates: string, values: unknown[] = []) {
-    const result = await db.query(`UPDATE ${table} SET ${updates}, lease=NULL, lease_until=NULL
-      WHERE ${owned}`, [job.id, job.lease, ...values]);
+  function assignments(fields: Record<string, unknown>, values: unknown[]) {
+    return Object.entries(fields).map(([column, value]) => {
+      if (!/^[a-z_]+$/.test(column)) throw new Error('Invalid job column');
+      return `, ${column}=$${values.push(value)}`;
+    }).join('');
+  }
+
+  async function complete(db: Database, job: Claim, updates: string, fields: Record<string, unknown> = {}) {
+    const values: unknown[] = [job.id, job.lease];
+    const result = await db.query(`UPDATE ${table} SET ${updates}${assignments(fields, values)}, lease=NULL, lease_until=NULL
+      WHERE ${live}`, values);
     if (!result.rowCount) throw new LeaseLost();
   }
 
@@ -60,14 +81,15 @@ export function workerLease({ table, filter, onClaim }: {
 
   async function fail(db: Database, job: Claim, outcome: {
     status: 'paused' | 'failed' | 'retryable' | 'queued';
-    renewedUntil?: Date; updates?: string; values?: unknown[];
+    renewedUntil?: Date; updates?: string; fields?: Record<string, unknown>;
   }) {
+    const values: unknown[] = [job.id, job.lease, outcome.status, outcome.renewedUntil];
     // Rollback discards transaction renewals. Only an error may use that deadline.
     const result = await db.query(`UPDATE ${table} SET status=$3, lease=NULL, lease_until=NULL
       ${outcome.status === 'queued' ? ', available_at=clock_timestamp()+make_interval(secs=>attempts*5)' : ''}
       ${outcome.updates ? ', ' + outcome.updates : ''}
-      WHERE ${claimed} AND greatest(lease_until, $4::timestamptz)>clock_timestamp()`,
-      [job.id, job.lease, outcome.status, outcome.renewedUntil, ...outcome.values ?? []]);
+      ${assignments(outcome.fields ?? {}, values)}
+      WHERE ${liveClaim('greatest(lease_until, $4::timestamptz)')}`, values);
     if (!result.rowCount) throw new LeaseLost();
   }
 

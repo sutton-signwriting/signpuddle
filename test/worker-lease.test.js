@@ -53,7 +53,7 @@ test('claim skips locks in availability order and only takes due imports or expi
 
 test('heartbeat reports progress and transaction renewal uses elapsed database time', async () => {
   const job = await queue.claim(db);
-  const stop = queue.heartbeat(db, job);
+  const { stop } = queue.heartbeat(db, job);
   try {
     job.progress = 7;
     await other.query('BEGIN; SELECT now()');
@@ -68,7 +68,18 @@ test('heartbeat reports progress and transaction renewal uses elapsed database t
     stop();
     await other.query('ROLLBACK');
   }
+  const stopped = await state();
+  job.progress++;
+  await delay(5100);
+  const after = await state();
+  assert.equal(after.progress, stopped.progress);
+  assert.deepEqual(after.lease_until, stopped.lease_until);
 });
+
+async function assertUnchanged({ exhausted, ...claim }) {
+  const { time, ...saved } = await state();
+  assert.deepEqual(saved, claim);
+}
 
 test('expired and replaced workers cannot renew or complete', async () => {
   const job = await queue.claim(db);
@@ -81,8 +92,7 @@ test('expired and replaced workers cannot renew or complete', async () => {
   const next = await queue.claim(other);
   job.progress = 42;
   await stale();
-  const { time, ...saved } = await state();
-  assert.deepEqual({ ...saved, exhausted: false }, next);
+  await assertUnchanged(next);
   await queue.complete(db, next, "status='preview'");
   const done = await state();
   assert.equal(done.status, 'preview');
@@ -117,8 +127,7 @@ test('a replacement token invalidates the rolled-back deadline', async () => {
   await db.query('UPDATE jobs SET lease_until=clock_timestamp()');
   const next = await queue.claim(db);
   await assert.rejects(queue.fail(db, job, { status: 'paused', renewedUntil }), LeaseLost);
-  const { time, ...saved } = await state();
-  assert.deepEqual({ ...saved, exhausted: false }, next);
+  await assertUnchanged(next);
 });
 
 test('transient errors wait five then ten seconds and exhaust on attempt three', async () => {
@@ -152,4 +161,31 @@ test('abandoned third attempt can only record exhaustion', async () => {
   await queue.fail(db, recovery, { status: queue.retryStatus(recovery, 'retryable') });
   assert.equal((await state()).status, 'retryable');
   assert.equal(await queue.claim(db), undefined);
+});
+
+test('a renewal waiting on an unchanged locked row cannot revive an expired lease', async () => {
+  const job = await queue.claim(db);
+  await db.query("UPDATE jobs SET lease_until=clock_timestamp()+interval '500 milliseconds'");
+  await other.query('BEGIN; SELECT FROM jobs FOR UPDATE');
+  const result = assert.rejects(queue.renew(db, job), LeaseLost);
+  await delay(600);
+  await other.query('COMMIT');
+  await result;
+  assert.equal((await queue.claim(other)).attempts, 2);
+});
+
+test('a heartbeat signals lost ownership and stops renewing', async () => {
+  const job = await queue.claim(db);
+  const heartbeat = queue.heartbeat(db, job);
+  try {
+    await db.query('UPDATE jobs SET lease=gen_random_uuid()');
+    await delay(5500);
+    assert.throws(() => heartbeat.signal.throwIfAborted(), LeaseLost);
+    await db.query('UPDATE jobs SET lease=$1', [job.lease]);
+    job.progress = 13;
+    await delay(5100);
+    assert.equal((await state()).progress, 0);
+  } finally {
+    heartbeat.stop();
+  }
 });
