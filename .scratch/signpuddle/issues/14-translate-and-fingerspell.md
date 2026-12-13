@@ -24,6 +24,15 @@ Use synthetic fixtures only. Keep real legacy records, credentials and hashes ou
 
 ## Verification evidence
 
+### Automated regression coverage
+
+- `npm run typecheck` passed. `npm test` passed all 143 tests with no skips, including 15 new Chromium tests in `test/translate.test.js` using synthetic data, Node 22 and disposable PostgreSQL 17.
+- With JavaScript off and on, Translate matched the longest normalized phrase across repeated whitespace and preserved a later homonym selection when spelling an unresolved word. Fingerspeller preserved preview spacing, flagged unmapped punctuation and opened the selected variants in anonymous SignText preview.
+- In both modes, writers edited and reloaded a translated draft and appended to an existing draft without publishing. Transfer rejected a withdrawn choice (409), an archived alphabet (404) and revoked destination write access with a readable source (403).
+- Without JavaScript, Collection admins created, replaced and removed ordered mappings. Settings hid withdrawn and signless Entries and rejected attempts to map them. A manager could not submit a previously opened admin form.
+
+### Original implementation checks
+
 - TypeScript, the focused admin suite and all 128 existing tests passed locally with Node 22 and disposable PostgreSQL 17.
 - Manual Chromium checks used synthetic Entries. A two-word phrase took precedence over its first word, a homonym offered ordered alternatives and selecting an alphabet replaced the unresolved word. Fingerspeller preserved repeated spaces in the input and flagged unmapped punctuation. SignText uses canonical single separators.
 - With JavaScript off and on, the selected passage survived draft save and reload. Withdrawing a chosen Entry prevented transfer, and archiving the source alphabet returned the missing Collection page. Anonymous SignText preview rendered the selected signs without write access.
