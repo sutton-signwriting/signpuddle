@@ -94,7 +94,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
         const entry = await findEntry(db, cid, eid, principal?.id);
         const previewResult = entry && req.method === 'POST' ? preview(req.body) : null;
         res.status(!entry ? 404 : previewResult?.invalid ? 422 : 200).send(await entryPage(entry, previewResult, {
-          ...context, signIn: entry && signIn, collection, destination, switches: switches(!entry),
+          ...context, levels, signIn: entry && signIn, collection, destination, switches: switches(!entry),
         }));
         return;
       }

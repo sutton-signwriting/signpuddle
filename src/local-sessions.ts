@@ -7,7 +7,7 @@ import { defaultLimits } from './login.js';
 import { lockAccount, loginName, passwordHash, validPassword } from './local-accounts.js';
 import {
   SessionStore, ConfirmationRequired, SessionEnded, deadline, digest, handle, interactive, recent, seconds,
-  type Actor, type Change,
+  type Actor, type Change, type WriteCheck,
 } from './session-store.js';
 
 interface LocalRow {
@@ -115,17 +115,17 @@ export class LocalSessions extends SessionStore {
     });
   }
 
-  async privileged<T>(actor: Actor, change: Change<T>) {
+  async write<T>(actor: Actor, check: WriteCheck, change: Change<T>) {
     return this.transaction(async db => {
       const row = await this.lock(db, actor);
       if (!row) throw new SessionEnded();
       const recheck = async () => {
         const at = await now(db);
         if (at >= deadline(row)) throw new SessionEnded();
-        if (!recent(row.recent_auth_time, at)) throw new ConfirmationRequired();
+        if (check === 'privileged' && !recent(row.recent_auth_time, at)) throw new ConfirmationRequired();
       };
       await recheck();
-      const result = await change(db, { mode: 'local', canCreateAndRecover: row.operator, issuer: row.issuer }, recheck);
+      const result = await change(db, { mode: 'local', grants: [], canCreateAndRecover: row.operator, issuer: row.issuer }, recheck);
       await recheck();
       return result;
     });

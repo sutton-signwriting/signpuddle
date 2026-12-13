@@ -48,7 +48,10 @@ export function localAuthentication(origin: string, sessions: LocalSessions) {
     const path = req.body.returnTo ?? '/auth/session';
     if (path !== '/auth/session') {
       const match = typeof path === 'string' && /^\/([^/]+)\/collections\/(?:new|([^/]+)\/(?:admin|recover))$/.exec(path);
-      if (!match || !locales.some(tag => tag === match[1]) || (match[2] && !isUuid(match[2]))) return failure(res, 400);
+      const deletion = destination(path)?.path.endsWith('/delete');
+      if (!deletion && (!match || !locales.some(tag => tag === match[1]) || (match[2] && !isUuid(match[2])))) {
+        return failure(res, 400);
+      }
     }
     if (req.body.password === undefined) return challenge(res, path, 'step-up', actor.sessionId);
     if (!await sessions.confirm(actor, req.body.password)) return failure(res, 401);

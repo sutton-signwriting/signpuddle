@@ -3,7 +3,7 @@ import { covers, siteGrants } from './policy.js';
 import { fetchUserInfo, tokenRevocation, WWWAuthenticateChallengeError } from 'openid-client';
 import {
   AuthorizationRequired, ConfirmationRequired, SessionEnded, SessionStore, deadline, digest, handle,
-  interactive, recent, seconds, type Actor, type Change,
+  interactive, recent, seconds, type Actor, type Change, type WriteCheck,
 } from './session-store.js';
 import type { Request } from 'express';
 import type { Pool, PoolClient } from 'pg';
@@ -106,12 +106,12 @@ export class Sessions extends SessionStore {
     });
   }
 
-  async privileged<T>(actor: Actor, change: Change<T>) {
+  async write<T>(actor: Actor, check: WriteCheck, change: Change<T>) {
     const checked = await this.actorSession(actor);
-    if (!recent(checked.recent_auth_time, Math.floor(Date.now() / 1000))) throw new ConfirmationRequired();
+    if (check === 'privileged' && !recent(checked.recent_auth_time, Math.floor(Date.now() / 1000))) throw new ConfirmationRequired();
     // UserInfo must not hold session or Collection locks. Bind its result to
     // the very same identity and credential when we reacquire the session.
-    const grants = await this.currentGrants(checked);
+    const grants = check !== 'ordinary' ? await this.currentGrants(checked) : [];
     return this.transaction(async db => {
       const live = await this.actorSession(actor, db);
       if (live.subject !== checked.subject || live.access_token !== checked.access_token) throw new SessionEnded();
@@ -119,11 +119,11 @@ export class Sessions extends SessionStore {
         const at = await liveTime(db, live.id, final);
         if (at === undefined || at >= deadline(live)) throw new SessionEnded();
         if (at >= seconds(live.access_expires_at)) throw new AuthorizationRequired();
-        if (!recent(live.recent_auth_time, at)) throw new ConfirmationRequired();
+        if (check === 'privileged' && !recent(live.recent_auth_time, at)) throw new ConfirmationRequired();
       }
       await confirm(false);
       const result = await change(db, {
-        mode: 'oidc', canCreateAndRecover: covers(grants, 'admin'), issuer: this.login.issuer,
+        mode: 'oidc', grants, canCreateAndRecover: covers(grants, 'admin'), issuer: this.login.issuer,
       }, () => confirm(false));
       await confirm(true);
       return result;

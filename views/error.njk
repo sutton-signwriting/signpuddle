@@ -8,6 +8,8 @@
 <body>
 <main>
   <h1 tabindex="-1" autofocus>{{ message }}</h1>
+  {% if held %}<p>{{ t.retained }}</p>{% endif %}
+  {% if retry %}<a href="{{ retry }}">{{ t.resume }}</a>{% endif %}
   {% if signIn %}<a href="{{ signIn }}">{{ t.signIn }}</a>{% endif %}
   <a href="/{{ locale }}/">{{ t.browse }}</a>
 </main>

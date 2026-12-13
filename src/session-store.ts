@@ -36,7 +36,8 @@ export class AuthorizationRequired extends Error {}
 export type Actor = { sessionId: string; id: string };
 
 type Session = { sessionId: string; locale: Locale; recent: boolean } & ({ id: string } | { id: undefined });
-export type Authority = { mode: 'oidc' | 'local'; canCreateAndRecover: boolean; issuer: string };
+export type WriteCheck = 'ordinary' | 'site' | 'privileged';
+export type Authority = { grants: ReturnType<typeof import('./policy.js').siteGrants>; mode: 'oidc' | 'local'; canCreateAndRecover: boolean; issuer: string };
 export type Change<T> = (
   db: PoolClient, authority: Authority, recheck: () => Promise<void>,
 ) => Promise<T>;
@@ -47,7 +48,11 @@ export abstract class SessionStore {
   abstract use(req: Request, activity?: 'user' | 'background'): Promise<Session | undefined>;
   abstract close(req: Request): Promise<void>;
   abstract canCreateAndRecover(actor: Actor): Promise<boolean>;
-  abstract privileged<T>(actor: Actor, change: Change<T>): Promise<T>;
+  abstract write<T>(actor: Actor, check: WriteCheck, change: Change<T>): Promise<T>;
+
+  privileged<T>(actor: Actor, change: Change<T>) {
+    return this.write(actor, 'privileged', change);
+  }
 
   csrfToken(req: Request) {
     const value = handle(req);

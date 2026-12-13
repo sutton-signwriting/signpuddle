@@ -61,3 +61,6 @@ input:not([type="hidden"]) {
 }
 form .full { flex-basis: 100%; }
 button[value="archive"] { background: #912f20; margin-block: 1rem; }
+.discard { margin-top: 1rem; }
+.discard input[type="checkbox"] { display: inline; width: auto; }
+button[value="discard"], button[value="delete"] { background: #912f20; }

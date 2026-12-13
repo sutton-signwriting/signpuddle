@@ -355,3 +355,34 @@ test('waiting on a database lock cannot refresh a stale password confirmation', 
   assert.equal((await pending).status, 401);
   assert.doesNotMatch(await (await get('/en/collections/new', cookie)).text(), /name="country"/);
 });
+
+test('a local writer can resume a private draft after logout and confirm deletion with a password', async () => {
+  const creator = await operator('Draft owner');
+  const created = await post('/en/collections/new', creator.cookie, {
+    csrf: creator.csrf, name: 'Writing', language: 'ASL', country: 'US',
+    kind: 'dictionary', icon: '📘', public_level: '0', registered_level: '0',
+  });
+  const collection = created.headers.get('location');
+  const path = collection + '/entries/new';
+  const form = async cookie => {
+    const html = await (await get(path, cookie)).text();
+    return { csrf: token(html), binding: /name="binding" value="([\w-]+)"/.exec(html)[1] };
+  };
+  const fields = { sign: 'L520x520S10000490x490', terms: 'Local draft' };
+  assert.equal((await post(path, creator.cookie, { ...await form(creator.cookie), action: 'save', ...fields })).status, 303);
+  await post('/auth/sign-out', creator.cookie, { csrf: creator.csrf });
+  const cookie = cookieFor(await signIn('Draft owner'));
+  assert.match(await (await get(path, cookie)).text(), /Local draft/);
+  const { binding, csrf } = await form(cookie);
+  const published = await post(path, cookie, { binding, csrf, action: 'publish', ...fields });
+  const entry = published.headers.get('location');
+  assert.equal((await get(entry)).status, 404);
+  assert.match(await (await get(entry, cookie)).text(), /Local draft/);
+  const returnTo = entry + '/delete';
+  const challenge = await post(returnTo, cookie, { csrf, action: 'confirm' });
+  assert.match(await challenge.text(), /name="password"/);
+  assert.equal((await post('/auth/step-up', cookie, { csrf, password, returnTo })).headers.get('location'), returnTo);
+  const removed = await post(returnTo, cookie, { csrf, action: 'delete', confirm: 'yes', revision: '1' });
+  assert.equal(removed.headers.get('location'), collection);
+  assert.equal((await get(entry, cookie)).status, 404);
+});

@@ -1,3 +1,4 @@
+import { writing } from './writer.js';
 import { administration } from './admin.js';
 import type { Withdraw } from './administration.js';
 import { backchannelLogout } from './backchannel.js';
@@ -32,6 +33,7 @@ export function createApp(db: Pool, env: NodeJS.ProcessEnv, withdraw: Withdraw =
   const auth = configureAuthentication(db, env);
   if (auth) {
     app.use(auth.routes);
+    app.use(writing(db, auth.registration, auth.sessions, auth.challenge, withdraw));
     app.use(administration(db, auth.registration, auth.sessions, auth.challenge, withdraw));
   }
   app.use(browse(db, auth?.sessions, auth?.challenge));

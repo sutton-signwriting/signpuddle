@@ -1,0 +1,402 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { before, beforeEach, test } from 'node:test';
+import express from 'express';
+import { Client, Pool } from 'pg';
+import { chromium } from 'playwright';
+import { createApp } from '../dist/app.js';
+import { grantWebAccess, httpsFixture, login } from '../support/login.js';
+import { startDatabase } from '../support/service.js';
+
+const collection = '/en/collections/00000000-0000-4000-8000-000000000001';
+const entry = collection + '/entries/10000000-0000-4000-8000-000000000001';
+const create = collection + '/entries/new';
+const sign = 'L520x520S10000490x490';
+let origin, owner, provider, alternate, serve, withdraw;
+let visitor = 0;
+
+before(async t => {
+  t.after(() => db.end());
+  t.after(() => owner?.end());
+  const { ownerUrl, webUrl } = await startDatabase(t);
+  execFileSync(process.execPath, ['dist/migrate.js'], { env: { DATABASE_URL: ownerUrl } });
+  owner = new Client({ connectionString: ownerUrl });
+  await owner.connect();
+  await grantWebAccess(owner);
+  const db = new Pool({ connectionString: webUrl });
+
+  const listen = await httpsFixture(t);
+  provider = await login(listen, '127.0.0.2');
+  alternate = await login(listen, '127.0.0.3');
+  const app = express();
+  origin = await listen('127.0.0.1', app);
+  let service;
+  serve = issuer => {
+    service = createApp(db, {
+      SIGNPUDDLE_ORIGIN: origin, OIDC_ISSUER: issuer.issuer, OIDC_SITE: 'synthetic.test',
+      OIDC_CLIENT_ID: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-secret',
+    }, id => withdraw(id));
+  };
+  app.use((req, res) => service(req, res));
+});
+
+beforeEach(async () => {
+  visitor++;
+  for (const key of Object.keys(provider.response)) delete provider.response[key];
+  serve(provider);
+  withdraw = async () => {};
+  await owner.query('TRUNCATE collections, principals CASCADE');
+  await owner.query(await readFile('db/demo.sql', 'utf8'));
+  await owner.query('UPDATE collections SET registered_level=2 WHERE public_level=1');
+});
+
+async function browserPage(t, javaScriptEnabled = false) {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, javaScriptEnabled });
+  const page = await context.newPage();
+  page.setDefaultTimeout(4000);
+  await page.goto(origin + collection);
+  await page.getByRole('link', { name: 'Sign in' }).click();
+  return page;
+}
+
+test('without JS a writer saves unfinished FSW and resumes from My drafts after cancel', async t => {
+  const page = await browserPage(t);
+  await page.getByText('New Entry', { exact: true }).click();
+  await page.locator('[name=sign]').fill('L520');
+  await page.locator('[name=text]').fill('private <draft>');
+  await page.getByRole('button', { name: 'Save draft' }).click();
+  assert.equal(page.url(), origin + create);
+  await page.getByText('Cancel').click();
+  assert.equal(page.url(), origin + collection);
+  await page.getByText('My drafts').click();
+  await page.getByRole('link', { name: /Jardim/ }).click();
+  assert.equal(await page.locator('[name=sign]').inputValue(), 'L520');
+  assert.equal(await page.locator('[name=text]').inputValue(), 'private <draft>');
+});
+
+test('a no-JS writer previews validated FSW, publishes ordered terms and edits the shared Entry', async t => {
+  const page = await browserPage(t);
+  await page.goto(origin + create);
+  const submit = name => page.getByRole('button', { name, exact: true }).click();
+  const fill = (field, value) => page.locator('[name=' + field + ']').fill(value);
+  await fill('sign', sign + 'junk');
+  await fill('terms', 'Arvore\nÁrvore');
+  await fill('attribution', 'Synthetic artist');
+  await submit('Publish');
+  assert.match(await page.getByRole('alert').innerText(), /Invalid/);
+  await fill('sign', sign);
+  await fill('signtext', sign + ' S38700463x496');
+  await submit('Preview');
+  assert.equal(await page.locator('img[src^="data:"]').count(), 2);
+  assert.doesNotMatch(await (await fetch(origin + collection)).text(), /Arvore/);
+  await submit('Publish');
+  const url = page.url();
+  assert.match(url, /entries\/[a-f0-9-]{36}$/);
+  const shared = await (await fetch(url)).text();
+  assert.match(shared, /Arvore · Árvore/);
+  assert.match(shared, /Synthetic artist/);
+  assert.equal(await page.getByRole('link', { name: 'Share Entry' }).getAttribute('href'), new URL(url).pathname);
+  assert.equal((await page.request.get(url + '/edit')).status(), 403);
+  await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+  await page.reload();
+  await page.getByText('Edit Entry').click();
+  assert.equal(await page.locator('[name=terms]').inputValue(), 'Arvore\nÁrvore');
+  await fill('terms', 'Tree');
+  await submit('Publish');
+  assert.equal(page.url(), url);
+  assert.match(await (await fetch(url)).text(), /Tree/);
+  await page.getByText('My drafts').click();
+  assert.equal(await page.getByText(/Jardim/).count(), 0);
+});
+
+const location = res => res.headers.get('location');
+const headers = cookie => ({ cookie, 'x-forwarded-for': '192.0.2.' + visitor });
+const get = (path, cookie = '') => fetch(origin + path, { headers: headers(cookie), redirect: 'manual' });
+const post = (path, cookie, fields, source = origin) => fetch(origin + path, {
+  method: 'POST', redirect: 'manual', headers: { ...headers(cookie), origin: source }, body: new URLSearchParams(fields),
+});
+async function finish(response, previous = '') {
+  assert.equal(response.status, 303);
+  const redirect = await fetch(location(response), { redirect: 'manual' });
+  const cookie = response.headers.get('set-cookie').split(';')[0] + '; ' + previous;
+  return fetch(location(redirect), { headers: { cookie }, redirect: 'manual' });
+}
+async function signIn(sub = randomUUID()) {
+  provider.response.claims = { sub };
+  provider.response.profile = { sub, site_grants: [] };
+  const done = await finish(await get('/auth/sign-in'));
+  assert.equal(done.status, 303);
+  return done.headers.getSetCookie().find(item => item.startsWith('__Host-signpuddle=')).split(';')[0];
+}
+async function form(path, cookie) {
+  const response = await get(path, cookie);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  const html = await response.text();
+  const value = field => new RegExp('name="' + field + '" value="([^"]*)"').exec(html)?.[1];
+  return { csrf: value('csrf'), binding: value('binding') };
+}
+
+test('a late form deposits exactly once without a session and only the returning writer can recover it', async t => {
+  const page = await browserPage(t);
+  await page.goto(origin + create);
+  await page.locator('[name=text]').fill('saved copy');
+  await page.getByRole('button', { name: 'Save draft' }).click();
+  const binding = await page.locator('[name=binding]').inputValue();
+  const csrf = await page.locator('#editor [name=csrf]').inputValue();
+  const fields = { binding, csrf, action: 'publish', sign, text: 'late copy' };
+  await owner.query("UPDATE partner_sessions SET last_activity=now()-interval '3 hours', signed_in_at=now()-interval '4 hours'");
+  await page.context().clearCookies();
+  for (const bad of [{ binding: '' }, { binding: randomUUID() }, { csrf: 'invalid' }]) {
+    assert.equal((await post(create, '', { ...fields, ...bad })).status, 403);
+  }
+  assert.equal((await post(create, '', fields, 'https://other.test')).status, 403);
+  assert.equal((await post(create.replace('001/', '002/'), '', fields)).status, 403);
+  await page.locator('[name=text]').fill(fields.text);
+  await page.locator('[name=sign]').fill(sign);
+  await page.getByRole('button', { name: 'Publish' }).click();
+  assert.doesNotMatch(await page.content(), /saved copy|late copy/);
+  assert.equal((await post(create, '', fields)).status, 403);
+  assert.match(await (await get(collection)).text(), /Entries \(1\)/);
+  const other = randomUUID();
+  provider.response.profile = { sub: other };
+  provider.response.claims = { sub: other };
+  await page.getByRole('link', { name: 'Sign in' }).click();
+  assert.doesNotMatch(await page.content(), /saved copy|late copy/);
+  await page.goto(origin + create);
+  assert.doesNotMatch(await page.content(), /saved copy|late copy/);
+  serve(alternate);
+  await page.goto(origin + '/auth/sign-in?returnTo=' + create);
+  assert.doesNotMatch(await page.content(), /saved copy|late copy/);
+  serve(provider);
+  delete provider.response.claims;
+  provider.response.profile = { locale: 'ar', email: 'updated@example.test' };
+  await page.goto(origin + '/auth/sign-in?returnTo=' + create);
+  assert.equal(await page.locator('[name=text]').inputValue(), 'saved copy');
+  assert.match(await page.content(), /late copy/);
+  await page.getByRole('button', { name: 'Use this version' }).click();
+  assert.equal(await page.locator('[name=text]').inputValue(), 'late copy');
+  assert.equal(await page.getByText('Use this version').count(), 0);
+});
+
+const edit = entry + '/edit';
+const appointment = { site: 'synthetic.test', scope: 'region', country: 'BR', region: 'BR-SP', role: 'edit' };
+test('a site-restricted edit requires both fresh matching authority and current Collection access', async () => {
+  await owner.query('UPDATE collections SET registered_level=3, require_site_grant=true WHERE legacy_sgn=42');
+  const cookie = await signIn();
+  const login = provider.response;
+  login.profile.site_grants = [appointment];
+  await get('/en/', cookie);
+  const submit = async text => post(edit, cookie, { ...await form(edit, cookie), action: 'publish', sign, text });
+  for (const grants of [[], [{ ...appointment, role: 'admin' }], [{ ...appointment, region: 'BR-RJ' }]]) {
+    login.profile.site_grants = grants;
+    assert.equal((await submit('pending')).status, 403);
+  }
+  login.profile.site_grants = [appointment];
+  login.userInfoUnavailable = true;
+  assert.equal((await submit('deferred')).status, 503);
+  assert.match(await (await get(edit, cookie)).text(), /deferred/);
+  login.userInfoUnavailable = false;
+  login.invalidToken = true;
+  const challenge = await submit('awaiting reauthorization');
+  assert.equal(new URL(location(challenge)).searchParams.get('prompt'), 'none');
+  assert.doesNotMatch(location(challenge), /awaiting/);
+  login.invalidToken = false;
+  assert.equal(location(await finish(challenge, cookie)), edit + '?continued=1');
+  assert.match(await (await get(edit, cookie)).text(), /awaiting reauthorization/);
+  login.onUserInfo = () => owner.query("UPDATE collections SET region='BR-RJ' WHERE legacy_sgn=42");
+  assert.equal((await submit('moved')).status, 409);
+  await owner.query("UPDATE collections SET region='BR-SP' WHERE legacy_sgn=42");
+  login.onUserInfo = () => owner.query('UPDATE collections SET registered_level=1 WHERE legacy_sgn=42');
+  assert.equal((await submit('demoted')).status, 403);
+  assert.match(await (await get(entry)).text(), /A sample passage/);
+  assert.equal((await get(edit, cookie)).status, 403);
+  await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+  delete login.onUserInfo;
+  assert.match(await (await get(edit, cookie)).text(), /demoted/);
+  assert.equal(location(await submit('approved')), entry);
+  assert.match(await (await get(entry)).text(), /approved/);
+});
+
+test('autosave is visible, serialized with publish, and never extends idle time', async t => {
+  const page = await browserPage(t, true);
+  await page.goto(origin + create);
+  await owner.query("UPDATE partner_sessions SET last_activity=now()-interval '1 hour', signed_in_at=now()-interval '2 hours'");
+  await page.locator('[name=sign]').fill(sign);
+  const status = page.getByRole('status');
+  assert.match(await status.innerText(), /Unsaved/);
+  await page.getByText('Draft saved', { exact: true }).waitFor();
+  assert.equal((await owner.query("SELECT 1 FROM partner_sessions WHERE last_activity<now()-interval '55 minutes'")).rowCount, 1);
+  await page.reload();
+  assert.equal(await page.locator('[name=sign]').inputValue(), sign);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route('**/entries/new', async route => {
+    if (route.request().resourceType() === 'fetch') await gate;
+    await route.continue();
+  });
+  await page.locator('[name=text]').fill('in flight');
+  await page.getByText('Saving…', { exact: true }).waitFor();
+  await page.locator('[name=text]').fill('last change');
+  await page.getByRole('button', { name: 'Publish' }).click();
+  release();
+  await page.waitForURL(/entries\/[a-f0-9-]{36}$/);
+  assert.match(await (await fetch(page.url())).text(), /last change/);
+});
+
+test('conflicting tabs keep both versions and require explicit discard of the selected revision', async t => {
+  const page = await browserPage(t);
+  await page.goto(origin + create);
+  const second = await page.context().newPage();
+  second.setDefaultTimeout(3000);
+  await second.goto(origin + create);
+  await page.locator('[name=text]').fill('first tab');
+  await page.getByRole('button', { name: 'Save draft' }).click();
+  await second.locator('[name=text]').fill('other tab');
+  await second.locator('[name=sign]').fill(sign);
+  const response = second.waitForResponse(r => r.request().method() === 'POST');
+  await second.getByRole('button', { name: 'Publish' }).click();
+  assert.equal((await response).status(), 409);
+  await second.getByRole('link', { name: 'Resume draft' }).click();
+  assert.equal(await second.locator('[name=text]').inputValue(), 'first tab');
+  assert.match(await second.content(), /other tab/);
+  await second.getByRole('button', { name: 'Use this version' }).click();
+  await page.getByLabel('Confirm discard').check();
+  await page.getByRole('button', { name: 'Discard draft' }).click();
+  assert.match(await page.content(), /draft or Entry changed/);
+  await second.getByRole('button', { name: 'Discard draft' }).click();
+  assert.equal(await second.locator('[name=text]').inputValue(), 'other tab');
+  await second.getByLabel('Confirm discard').check();
+  await second.getByRole('button', { name: 'Discard draft' }).click();
+  assert.equal(second.url(), origin + collection);
+  await second.goto(origin + create);
+  assert.equal(await second.locator('[name=text]').inputValue(), '');
+});
+
+test('deletion requires manage, recent sign-in, confirmation, current revision and withdrawal', async t => {
+  const page = await browserPage(t);
+  const path = entry + '/delete';
+  assert.equal((await page.request.get(origin + path)).status(), 403);
+  await owner.query(`INSERT INTO collection_grants (collection_id,principal_id,level,grantor_id,origin)
+    SELECT c.id,p.id,4,p.id,'manual' FROM collections c, principals p WHERE legacy_sgn=42`);
+  await page.goto(origin + entry);
+  await page.getByRole('link', { name: 'Delete Entry' }).click();
+  await page.getByRole('button', { name: 'Confirm recent sign-in' }).click();
+  await page.waitForURL(origin + path);
+  const csrf = await page.locator('[name=csrf]').inputValue();
+  const cookie = (await page.context().cookies(origin)).map(c => c.name + '=' + c.value).join('; ');
+  const data = { csrf, action: 'delete', revision: '1' };
+  assert.equal((await post(path, cookie, data)).status, 422);
+  await owner.query('UPDATE entries SET revision=2');
+  assert.equal((await post(path, cookie, { ...data, confirm: 'yes' })).status, 409);
+  withdraw = async () => { throw Error(); };
+  assert.equal((await post(path, cookie, { ...data, confirm: 'yes', revision: '2' })).status, 503);
+  assert.equal((await get(entry)).status, 200);
+  let withdrawn;
+  withdraw = async id => { withdrawn = id; };
+  await page.reload();
+  await page.getByLabel('Confirm deletion').check();
+  await page.getByRole('button', { name: 'Delete Entry' }).click();
+  assert.equal(page.url(), origin + collection);
+  assert.equal(withdrawn, collection.split('/').at(-1));
+  for (const url of [entry, entry + '/sign.svg', edit, path]) assert.equal((await get(url, cookie)).status, 404);
+  assert.match(await (await get(collection)).text(), /Entries \(0\)/);
+  assert.equal((await owner.query('SELECT 1 FROM entries WHERE legacy_sid=1 AND deleted_at IS NOT NULL AND revision=3')).rowCount, 1);
+});
+
+test('a changed Entry needs reconciliation before a saved edit can publish', async t => {
+  await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+  const page = await browserPage(t);
+  await page.goto(origin + edit);
+  await page.locator('[name=text]').fill('my version');
+  await page.getByRole('button', { name: 'Save draft' }).click();
+  await owner.query("UPDATE entries SET text='concurrent edit', revision=revision+1");
+  await page.getByRole('button', { name: 'Publish' }).click();
+  assert.match(await page.content(), /draft or Entry changed/);
+  assert.match(await (await get(entry)).text(), /concurrent edit/);
+  await page.getByRole('link', { name: 'Resume draft' }).click();
+  assert.match(await page.getByRole('alert').innerText(), /review the current Entry/i);
+  await page.getByRole('button', { name: 'Use this version' }).click();
+  await page.getByRole('button', { name: 'Publish' }).click();
+  assert.match(await (await get(entry)).text(), /my version/);
+});
+
+test('expiry behind the publish lock rolls back the Entry and retains the chosen draft after sign-in', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60000 });
+  await owner.query('UPDATE collections SET registered_level=3, require_site_grant=true WHERE legacy_sgn=42');
+  const sub = randomUUID();
+  const cookie = await signIn(sub);
+  provider.response.profile.site_grants = [appointment];
+  const fields = { ...await form(edit, cookie), action: 'publish', sign, text: 'kept through expiry' };
+  const locked = Promise.withResolvers();
+  provider.response.onUserInfo = async () => {
+    await owner.query('BEGIN');
+    await owner.query('SELECT id FROM entries FOR UPDATE');
+    locked.resolve();
+  };
+  const response = post(edit, cookie, fields);
+  try {
+    await locked.promise;
+    for (let wait = 0; ; wait++) {
+      if ((await owner.query('SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))')).rowCount) break;
+      assert.ok(wait < 150);
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    t.mock.timers.tick(8 * 3600_000);
+  } finally {
+    delete provider.response.onUserInfo;
+    await owner.query('ROLLBACK');
+  }
+  assert.equal((await response).status, 401);
+  assert.equal((await get(edit, cookie)).status, 401);
+  assert.match(await (await get(entry)).text(), /A sample passage/);
+  const fresh = await signIn(sub);
+  assert.match(await (await get(edit, fresh)).text(), /kept through expiry/);
+});
+
+test('an expired token prompts silent authorization only after preserving a late submission', async () => {
+  const cookie = await signIn();
+  const fields = { ...await form(create, cookie), action: 'publish', sign, text: 'private pending text' };
+  await owner.query("UPDATE partner_sessions SET access_expires_at=now()-interval '1 second'");
+  const challenge = await post(create, cookie, fields);
+  assert.equal(new URL(location(challenge)).searchParams.get('prompt'), 'none');
+  assert.doesNotMatch(location(challenge), /private|pending/);
+  const returned = await finish(challenge, cookie);
+  assert.equal(location(returned), create + '?continued=1');
+  assert.match(await (await get(location(returned), cookie)).text(), /private pending text/);
+  assert.equal((await post(create, cookie, fields)).status, 403);
+  assert.match(await (await get(collection)).text(), /Entries \(1\)/);
+});
+
+test('draft scope, binding expiry and size limits are enforced before accepting work', async () => {
+  const cookie = await signIn();
+  const data = { ...await form(create, cookie), action: 'save', text: 'private' };
+  assert.equal((await post(create, cookie, { ...data, text: 'a'.repeat(8001) })).status, 422);
+  assert.equal((await post(create, cookie, { ...data, text: 'a'.repeat(132000) })).status, 413);
+  assert.equal((await post(create, cookie, { ...data, csrf: randomUUID() })).status, 403);
+  assert.equal((await post(create, cookie, data, 'https://elsewhere.test')).status, 403);
+  await owner.query('UPDATE collections SET registered_level=3 WHERE public_level=1');
+  assert.equal((await get(edit.replace('001/', '002/'), cookie)).status, 404);
+  assert.equal((await post(edit, cookie, data)).status, 403);
+  await owner.query("UPDATE draft_recoveries SET expires_at=now()-interval '1 second'");
+  assert.equal((await post(create, cookie, data)).status, 403);
+  assert.doesNotMatch(await (await get(create, cookie)).text(), /private/);
+});
+
+test('a later save during UserInfo cannot be consumed by an earlier publish', async () => {
+  await owner.query('UPDATE collections SET registered_level=3, require_site_grant=true WHERE legacy_sgn=42');
+  const cookie = await signIn();
+  provider.response.profile.site_grants = [appointment];
+  provider.response.onUserInfo = async () => {
+    const saved = await post(edit, cookie, { ...await form(edit, cookie), action: 'save', sign, text: 'newest copy' });
+    assert.equal(saved.status, 303);
+  };
+  const result = await post(edit, cookie, { ...await form(edit, cookie), action: 'publish', sign, text: 'first copy' });
+  assert.equal(result.status, 409);
+  assert.match(await (await get(entry)).text(), /A sample passage/);
+  assert.match(await (await get(edit, cookie)).text(), /newest copy/);
+});

@@ -32,6 +32,10 @@ export function destination(value: unknown) {
   const [path, query] = value.split('?');
   const locale = locales.find(tag => path.startsWith('/' + tag + '/'));
   const route = locale ? path.slice(locale.length + 1) : path;
+  if (locale && query === undefined) {
+    const editor = /^\/collections\/([^/]+)\/entries\/(?:new|([^/]+)\/(?:edit|delete))$/.exec(route);
+    if (route === '/drafts' || (editor && isUuid(editor[1]) && (!editor[2] || isUuid(editor[2])))) return { locale, path };
+  }
   if (route !== '/') {
     const match = /^\/collections\/([^/]+)(?:\/entries\/([^/]+))?$/.exec(route);
     if (!match || !isUuid(match[1]) || (match[2] && !isUuid(match[2]))) return;

@@ -54,7 +54,7 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 006 and grant the web role the following additional permissions.
+migrations through 008 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
@@ -177,7 +177,7 @@ for the web service and the account CLI. Nexus always requires OIDC.
 An unconfigured development server still supports anonymous browsing.
 A Login outage never switches authentication modes.
 
-Build and migrate through 007. The migration generates a permanent issuer
+Build and migrate through 008. The migration generates a permanent issuer
 for this database. Preserve it on restore and initialize a fresh database
 for each independent installation. In addition to the public views in
 Local development, grant the following permissions to the web role
@@ -240,3 +240,39 @@ confirmation share a limit of ten submissions per client IP per minute
 per process. Sessions expire after two idle hours or eight hours total.
 Confirmation lasts 15 minutes. Local mode makes no Login calls and has
 no account sync, legacy claim binding or Activity Telemetry.
+
+## Writing Entries
+
+For either authentication mode migrate through 008 and grant the web role
+these additional permissions. Anonymous-only installations still need just
+the two public views.
+
+```sql
+GRANT SELECT ON iswa_symbols, case_folds TO signpuddle;
+GRANT SELECT, INSERT, UPDATE (sign, signtext, text, source, detail, attribution,
+  updated_by, updated_at, revision, deleted_at) ON entries TO signpuddle;
+GRANT SELECT, INSERT, DELETE ON terms TO signpuddle;
+GRANT UPDATE (content_revision) ON collections TO signpuddle;
+GRANT SELECT, INSERT, UPDATE, DELETE ON drafts, draft_recoveries TO signpuddle;
+```
+
+Choose **New Entry** at add level or **Edit Entry** at edit level.
+Enter FSW and one term per line. Preview leaves the saved draft alone.
+**Save draft** accepts unfinished work. With JavaScript the same form
+autosaves after a pause. **Cancel** leaves saved work in **My drafts**.
+There is one draft per account and Entry, plus one new Entry draft per
+Collection. To remove an Entry, managers must confirm recent sign-in
+and then confirm deletion. Public deletions use the withdrawal hook.
+
+Forms accept up to 128 KiB of encoded data. Unused form bindings expire
+after eight days. A late submission keeps a private copy until the writer
+chooses or discards it. Sign back in with the original account and open
+**My drafts** to compare versions. Reopening the editor requires current
+Collection access. Keep all writer routes out of shared caches.
+
+Ordinary publication requires the Collection level. For OIDC Collections
+that additionally require a Site Grant, the schema owner can set
+`collections.require_site_grant` to true and increment `policy_revision`
+in the same update. This checks fresh UserInfo for the exact add, edit or
+manage role covering the stored location. Leave the flag false on local
+installations, which cannot supply Site Grants.

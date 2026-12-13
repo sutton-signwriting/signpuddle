@@ -3,6 +3,7 @@ import type { Pool } from 'pg';
 import { isUuid, readScope } from './collections.js';
 
 type Entry = {
+  level: number;
   id: string;
   terms: string[];
   sign: string | null;
@@ -18,7 +19,7 @@ type Entry = {
 export async function findEntry(db: Pool, cid: string, eid: string, actor?: string) {
   if (!isUuid(cid) || !isUuid(eid)) return;
   const { rows } = await db.query<Entry>(
-    `${readScope(actor)} SELECT * FROM readable WHERE collection_id=$2 AND id=$3`, [actor, cid, eid]);
+    `${readScope(actor)} SELECT *, (SELECT level FROM visible WHERE id=$2) AS level FROM readable WHERE collection_id=$2 AND id=$3`, [actor, cid, eid]);
   return rows[0];
 }
 

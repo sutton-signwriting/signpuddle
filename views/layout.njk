@@ -13,7 +13,8 @@
     <a href="{{ link.href }}" hreflang="{{ link.tag }}" lang="{{ link.tag }}" dir="auto"{% if link.tag == locale %} aria-current="page"{% endif %}>{{ link.name }}</a>
     {% endfor %}
     {% if canContinue %}<a href="/auth/session">{{ t.continueSession }}</a>{% endif %}
-    {% if signedIn %}<a href="/auth/session">{{ t.session }}</a>{% endif %}
+    {% if signedIn %}<a href="/{{ locale }}/drafts">{{ t.drafts }}</a>
+    <a href="/auth/session">{{ t.session }}</a>{% endif %}
     {% if signIn %}<a href="{{ signIn }}">{{ t.signIn }}</a>{% endif %}
   </nav>
 </header>
