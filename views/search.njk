@@ -19,7 +19,7 @@
     {% endfor %}
     {% elif search.type == "sign" %}
     <input type="hidden" name="type" value="sign">
-    <label>{{ t.fswSign }} <input name="q" dir="ltr" value="{{ search.q }}" placeholder="M520x520S10000490x490" required maxlength="4096"></label>
+    <label>{{ t.fswSign }} <input data-compose="sign" name="q" dir="ltr" value="{{ search.q }}" placeholder="M520x520S10000490x490" required maxlength="4096"></label>
     <label>{{ t.match }} <select name="mode">
       <option value="exact">{{ t.exact }}</option>
       <option value="structural"{% if search.mode == "structural" %} selected{% endif %}>{{ t.structural }}</option>
@@ -62,4 +62,5 @@
   {% include "pagination.njk" %}
   {% endif %}
   {% endif %}
+  {% if result and search.type == "sign" %}{% set root = "/" + locale + "/" + collection %}{% include "compose.njk" %}{% endif %}
 {% endblock %}

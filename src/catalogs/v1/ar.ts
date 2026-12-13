@@ -1,4 +1,15 @@
 export default {
+  accept: 'قبول',
+  addSymbol: 'إضافة رمز',
+  addSequence: 'إضافة إلى التسلسل',
+  lane: 'المسار',
+  insertSign: 'إدراج إشارة',
+  useSign: 'استخدام الإشارة الحالية',
+  punctuation: 'علامة ترقيم',
+  moveUp: 'تحريك لأعلى',
+  moveDown: 'تحريك لأسفل',
+  makerHelp: 'اسحب الرموز إلى الشبكة أو اختر رمزًا واضبط إحداثياته.',
+
   broadPattern: 'البحث واسع جدًا. جرّب نمطًا أكثر تحديدًا.',
   signSearch: 'البحث بالإشارة',
   fswSign: 'إشارة FSW',

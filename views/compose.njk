@@ -1,0 +1,51 @@
+<script type="module" src="/assets/compose.js"></script>
+<template id="compose">
+<dialog id="maker" data-invalid="{{ t.invalidSign }}" data-unavailable="{{ t.unavailable }}" data-root="{{ root }}" aria-labelledby="maker-title">
+  <h2 id="maker-title">SignMaker</h2>
+  <p>{{ t.makerHelp }}</p>
+  <div class="workbench" dir="ltr">
+    <fsw-palette size="small" orientation="vertical"></fsw-palette>
+    <fsw-signmaker sequence="right"></fsw-signmaker>
+  </div>
+  <div class="actions">
+    <label>{{ t.symbol }} <input id="key" dir="ltr" size="6" maxlength="6" value="S10000"></label>
+    <button id="add-symbol">{{ t.addSymbol }}</button>
+    <label>{{ t.lane }} <select id="lane">{% for lane in ['B','L','M','R'] %}<option>{{ lane }}</option>{% endfor %}</select></label>
+  </div>
+  <div id="spatials"></div>
+  <h3>{{ t.sequence }}</h3>
+  <div id="sequence" class="actions"></div>
+  <p dir="ltr"><code></code></p>
+  <p role="alert"></p>
+  <div class="actions"><button data-accept>{{ t.accept }}</button><button data-cancel>{{ t.cancel }}</button>
+    <a target="_blank" rel="noopener" data-search>{{ t.signSearch }}</a>
+  </div>
+</dialog>
+<template id="spatial">
+  <div class="actions">
+    <strong></strong>
+    <label>{{ t.fill }} <select></select></label>
+    <label>{{ t.rotation }} <select></select></label>
+    <label>X <input type="number" min="250" max="749"></label>
+    <label>Y <input type="number" min="250" max="749"></label>
+    <button data-sequence>{{ t.addSequence }}</button>
+    <button data-remove>{{ t.remove }}</button>
+  </div>
+</template>
+<template id="order">
+  <button data-up aria-label="{{ t.moveUp }}">↑</button>
+  <button data-down aria-label="{{ t.moveDown }}">↓</button>
+  <button data-remove>{{ t.remove }}</button>
+</template>
+<dialog id="passage" aria-labelledby="passage-title" data-edit="{{ t.edit }}" data-lane="{{ t.lane }}" data-punctuation="{{ t.punctuation }}">
+  <h2 id="passage-title">SignText</h2>
+  <ol></ol>
+  <div class="actions">
+    <button id="insert">{{ t.insertSign }}</button>
+    <button id="reuse">{{ t.useSign }}</button>
+    <button id="punctuate">{{ t.punctuation }}</button>
+  </div>
+  <p role="alert"></p>
+  <div class="actions"><button data-accept>{{ t.accept }}</button><button data-cancel>{{ t.cancel }}</button></div>
+</dialog>
+</template>

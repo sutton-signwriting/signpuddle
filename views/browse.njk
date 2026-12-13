@@ -32,6 +32,8 @@
   </article>
   {% if cid %}
   {% if item.level >= levels.add %}<a href="/{{ locale }}/collections/{{ item.id }}/entries/new">{{ t.newEntry }}</a>{% endif %}
+  <p><a href="/{{ locale }}/collections/{{ item.id }}/tools/signmaker">SignMaker</a>
+    <a href="/{{ locale }}/collections/{{ item.id }}/tools/signtext">SignText</a></p>
   <p><a href="/{{ locale }}/collections/{{ item.id }}/search">{{ t.wordSearch }}</a>
     <a href="/{{ locale }}/collections/{{ item.id }}/search?type=symbol">{{ t.symbolSearch }}</a>
     <a href="/{{ locale }}/collections/{{ item.id }}/search?type=sign">{{ t.signSearch }}</a>

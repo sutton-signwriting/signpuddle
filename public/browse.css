@@ -69,3 +69,20 @@ span:target { background: #ffeb90; color: #171717; outline: 2px solid currentCol
 .frequency :is(th, td) { text-align: start; padding: .4rem clamp(.2rem, 1vw, 1rem); border-bottom: 1px solid #cedce4; }
 .frequency th { overflow-wrap: anywhere; }
 .frequency td:nth-child(n+3) { text-align: end; }
+
+@font-face { font-family: SuttonSignWritingLine; src: url(/assets/fonts/SuttonSignWritingLine.ttf); }
+@font-face { font-family: SuttonSignWritingFill; src: url(/assets/fonts/SuttonSignWritingFill.ttf); }
+dialog { width: min(58rem, 92vw); box-sizing: border-box; border: 1px solid #708999; border-radius: 1rem; color: inherit; overflow-wrap: anywhere; }
+dialog::backdrop { background: #10293899; }
+dialog h2 { margin-top: 0; }
+.workbench { display: grid; grid-template-columns: 16rem minmax(22rem, 1fr); height: 26rem; gap: 1rem; overflow: auto; }
+.actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: end; margin-block: .6rem; }
+.actions button { padding-inline: .75rem; }
+.actions label { flex: none; }
+.actions input[type=number] { width: 5.5rem; }
+dialog [role=alert] { color: #912f20; }
+.actions select { width: auto; }
+.actions [hidden] { display: none; }
+.actions span { display: flex; gap: .4rem; align-items: center; }
+#passage li { border-bottom: 1px solid #cedce4; padding-block: .6rem; align-items: center; }
+#passage ol { padding: 0; }

@@ -1,3 +1,4 @@
+import { inventory } from './signwriting.js';
 import { writing } from './writer.js';
 import { administration } from './admin.js';
 import type { Withdraw } from './administration.js';
@@ -30,6 +31,10 @@ export function createApp(db: Pool, env: NodeJS.ProcessEnv, withdraw: Withdraw =
   });
 
   app.use('/assets', express.static('public'));
+  app.use('/assets/fonts', express.static('node_modules/@sutton-signwriting/font-ttf/font'));
+  app.get('/assets/fsw.mjs', (_req, res) => res.sendFile('node_modules/@sutton-signwriting/core/fsw/fsw.min.mjs', { root: '.' }));
+  const sizes = Object.fromEntries(inventory.map(row => [row.symkey, [row.width, row.height]]));
+  app.get('/assets/symbols.json', (_req, res) => res.json(sizes));
   const auth = configureAuthentication(db, env);
   if (auth) {
     app.use(auth.routes);

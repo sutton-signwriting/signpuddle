@@ -73,6 +73,18 @@ The demo Entry in Jardim has a sign and a passage. Open either preview
 with FSW selected, or select SWU before pasting Unicode. Copy as SWU
 provides selectable text without JavaScript. Preview never saves changes.
 
+With JavaScript enabled, open SignMaker beside a sign field to drag symbols
+onto the grid or enter a symbol key and coordinates. In SignText, use the
+current sign or insert a new one. Accept each sign, then accept the passage
+to update the form. Draft autosave runs on accepted changes. Only Publish
+writes an Entry. The standalone Collection tools also support plain FSW
+preview without signing in to a public Collection.
+
+The checked-in browser bundle uses the modern TypeScript SignMaker web
+components directly. See `vendor/signmaker.mjs` for the upstream revision,
+local adaptations and refresh command. Normal builds need only the lockfile.
+Express serves the fonts, core FSW module and symbol dimensions locally.
+
 The schema owner needs permission to install pg_trgm. Migration 002 seeds
 the ISWA inventory from the pinned font database. The anonymous web role only needs
 the five public views above. Keep the built render-child.js alongside the

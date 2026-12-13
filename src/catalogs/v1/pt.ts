@@ -1,4 +1,15 @@
 export default {
+  accept: 'Aceitar',
+  addSymbol: 'Adicionar símbolo',
+  addSequence: 'Adicionar à sequência',
+  lane: 'Faixa',
+  insertSign: 'Inserir sinal',
+  useSign: 'Usar sinal atual',
+  punctuation: 'Pontuação',
+  moveUp: 'Mover para cima',
+  moveDown: 'Mover para baixo',
+  makerHelp: 'Arraste símbolos para a grelha ou escolha um símbolo e ajuste as coordenadas.',
+
   broadPattern: 'Pesquisa demasiado ampla. Experimente um padrão mais específico.',
   signSearch: 'Pesquisar por sinal',
   fswSign: 'Sinal FSW',

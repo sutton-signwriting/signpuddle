@@ -1,4 +1,15 @@
 export default {
+  accept: 'Accept',
+  addSymbol: 'Add symbol',
+  addSequence: 'Add to sequence',
+  lane: 'Lane',
+  insertSign: 'Insert sign',
+  useSign: 'Use current sign',
+  punctuation: 'Punctuation',
+  moveUp: 'Move up',
+  moveDown: 'Move down',
+  makerHelp: 'Drag symbols to the grid or choose a symbol and adjust its coordinates.',
+
   broadPattern: 'Search too broad. Try a more specific pattern.',
   signSearch: 'Search by sign',
   fswSign: 'FSW sign',

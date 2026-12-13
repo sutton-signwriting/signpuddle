@@ -25,7 +25,7 @@
         <label>{{ t.encoding }}
           <select name="encoding"><option>FSW</option><option{% if active and result.encoding == "SWU" %} selected{% endif %}>SWU</option></select>
         </label>
-        <label>{{ t[field] }}<textarea dir="ltr" name="value" id="input-{{ field }}"
+        <label>{{ t[field] }}<textarea data-compose="{{ field }}" dir="ltr" name="value" id="input-{{ field }}"
           {% if active and result.invalid %}autofocus aria-invalid="true" aria-describedby="error-{{ field }}"{% endif %} required maxlength="4096">{% if active %}{{ result.value }}{% else %}{{ entry[field] }}{% endif %}</textarea></label>
         <button>{{ t.preview }}</button>
         <button name="action" value="copy">{{ t.copy }}</button>
@@ -52,4 +52,5 @@
   </dl>
 </article>
 {% endif %}
+{% if entry %}{% set root = "/" + locale + "/" + collection %}{% include "compose.njk" %}{% endif %}
 {% endblock %}

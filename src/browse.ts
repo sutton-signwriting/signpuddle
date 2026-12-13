@@ -31,6 +31,7 @@ async function entryPage(
 
 export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge) {
   const routes = Router();
+  const toolPath = '/:locale/collections/:cid/tools/:tool';
   const entryPath = '/collections/:cid/entries/:eid';
   const show: RequestHandler = async (req, res, next) => {
     const prefix = locales.find(tag => tag.toLowerCase() === String(req.params.locale).toLowerCase());
@@ -88,7 +89,9 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
       return;
     }
     const collection = cid ? 'collections/' + (isUuid(cid) ? cid : 'missing') : '';
-    const destination = collection + (search ? '/search' + search.query(page) : eid ? '/entries/' + (isUuid(eid) ? eid : 'missing') : query(page));
+    const tool = req.params.tool;
+    if (tool && tool !== 'signmaker' && tool !== 'signtext') return next();
+    const destination = collection + (tool ? '/tools/' + tool : search ? '/search' + search.query(page) : eid ? '/entries/' + (isUuid(eid) ? eid : 'missing') : query(page));
     const switchTo = cid && locales.find(tag => tag === req.query.switch);
     if (!prefix || switchTo) {
       res.vary('Accept-Language').redirect('/' + (switchTo || locale) + '/' + destination);
@@ -102,6 +105,22 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
     }));
     let result;
     try {
+      if (cid && tool) {
+        const [item] = (await findCollection(db, cid, 1, principal?.id)).items;
+        const field = tool === 'signmaker' ? 'sign' : 'signtext';
+        const result = item && req.method === 'POST' ? preview({ ...req.body, field }) : null;
+        const status = !item ? 404 : result?.invalid ? 422 : 200;
+        if (req.accepts('html', 'json') === 'json') {
+          res.status(status).json({ fsw: result && !result.invalid ? result.fsw : null });
+          return;
+        }
+        const image = result && !result.invalid ? await render(field, result.fsw, 'svg') : null;
+        res.status(status).send(templates.render('tool.njk', {
+          ...context, item, collection, destination, field, result, image: image?.toString('base64'),
+          signIn: item && signIn, switches: switches(!item),
+        }));
+        return;
+      }
       if (cid && search) {
         const result = search.type === 'word'
           ? await searchWords(db, cid, search, page, principal?.id)
@@ -162,7 +181,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
   }, show);
   routes.get(['/', '/collections/:cid', '/:locale/', '/:locale/collections/:cid', entryPath, '/:locale' + entryPath], show);
   const parse = urlencoded({ extended: false, limit: '32kb' });
-  routes.post('/:locale' + entryPath + '/preview', (req, res, next) => {
+  routes.get(toolPath, throttle, show);
+  routes.post([toolPath, '/:locale' + entryPath + '/preview'], throttle, (req, res, next) => {
     parse(req, res, error => {
       if (error?.status !== 413) return next(error);
       res.locals.tooLarge = true;

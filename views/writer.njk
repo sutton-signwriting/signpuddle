@@ -55,7 +55,7 @@
   <p class="full">{{ t.entryHelp }} {{ t.termHelp }}</p>
   {% for field, limit in limits %}
   <label class="full">{{ t[field] }}{% if field in ["sign", "signtext"] %} (FSW){% endif %}
-    <textarea name="{{ field }}"{% if invalid == field %} autofocus aria-invalid="true" aria-describedby="invalid-field"{% endif %} maxlength="{{ limit }}" dir="{{ 'ltr' if field in ['sign','signtext'] else 'auto' }}">
+    <textarea name="{{ field }}"{% if field in ["sign","signtext"] %} data-compose="{{ field }}"{% endif %}{% if invalid == field %} autofocus aria-invalid="true" aria-describedby="invalid-field"{% endif %} maxlength="{{ limit }}" dir="{{ 'ltr' if field in ['sign','signtext'] else 'auto' }}">
 {{ payload[field] }}</textarea>
   </label>
   {% endfor %}
@@ -73,4 +73,6 @@
 </form>
 </article>
 <div id="discard"{% if not draft %} hidden{% endif %}>{{ discard() }}</div>
+{% set root = collection %}
+{% include "compose.njk" %}
 {% endblock %}
