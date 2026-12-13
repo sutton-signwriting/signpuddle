@@ -6,6 +6,8 @@
 
 **Status:** resolved
 
+**Model used:** `gpt-6.3-astra` (reasoning effort: high, `-p astra` — security-critical media uploads, MIME sniffing, and public/private visibility enforcement)
+
 **Model tier recommendation:** astra-high
 
 **Spec:** [Media and publication](../../../docs/spec.md#media-and-publication)
