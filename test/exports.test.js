@@ -145,6 +145,11 @@ test('failed builds keep the previous files and a manager can refresh them', asy
   await owner.query('REVOKE SELECT ON active_terms FROM health_probe');
   await owner.query('UPDATE collections SET content_revision=2');
   try { await work(); } finally { await owner.query('GRANT SELECT ON active_terms TO health_probe'); }
+  assert.deepEqual((await owner.query('SELECT status, failure, progress FROM exports')).rows,
+    [{ status: 'queued', failure: 'build', progress: 2 }]);
+  const retry = await owner.query('SELECT extract(epoch FROM available_at-clock_timestamp())::float AS seconds FROM exports');
+  assert.ok(Math.abs(retry.rows[0].seconds - 5) < 0.5);
+  assert.equal(await work(), false);
   assert.deepEqual(await (await fetch(base + 'manifest.json')).json(), previous);
   for (let i = 0; i < 2; i++) {
     assert.equal((await post(collection + '/admin', { action: 'refresh' })).status, 303);
@@ -173,6 +178,87 @@ test('restriction and Entry deletion withdraw all files before returning', async
   assert.deepEqual((await (await fetch(base + 'entries.json')).json()).entries, []);
 });
 
+async function waitForBlockedWorker(client, count = 1) {
+  for (let i = 0; i < 200; i++) {
+    const waiting = await client.query(`SELECT FROM pg_stat_activity
+      WHERE usename='health_probe' AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`);
+    if (waiting.rowCount >= count) return;
+    await client.query('SELECT pg_stat_clear_snapshot(), pg_sleep(0.01)');
+  }
+  assert.fail('worker did not reach the lock');
+}
+
+test('publication rechecks the lease after waiting for the export row lock', async () => {
+  await work();
+  const previous = await readlink(join(root, 'exports/live', cid));
+  await owner.query('UPDATE collections SET content_revision=2');
+  await expireWhileWaiting('SELECT FROM collections FOR UPDATE');
+  assert.equal(await readlink(join(root, 'exports/live', cid)), previous);
+  assert.equal(await work(), true);
+  assert.equal((await (await fetch(base + 'manifest.json')).json()).revision, 2);
+});
+
+async function seedPrivateExport() {
+  assert.equal((await policy(0)).status, 303);
+  await owner.query('INSERT INTO entries(collection_id, sign) SELECT $1,$2 FROM generate_series(1,200)', [cid, sign]);
+}
+
+test('private preparation cannot finish after lease expiry during a lock wait', async () => {
+  await seedPrivateExport();
+  const link = (await post(collection + '/exports/entries.json', {})).headers.get('location');
+  await expireWhileWaiting('LOCK TABLE entries IN ACCESS EXCLUSIVE MODE');
+  assert.equal((await get(link)).status, 202);
+  assert.equal(await work(), true);
+  assert.equal((await (await get(link)).json()).entries.length, 201);
+});
+
+test('a replaced private worker leaves the new owner’s file and download intact', async () => {
+  await seedPrivateExport();
+  const link = (await post(collection + '/exports/entries.json', {})).headers.get('location');
+  const lock = await owner.connect();
+  try {
+    await lock.query('BEGIN; LOCK TABLE entries IN ACCESS EXCLUSIVE MODE');
+    const stale = work();
+    await waitForBlockedWorker(lock);
+    const first = await owner.query('UPDATE exports SET lease_until=clock_timestamp() RETURNING lease');
+    const successor = work();
+    await waitForBlockedWorker(lock, 2);
+    const { rows: [{ lease }] } = await owner.query('SELECT lease FROM exports');
+    assert.notEqual(lease, first.rows[0].lease);
+    await lock.query('COMMIT');
+    await Promise.all([stale, successor]);
+    assert.deepEqual((await owner.query('SELECT status, attempts, private_file, progress, failure FROM exports')).rows,
+      [{ status: 'succeeded', attempts: 2, private_file: lease, progress: 1, failure: null }]);
+    assert.equal((await (await get(link)).json()).entries.length, 201);
+    await assert.rejects(readFile(join(root, 'export-private', first.rows[0].lease)), { code: 'ENOENT' });
+  } finally {
+    await lock.query('ROLLBACK');
+    lock.release();
+  }
+});
+
+async function expireWhileWaiting(lock) {
+  const collectionLock = await owner.connect();
+  const rowLock = await owner.connect();
+  try {
+    await collectionLock.query('BEGIN');
+    await collectionLock.query(lock);
+    const stale = work();
+    await waitForBlockedWorker(collectionLock);
+    await owner.query("UPDATE exports SET lease_until=clock_timestamp()+interval '1 second'");
+    await rowLock.query('BEGIN; SELECT FROM exports FOR UPDATE');
+    await collectionLock.query('COMMIT');
+    await waitForBlockedWorker(rowLock);
+    await rowLock.query('SELECT pg_sleep(1); COMMIT');
+    await stale;
+  } finally {
+    for (const client of [collectionLock, rowLock]) {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  }
+}
+
 test('a worker waiting to switch cannot publish a superseded snapshot', async () => {
   await work();
   await owner.query('UPDATE collections SET content_revision=2');
@@ -181,13 +267,7 @@ test('a worker waiting to switch cannot publish a superseded snapshot', async ()
     await client.query('BEGIN');
     await client.query('SELECT FROM collections WHERE id=$1 FOR UPDATE', [cid]);
     const stale = work();
-    for (let i = 0; ; i++) {
-      const waiting = await client.query(`SELECT FROM pg_stat_activity
-        WHERE usename='health_probe' AND wait_event_type='Lock' AND query LIKE '%FOR UPDATE%'`);
-      if (waiting.rowCount) break;
-      assert.ok(i < 200, 'worker reached publication');
-      await client.query('SELECT pg_stat_clear_snapshot(), pg_sleep(0.01)');
-    }
+    await waitForBlockedWorker(client);
     assert.equal((await (await fetch(base + 'manifest.json')).json()).revision, 1);
     await client.query('UPDATE collections SET content_revision=3; COMMIT');
     await stale;
@@ -217,8 +297,7 @@ test('only current readers can stream private CSV and JSON', async () => {
 });
 
 test('slow private exports require a protected request and recheck policy, access and expiry', async () => {
-  assert.equal((await policy(0)).status, 303);
-  await owner.query('INSERT INTO entries(collection_id, sign) SELECT $1,$2 FROM generate_series(1,200)', [cid, sign]);
+  await seedPrivateExport();
   const path = collection + '/exports/entries.json';
   const prepare = async () => {
     const accepted = await post(path, {});
@@ -331,6 +410,8 @@ test('a failed commit after the switch preserves the last committed generation f
       FOR EACH ROW WHEN (NEW.status='succeeded') EXECUTE FUNCTION interrupt_switch()`);
   try { await work(); } finally { await owner.query('DROP FUNCTION interrupt_switch() CASCADE'); }
   assert.equal((await fetch(base + 'entries.csv')).status, 200);
+  assert.deepEqual((await owner.query('SELECT status, failure, progress FROM exports')).rows,
+    [{ status: 'queued', failure: 'switch', progress: 3 }]);
   await reconcileExports(db, root);
   assert.deepEqual(await (await fetch(base + 'manifest.json')).json(), previous);
 });
@@ -351,9 +432,52 @@ test('failed first builds display a safe manager status and allow retry', async 
   await owner.query('UPDATE exports SET attempts=2');
   await owner.query('REVOKE SELECT ON active_terms FROM health_probe');
   try { await work(); } finally { await owner.query('GRANT SELECT ON active_terms TO health_probe'); }
+  assert.deepEqual((await owner.query('SELECT status, failure, progress FROM exports')).rows,
+    [{ status: 'failed', failure: 'build', progress: 2 }]);
   assert.match(await (await get(collection + '/admin')).text(), /Could not build the files/);
   assert.doesNotMatch(await (await fetch(origin + collection)).text(), /Queued|Could not build the files/);
   assert.equal((await post(collection + '/admin', { action: 'refresh' })).status, 303);
   assert.equal(await work(), true);
   assert.match(await (await get(collection + '/admin')).text(), /Files verified.*3/);
+});
+
+test('an abandoned third publication fails without a fourth attempt and allows manual refresh', async () => {
+  await work();
+  const previous = await readlink(join(root, 'exports/live', cid));
+  await owner.query(`UPDATE collections SET content_revision=2;
+    UPDATE exports SET status='running', attempts=3, lease=gen_random_uuid(), lease_until=clock_timestamp()`);
+  assert.equal(await work(), true);
+  assert.deepEqual((await owner.query('SELECT status, attempts, failure, lease, lease_until FROM exports')).rows,
+    [{ status: 'failed', attempts: 3, failure: 'lease', lease: null, lease_until: null }]);
+  assert.equal(await work(), false);
+  assert.equal(await readlink(join(root, 'exports/live', cid)), previous);
+  assert.equal((await post(collection + '/admin', { action: 'refresh' })).status, 303);
+  assert.equal(await work(), true);
+  assert.equal((await (await fetch(base + 'manifest.json')).json()).revision, 2);
+});
+
+test('a lost heartbeat stops publication before taking the storage lock', async () => {
+  const { DiskMedia } = await import('../dist/media-storage.js');
+  const { setTimeout: delay } = await import('node:timers/promises');
+  await work();
+  const previous = await readlink(join(root, 'exports/live', cid));
+  await owner.query('UPDATE collections SET content_revision=2');
+  const client = await owner.connect();
+  try {
+    await client.query('BEGIN; SELECT FROM collections FOR UPDATE');
+    const stale = work();
+    await waitForBlockedWorker(client);
+    const successor = await owner.query(`UPDATE exports SET lease=gen_random_uuid(), attempts=2, progress=1,
+      lease_until=clock_timestamp()+interval '30 seconds' RETURNING *`);
+    await delay(5500);
+    await new DiskMedia(root).exclusive(cid, async () => {
+      await client.query('COMMIT');
+      assert.equal(await Promise.race([stale, delay(2000, false, { ref: false })]), true);
+    });
+    assert.deepEqual((await owner.query('SELECT * FROM exports')).rows, successor.rows);
+    assert.equal(await readlink(join(root, 'exports/live', cid)), previous);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+  }
 });

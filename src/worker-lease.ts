@@ -93,5 +93,5 @@ export function workerLease({ table, filter, onClaim }: {
     if (!result.rowCount) throw new LeaseLost();
   }
 
-  return { owned, claim, renew, heartbeat, complete, fail, retryStatus };
+  return { owned, lockedOwner: live, claim, renew, heartbeat, complete, fail, retryStatus };
 }

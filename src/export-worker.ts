@@ -10,15 +10,13 @@ import { isUuid } from './collections.js';
 import { checkStorage } from './media-publication.js';
 import { DiskMedia } from './media-storage.js';
 import { transaction } from './transaction.js';
+import { workerLease, LeaseLost, type Claim } from './worker-lease.js';
 
-type Claim = {
-  id: string; collection_id: string; revision: number; lease: string;
-  attempts: number; progress: number; phase?: 'switch';
-};
-type PrivateJob = Claim & { actor_id: string; format: Format; policy_revision: number };
-type PublicJob = Claim & { actor_id: null };
+const queue = workerLease({ table: 'exports', filter: 'true', onClaim: 'failure=NULL' });
+type ExportClaim = Claim & { collection_id: string; revision: number; phase?: 'switch' };
+type PrivateJob = ExportClaim & { actor_id: string; format: Format };
+type PublicJob = ExportClaim & { actor_id: null };
 type Job = PrivateJob | PublicJob;
-const owned = 'id=$1 AND lease=$2 AND lease_until>clock_timestamp()';
 type FileInfo = { size: number; sha256: string };
 
 async function verify(path: string, expected: FileInfo) {
@@ -29,11 +27,12 @@ async function verify(path: string, expected: FileInfo) {
   if (hash.digest('hex') !== expected.sha256) throw Error('Export verification failed');
 }
 
-async function write(path: string, source: AsyncIterable<string> | string[]): Promise<FileInfo> {
+async function write(path: string, source: AsyncIterable<string> | string[], signal: AbortSignal): Promise<FileInfo> {
   const hash = createHash('sha256');
   let size = 0;
   await pipeline(source, async function* (chunks) {
     for await (const chunk of chunks) {
+      signal.throwIfAborted();
       hash.update(chunk);
       size += Buffer.byteLength(chunk);
       yield chunk;
@@ -44,7 +43,7 @@ async function write(path: string, source: AsyncIterable<string> | string[]): Pr
   return { size, sha256 };
 }
 
-async function build(pool: Pool, dir: string, job: PublicJob) {
+async function build(pool: Pool, dir: string, job: PublicJob, signal: AbortSignal) {
   const cid = job.collection_id;
   return transaction(pool, async db => {
     await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
@@ -54,30 +53,31 @@ async function build(pool: Pool, dir: string, job: PublicJob) {
     const files: Record<string, FileInfo> = {};
     for (const format of ['csv', 'json'] as const) {
       const name = 'entries.' + format;
-      files[name] = await write(join(dir, name), entries(db, cid, format));
+      files[name] = await write(join(dir, name), entries(db, cid, format), signal);
       job.progress++;
     }
     const alphabet = await db.query('SELECT FROM public_alphabet WHERE collection_id=$1 LIMIT 1', [cid]);
     for (const kind of ['dictionary', 'alphabet'] as const) {
       if (kind === 'dictionary' ? item.kind !== kind : !alphabet.rowCount) continue;
       const name = kind + '.json';
-      files[name] = await write(join(dir, name), mappings(db, cid, item.language, kind));
+      files[name] = await write(join(dir, name), mappings(db, cid, item.language, kind), signal);
       job.progress++;
     }
     const manifest = { version: 1, collection: cid, revision: job.revision, timestamp: new Date(), files };
-    await write(join(dir, 'manifest.json'), [JSON.stringify(manifest) + '\n']);
+    await write(join(dir, 'manifest.json'), [JSON.stringify(manifest) + '\n'], signal);
     return manifest;
   });
 }
 
-async function publish(pool: Pool, store: DiskMedia, root: string, job: PublicJob) {
+async function publish(pool: Pool, store: DiskMedia, root: string, job: PublicJob, signal: AbortSignal) {
   const cid = job.collection_id;
   const stage = join(root, 'export-stage', job.lease);
   const live = join(root, 'exports/live');
   const generations = join(root, 'exports/generations', cid);
   await mkdir(stage, { recursive: true, mode: 0o700 });
   try {
-    const manifest = await build(pool, stage, job);
+    const manifest = await build(pool, stage, job, signal);
+    signal.throwIfAborted();
     if (!manifest) return;
     job.phase = 'switch';
     await mkdir(live, { recursive: true });
@@ -85,13 +85,12 @@ async function publish(pool: Pool, store: DiskMedia, root: string, job: PublicJo
     await transaction(pool, async db => {
       const current = await db.query(`SELECT id FROM collections WHERE id=$1 AND content_revision=$2
         AND published AND public_level=1 AND archived_at IS NULL FOR UPDATE`, [cid, job.revision]);
+      signal.throwIfAborted();
       if (!current.rowCount) return;
       await store.exclusive(cid, async () => {
         await checkStorage(db, store);
         await chmod(stage, 0o755);
-        const saved = await db.query(`UPDATE exports SET status='succeeded', manifest=$3, generation=lease,
-          progress=$4, lease=NULL, lease_until=NULL WHERE ${owned}`, [job.id, job.lease, manifest, job.progress]);
-        if (!saved.rowCount) return;
+        await queue.complete(db, job, "status='succeeded', generation=lease", { manifest, progress: job.progress });
         await rename(stage, join(generations, job.lease));
         await switchPointer(live, cid, job.lease);
       });
@@ -121,30 +120,34 @@ async function prune(dir: string, generation: string) {
   }
 }
 
-async function prepare(pool: Pool, root: string, job: PrivateJob) {
+async function prepare(pool: Pool, root: string, job: PrivateJob, signal: AbortSignal) {
   const dir = join(root, 'export-private');
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  const access = `SELECT FROM collection_access($1) a JOIN collections c USING(id)
-    WHERE c.id=$2 AND c.content_revision=$3 AND c.policy_revision=$4 AND c.public_level=0 AND a.level>=1`;
-  const args = [job.actor_id, job.collection_id, job.revision, job.policy_revision];
+  const eligible = `expires_at>clock_timestamp() AND EXISTS (
+    SELECT FROM collection_access(exports.actor_id) a JOIN collections c USING(id)
+    WHERE c.id=exports.collection_id AND c.content_revision=exports.revision
+      AND c.policy_revision=exports.policy_revision AND c.public_level=0 AND a.level>=1)`;
+  const args = [job.id, job.lease];
   const path = join(dir, job.lease);
   const info = await transaction(pool, async db => {
     await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    if (!(await db.query(access, args)).rowCount) return;
-    return write(path, entries(db, job.collection_id, job.format));
+    if (!(await db.query(`SELECT FROM exports WHERE ${queue.owned} AND ${eligible}`, args)).rowCount) return;
+    return write(path, entries(db, job.collection_id, job.format), signal);
+  }).catch(async error => {
+    await rm(path, { force: true });
+    throw error;
   });
-  const result = await pool.query(`UPDATE exports SET status='succeeded', manifest=$7,
-    private_file=lease, progress=1, lease=NULL, lease_until=NULL WHERE id=$5 AND lease=$6
-    AND lease_until>clock_timestamp() AND expires_at>now() AND EXISTS (${access}) AND $7::jsonb IS NOT NULL`,
-    [...args, job.id, job.lease, info]);
+  const result = await pool.query(`UPDATE exports SET status='succeeded', manifest=$3,
+    private_file=lease, progress=1, lease=NULL, lease_until=NULL
+    WHERE ${queue.lockedOwner} AND ${eligible} AND $3::jsonb IS NOT NULL`, [...args, info]);
   if (!result.rowCount) {
     await rm(path, { force: true });
-    await pool.query(`DELETE FROM exports WHERE ${owned}`, [job.id, job.lease]);
+    await pool.query(`DELETE FROM exports WHERE ${queue.lockedOwner}`, args);
   }
 }
 
 async function expire(pool: Pool, root: string) {
-  const { rows } = await pool.query('DELETE FROM exports WHERE expires_at<=now() RETURNING private_file');
+  const { rows } = await pool.query('DELETE FROM exports WHERE expires_at<=clock_timestamp() RETURNING private_file');
   for (const row of rows) {
     if (row.private_file) await rm(join(root, 'export-private', row.private_file), { force: true });
   }
@@ -156,33 +159,35 @@ export function exportWorker(pool: Pool, root: string) {
     await checkStorage(pool, store);
     await expire(pool, root);
     await pool.query('UPDATE media_installation SET exports_enabled=true WHERE NOT exports_enabled');
-    const { rows: [job] } = await pool.query<Job>(`UPDATE exports SET status='running', attempts=attempts+1, progress=0, failure=NULL,
-      lease=gen_random_uuid(), lease_until=clock_timestamp()+interval '30 seconds'
-      WHERE id=(SELECT id FROM exports WHERE (status='queued' AND available_at<=now())
-        OR (status='running' AND lease_until<=now()) ORDER BY available_at FOR UPDATE SKIP LOCKED LIMIT 1)
-      RETURNING *`);
+    const job = await queue.claim<Job>(pool);
     if (!job) return false;
-    if (job.attempts > 3) {
-      await pool.query(`UPDATE exports SET status='failed', failure='lease', lease=NULL, lease_until=NULL
-        WHERE ${owned}`, [job.id, job.lease]);
-      return true;
-    }
-    const heartbeat = setInterval(() => {
-      pool.query(`UPDATE exports SET progress=$3, lease_until=clock_timestamp()+interval '30 seconds'
-        WHERE ${owned}`, [job.id, job.lease, job.progress]).catch(() => {});
-    }, 5000);
     try {
-      if (job.actor_id !== null) await prepare(pool, root, job);
-      else await publish(pool, store, root, job);
-    } catch {
-      await pool.query(`UPDATE exports SET status=CASE WHEN attempts>=3 THEN 'failed' ELSE 'queued' END,
-        progress=$3, failure=$4, available_at=now()+make_interval(secs=>attempts*5), lease=NULL, lease_until=NULL
-        WHERE ${owned}`, [job.id, job.lease, job.progress, job.phase ?? 'build']);
-    } finally {
-      clearInterval(heartbeat);
+      if (job.exhausted) {
+        await queue.fail(pool, job, { status: 'failed', fields: { failure: 'lease' } });
+        return true;
+      }
+      await processExport(pool, store, root, job);
+    } catch (error) {
+      if (!(error instanceof LeaseLost)) throw error;
     }
     return true;
   };
+}
+
+async function processExport(pool: Pool, store: DiskMedia, root: string, job: Job) {
+  const heartbeat = queue.heartbeat(pool, job);
+  try {
+    if (job.actor_id !== null) await prepare(pool, root, job, heartbeat.signal);
+    else await publish(pool, store, root, job, heartbeat.signal);
+  } catch (error) {
+    if (error instanceof LeaseLost) throw error;
+    await queue.fail(pool, job, {
+      status: queue.retryStatus(job, 'failed'),
+      fields: { progress: job.progress, failure: job.phase ?? 'build' },
+    });
+  } finally {
+    heartbeat.stop();
+  }
 }
 
 async function inventory(path: string) {

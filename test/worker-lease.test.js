@@ -189,3 +189,56 @@ test('a heartbeat signals lost ownership and stops renewing', async () => {
     heartbeat.stop();
   }
 });
+
+test('exports skip locks, renew progress and fence a replaced attempt through retry exhaustion', async () => {
+  const exports = workerLease({ table: 'exports', filter: 'true', onClaim: 'failure=NULL' });
+  await db.query(`CREATE TABLE exports (
+    id text PRIMARY KEY, status text DEFAULT 'queued', attempts int DEFAULT 0,
+    progress int DEFAULT 2, failure text DEFAULT 'build', lease uuid, lease_until timestamptz,
+    available_at timestamptz DEFAULT clock_timestamp());
+    INSERT INTO exports(id,available_at) VALUES ('locked',now()-interval '1 day'), ('ready',now())`);
+  const state = async () => (await db.query("SELECT * FROM exports WHERE id='ready'")).rows[0];
+  await other.query("BEGIN; SELECT FROM exports WHERE id='locked' FOR UPDATE");
+  let first;
+  try {
+    first = await exports.claim(db);
+    assert.equal(first.id, 'ready');
+    assert.equal(first.progress, 0);
+    assert.equal(first.failure, null);
+    assert.equal(await exports.claim(db), undefined);
+  } finally {
+    await other.query('ROLLBACK');
+  }
+  await db.query("DELETE FROM exports WHERE id='locked'");
+  const heartbeat = exports.heartbeat(db, first);
+  try {
+    first.progress = 2;
+    await delay(5500);
+    const live = await state();
+    assert.equal(live.progress, 2);
+    assert.ok(live.lease_until - first.lease_until >= 4700);
+  } finally {
+    heartbeat.stop();
+  }
+  await db.query('UPDATE exports SET lease_until=clock_timestamp()');
+  const winners = (await Promise.all([exports.claim(db), exports.claim(other)])).filter(Boolean);
+  assert.equal(winners.length, 1);
+  const [next] = winners;
+  assert.notEqual(next.lease, first.lease);
+  assert.equal(next.attempts, 2);
+  const saved = await state();
+  await assert.rejects(exports.renew(db, first), LeaseLost);
+  await assert.rejects(exports.complete(db, first, "status='succeeded'"), LeaseLost);
+  await assert.rejects(exports.fail(db, first, { status: 'queued' }), LeaseLost);
+  assert.deepEqual(await state(), saved);
+  await exports.fail(db, next, { status: exports.retryStatus(next, 'failed') });
+  const retry = await db.query('SELECT extract(epoch FROM available_at-clock_timestamp())::float AS seconds FROM exports');
+  assert.ok(Math.abs(retry.rows[0].seconds - 10) < 0.5);
+  assert.equal(await exports.claim(other), undefined);
+  await db.query('UPDATE exports SET available_at=clock_timestamp()');
+  const third = await exports.claim(other);
+  assert.equal(third.exhausted, false);
+  await exports.fail(db, third, { status: exports.retryStatus(third, 'failed') });
+  assert.equal((await state()).status, 'failed');
+  assert.equal(await exports.claim(db), undefined);
+});
