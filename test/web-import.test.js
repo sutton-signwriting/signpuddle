@@ -71,13 +71,22 @@ async function upload(bytes = input, options = {}) {
 test('admin submits once and receives a private status link even with the worker offline', async () => {
   assert.ok((await page(collection + '/admin')).includes(path));
   const form = controls(await page(path));
-  const ack = await upload(input, form);
+  const [ack, retry] = await Promise.all([upload(input, form), upload(input, form)]);
   assert.equal(ack.status, 202);
   const job = ack.headers.get('location');
   assert.ok(job.startsWith(path + '/'));
   assert.ok((await ack.text()).includes('href="' + job + '"'));
-  assert.equal((await upload(input, form)).headers.get('location'), job);
+  assert.equal(retry.status, 202);
+  assert.equal(retry.headers.get('location'), job);
   assert.equal((await upload(input + ' ', form)).status, 409);
+  assert.equal((await upload(input, { ...form, encoding: 'SWU' })).status, 409);
+  assert.equal((await upload(input, { ...form, format: 'csv' })).status, 409);
+  assert.equal((await upload(input, { ...form, mode: 'update' })).status, 409);
+  const id = job.split('/').at(-1);
+  assert.deepEqual((await owner.query('SELECT id FROM jobs')).rows, [{ id }]);
+  const chunks = await owner.query('SELECT job_id, data FROM import_inputs ORDER BY ordinal');
+  assert.ok(chunks.rows.every(row => row.job_id === id));
+  assert.equal(Buffer.concat(chunks.rows.map(row => row.data)).toString(), input);
   assert.equal((await get(job)).headers.get('cache-control'), 'private, no-store');
   assert.match(await page(job), /Queued/);
   assert.equal((await fetch(origin + job)).status, 404);
@@ -374,14 +383,83 @@ test('temporary failure to read an input is retried, never blamed on the uploade
   assert.match(await page(job), /Queued/);
 });
 
-test('admin authority is rechecked after streaming and before enqueue', async t => {
-  // Simulate a demotion between the initial HTTP check and the queue insert.
+async function duringUpload(change) {
+  // Pause the first chunk after the route has read the administrator's policy.
+  await owner.query('BEGIN; LOCK TABLE import_inputs IN SHARE MODE');
+  const pending = upload();
+  try {
+    for (let attempt = 0; ; attempt++) {
+      const waiting = await owner.query(`SELECT FROM pg_locks
+        WHERE relation='import_inputs'::regclass AND NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`);
+      if (waiting.rowCount) break;
+      assert.ok(attempt < 200, 'Expected a private chunk waiting to be inserted');
+      await delay(10);
+    }
+    await owner.query('SELECT id FROM partner_sessions FOR UPDATE NOWAIT');
+    await owner.query('SELECT id FROM collections FOR UPDATE NOWAIT');
+    await owner.query(change);
+    await owner.query('COMMIT');
+  } catch (error) {
+    await owner.query('ROLLBACK');
+    await pending;
+    throw error;
+  }
+  return pending;
+}
+
+for (const [reason, change, status] of [
+  ['policy drift', 'UPDATE collections SET policy_revision=policy_revision+1', 409],
+  ['a changed Site Grant requirement', 'UPDATE collections SET require_site_grant=true', 409],
+  ['visible demotion', 'UPDATE collection_grants SET level=1', 403],
+  ['loss of private access', 'DELETE FROM collection_grants', 404],
+  ['session expiry', "UPDATE partner_sessions SET last_activity=now()-interval '3 hours'", 401],
+]) {
+  test(reason + ' during upload leaves no input or job', async () => {
+    const response = await duringUpload(change);
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get('location'), null);
+    assert.equal((await owner.query('SELECT FROM import_inputs')).rowCount, 0);
+    assert.equal((await owner.query('SELECT FROM jobs')).rowCount, 0);
+  });
+}
+
+test('upload needs only ordinary admin access and does not pin content before preview', async () => {
+  await owner.query(`UPDATE collections SET require_site_grant=true;
+    UPDATE partner_sessions SET recent_auth_time=now()-interval '16 minutes'`);
+  const response = await duringUpload('UPDATE collections SET content_revision=content_revision+1');
+  assert.equal(response.status, 202);
+  assert.match(await page(response.headers.get('location')), /Queued/);
+});
+
+test('session closure at the final adapter check rolls back the inserted job and input', async t => {
   await owner.query(`
-    CREATE FUNCTION demote_uploader() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
-    BEGIN UPDATE collection_grants SET level=1; RETURN NULL; END $$;
-    CREATE TRIGGER demote_uploader AFTER INSERT ON import_inputs FOR EACH STATEMENT EXECUTE FUNCTION demote_uploader()`);
-  t.after(() => owner.query('DROP FUNCTION demote_uploader() CASCADE'));
-  assert.equal((await upload()).status, 403);
+    CREATE FUNCTION close_uploader() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+    BEGIN
+      UPDATE partner_session_status SET closing_at=clock_timestamp() WHERE session_id=NEW.session_id;
+      RETURN NEW;
+    END $$;
+    CREATE TRIGGER close_uploader AFTER INSERT ON jobs FOR EACH ROW EXECUTE FUNCTION close_uploader()`);
+  t.after(() => owner.query('DROP FUNCTION close_uploader() CASCADE'));
+  const response = await upload();
+  assert.equal(response.status, 401);
+  assert.equal(response.headers.get('location'), null);
+  assert.equal((await owner.query('SELECT FROM import_inputs')).rowCount, 0);
+  assert.equal((await owner.query('SELECT FROM jobs')).rowCount, 0);
+});
+
+test('a failed queue insert rolls back the upload and permits retry with the same key', async () => {
+  const form = controls(await page(path));
+  await owner.query('REVOKE INSERT ON jobs FROM health_probe');
+  try {
+    const response = await upload(input, form);
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('location'), null);
+    assert.equal((await owner.query('SELECT FROM import_inputs')).rowCount, 0);
+    assert.equal((await owner.query('SELECT FROM jobs')).rowCount, 0);
+  } finally {
+    await owner.query('GRANT INSERT ON jobs TO health_probe');
+  }
+  assert.equal((await upload(input, form)).status, 202);
 });
 
 test('a silent return to the upload form never extends idle time', async () => {

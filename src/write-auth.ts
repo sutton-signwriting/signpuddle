@@ -2,15 +2,16 @@ import type { PoolClient } from 'pg';
 import { AdminError, type CollectionPolicySnapshot, loadPolicy, requireLevel } from './administration.js';
 import type { Target } from './drafts.js';
 import { covers, levels } from './policy.js';
-import type { Actor, Authority, SessionStore } from './session-store.js';
+import type { Actor, Authority, Change, SessionStore } from './session-store.js';
 
 export type EntryTarget = Target & { mid?: string };
 type Context = { db: PoolClient; item: CollectionPolicySnapshot; authority: Authority };
 
 type Access =
   | { target: EntryTarget; role: 'manage'; previous: CollectionPolicySnapshot; revision?: never }
-  | { target: EntryTarget; role: 'add' | 'edit'; previous?: CollectionPolicySnapshot; revision?: never; privileged?: false }
+  | { target: EntryTarget; role: 'add' | 'edit'; previous?: CollectionPolicySnapshot; revision?: never; privileged?: false; client?: PoolClient }
   | { target: EntryTarget; role: 'edit'; previous: CollectionPolicySnapshot; revision?: never; privileged: true }
+  | { target?: never; role: 'admin'; upload: true; previous: CollectionPolicySnapshot; revision?: never; client?: PoolClient }
   | { target?: never; role: 'manage' | 'admin' | 'recover'; previous: CollectionPolicySnapshot | undefined; revision: string };
 
 // Preparation may lock and verify rows. Leave mutations and withdrawal to commit.
@@ -23,11 +24,11 @@ type PreparedWrite<T, Prepared> = Access & {
 };
 
 function checkPolicy(previous: CollectionPolicySnapshot, item: CollectionPolicySnapshot,
-  authority: Authority, role: Access['role'], revision?: string) {
+  authority: Authority, siteRole?: Exclude<Access['role'], 'recover'>, revision?: string) {
   if (previous.id !== item.id || (revision !== undefined && String(item.policy_revision) !== revision) ||
       item.policy_revision !== previous.policy_revision || item.require_site_grant !== previous.require_site_grant ||
       item.country !== previous.country || item.region !== previous.region) throw new AdminError(409);
-  if (role !== 'recover' && item.require_site_grant && !covers(authority.grants, role, item)) throw new AdminError(403);
+  if (siteRole && item.require_site_grant && !covers(authority.grants, siteRole, item)) throw new AdminError(403);
 }
 
 async function lockCollection(db: PoolClient, actor: string, cid: string, role: Access['role'], target?: EntryTarget) {
@@ -63,21 +64,29 @@ export function preflightCollection<T>(sessions: SessionStore, actor: Actor, tar
   });
 }
 
+function writeCheck(write: Access) {
+  // Staging an import needs local admin. Approval and application check fresh Site Grants.
+  if (write.role === 'admin' && 'upload' in write && write.upload) return 'ordinary';
+  if ((write.role === 'add' || write.role === 'edit') && !write.privileged) {
+    return write.previous?.require_site_grant ? 'site' : 'ordinary';
+  }
+  return 'privileged';
+}
+
 export function writeCollection<T>(sessions: SessionStore, actor: Actor, write: DirectWrite<T>): Promise<T>;
 export function writeCollection<T, P>(sessions: SessionStore, actor: Actor, write: PreparedWrite<T, P>): Promise<T>;
-export function writeCollection<T, P>(sessions: SessionStore, actor: Actor, write: DirectWrite<T> | PreparedWrite<T, P>) {
+export async function writeCollection<T, P>(sessions: SessionStore, actor: Actor, write: DirectWrite<T> | PreparedWrite<T, P>) {
   const { target, previous, revision, role } = write;
-  const check = (role === 'add' || role === 'edit') && !write.privileged
-    ? previous?.require_site_grant ? 'site' : 'ordinary'
-    : 'privileged';
-  return sessions.write(actor, check, async (db, authority, recheck) => {
+  const check = writeCheck(write);
+  const change: Change<T> = async (db, authority, recheck) => {
     // Even an absent recovery target goes through the fresh session check.
     if (role === 'recover' && !authority.canCreateAndRecover) throw new AdminError(404);
     if (target && target.owner !== actor.id) throw new AdminError(403);
     const cid = target?.cid ?? previous?.id;
     if (!cid) throw new AdminError(404);
     const item = await lockCollection(db, actor.id, cid, role, target);
-    if (previous) checkPolicy(previous, item, authority, role, revision);
+    const siteRole = check === 'ordinary' || role === 'recover' ? undefined : role;
+    if (previous) checkPolicy(previous, item, authority, siteRole, revision);
     const ctx = { db, item, authority };
     if (!write.prepare) {
       await recheck();
@@ -89,5 +98,10 @@ export function writeCollection<T, P>(sessions: SessionStore, actor: Actor, writ
       return write.commit({ ...ctx, prepared });
     };
     return write.withLock ? write.withLock(commit) : commit();
-  });
+  };
+  if ('client' in write && write.client) {
+    if (check !== 'ordinary') throw new Error('Only ordinary writes accept a caller transaction');
+    return sessions.write(actor, check, change, write.client);
+  }
+  return sessions.write(actor, check, change);
 }

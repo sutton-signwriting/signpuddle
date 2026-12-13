@@ -28,7 +28,7 @@ class ControlledSessions extends SessionStore {
   events = [];
   check = 'privileged';
 
-  write(who, check, change) {
+  write(who, check, change, supplied) {
     assert.deepEqual(who, actor);
     assert.equal(check, this.check);
     return this.transaction(async client => {
@@ -38,7 +38,7 @@ class ControlledSessions extends SessionStore {
         this.events.push('recheck');
         if (this.expired) throw this.expired;
       });
-    });
+    }, supplied);
   }
 }
 
@@ -86,6 +86,85 @@ test('an unpinned content change reaches preparation and commit on the session c
   });
   assert.deepEqual(sessions.events, ['prepare', 'recheck', 'commit']);
   assert.equal(result, 7);
+});
+
+test('only the upload caller can commit or roll back the private input and job together', async () => {
+  sessions.check = 'ordinary';
+  const client = await db.connect();
+  const counts = async connection => (await connection.query(`SELECT
+    (SELECT count(*)::int FROM import_inputs) AS chunks,
+    (SELECT count(*)::int FROM jobs) AS jobs`)).rows[0];
+  const empty = { chunks: 0, jobs: 0 };
+  const complete = { chunks: 1, jobs: 1 };
+  try {
+    for (const finish of ['ROLLBACK', 'COMMIT']) {
+      const id = randomUUID();
+      await client.query('BEGIN');
+      await client.query('INSERT INTO import_inputs VALUES ($1,0,$2)', [id, Buffer.from('[]')]);
+      await writeCollection(sessions, actor, {
+        role: 'admin', upload: true, previous, client,
+        async prepare({ db }) {
+          assert.equal(db, client);
+          assert.deepEqual(await counts(db), { chunks: 1, jobs: 0 });
+          sessions.events.push('prepare');
+        },
+        async commit({ db }) {
+          assert.equal(db, client);
+          assert.equal(sessions.client, client);
+          sessions.events.push('commit');
+          await db.query(`INSERT INTO jobs
+            (id,collection_id,actor_id,session_id,request_key,mode,encoding,format,input_digest)
+            VALUES ($1,$2,$3,$4,$5,'create','FSW','json','synthetic')`,
+            [id, cid, actor.id, actor.sessionId, randomUUID()]);
+        },
+      });
+      assert.deepEqual(sessions.events.splice(0), ['prepare', 'recheck', 'commit']);
+      assert.deepEqual(await counts(client), complete);
+      assert.deepEqual(await counts(db), empty);
+      await client.query(finish);
+      assert.deepEqual(await counts(db), finish === 'COMMIT' ? complete : empty);
+    }
+  } finally {
+    client.release(true);
+  }
+});
+
+test('expiry at upload recheck skips enqueue and leaves the caller in control of rollback', async () => {
+  sessions.check = 'ordinary';
+  sessions.expired = new SessionEnded();
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('INSERT INTO import_inputs VALUES ($1,0,$2)', [randomUUID(), Buffer.from('[]')]);
+    await assert.rejects(writeCollection(sessions, actor, {
+      role: 'admin', upload: true, previous, client,
+      async commit() { assert.fail('Expired upload reached enqueue'); },
+    }), SessionEnded);
+    assert.deepEqual(sessions.events, ['recheck']);
+    assert.equal((await client.query('SELECT FROM import_inputs')).rowCount, 1);
+    assert.equal((await db.query('SELECT FROM import_inputs')).rowCount, 0);
+    await client.query('ROLLBACK');
+    assert.equal((await client.query('SELECT FROM import_inputs')).rowCount, 0);
+  } finally {
+    client.release(true);
+  }
+});
+
+test('privileged and Site Grant writes reject a caller transaction before authorization', async () => {
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    await assert.rejects(write({ client }), /ordinary/);
+    sessions.check = 'site';
+    await assert.rejects(write({
+      client, role: 'add', target: { cid, owner: actor.id },
+      previous: { ...previous, require_site_grant: true },
+    }), /ordinary/);
+    assert.deepEqual(sessions.events, []);
+    await client.query('ROLLBACK');
+  } finally {
+    client.release();
+  }
 });
 
 function whileBlocked(options, change) {

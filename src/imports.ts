@@ -72,7 +72,7 @@ export function imports(db: Pool, login: { origin: string; issuer?: string }, se
       if (item?.level !== levels.admin) return fail(!id && item?.level ? 403 : 404);
       const view = { ...context, signedIn: true, item, csrf, path };
       if (write && !id) {
-        const location = path + '/' + await enqueue(db, sessions, req, item.id, actor, csrf);
+        const location = path + '/' + await enqueue(db, sessions, req, item, actor, csrf);
         return res.status(202).location(location).send(templates.render('imports.njk', { ...view, location }));
       }
       if (!id) return res.send(templates.render('imports.njk', { ...view, key: randomUUID() }));
