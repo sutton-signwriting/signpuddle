@@ -8,7 +8,7 @@ const nexus = new Map([
   ['https://test.signpuddle.org', { issuer: 'https://login-test.signwriting.org', clientId: 'signpuddle-test', logoutPort: 3101 }],
 ]);
 
-function httpsOrigin(value: string | undefined): value is string {
+export function httpsOrigin(value: string | undefined): value is string {
   return !!value && value.startsWith('https://') && URL.canParse(value) && new URL(value).origin === value;
 }
 

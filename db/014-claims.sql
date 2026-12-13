@@ -30,7 +30,8 @@ ALTER TABLE audit_events DROP CONSTRAINT audit_events_check,
   );
 
 CREATE TABLE claim_reviews (
-  delivery_digest bytea PRIMARY KEY CHECK (octet_length(delivery_digest)=32),
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  delivery_digest bytea NOT NULL UNIQUE CHECK (octet_length(delivery_digest)=32),
   reason text NOT NULL,
   binding_id uuid REFERENCES claim_bindings,
   received_at timestamptz NOT NULL DEFAULT clock_timestamp()

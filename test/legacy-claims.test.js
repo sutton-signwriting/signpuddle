@@ -42,8 +42,8 @@ beforeEach(async () => {
 
 function sign(fields = {}) {
   return new SignJWT({ iss: issuer, aud: audience, sub, source: 'sp20', verified: true,
-    username: 'Secret', evidence: 'proof-18', iat: Math.floor(Date.now()/1000),
-    exp: Math.floor(Date.now()/1000) + 120, ...fields })
+    username: 'Secret', evidence: 'proof-18', iat: Math.floor(Date.now() / 1000),
+    exp: Math.floor(Date.now() / 1000) + 120, ...fields })
     .setProtectedHeader({ alg: 'RS256', typ: 'sp20-claim+jwt' }).sign(keys.privateKey);
 }
 
@@ -79,7 +79,7 @@ test('invalid proof is quarantined without storing the delivery or granting acce
   const token = await sign();
   const [header, , signature] = token.split('.');
   const altered = (await sign({ username: 'secret' })).split('.')[1];
-  const invalid = [`${header}.${altered}.${signature}`, 'untrusted',
+  const invalid = [null, undefined, { verified: true }, `${header}.${altered}.${signature}`, 'untrusted',
     ...await Promise.all([{ verified: false }, { verified: undefined }, { iss: other },
       { aud: 'other' }, { aud: [audience, 'other'] }, { source: 'sp21' }, { exp: 1 },
       { sub: 'bad' }, { evidence: '' }, { username: 'Secret\0' }, { username: '\ud800' }].map(sign))];
@@ -106,7 +106,7 @@ test('duplicate deliveries serialize and a different owner or reused proof stays
 
 test('backfill after import resolves earlier claims, combining multiple names only within the intended Collection', async t => {
   const { run } = await snapshot(t);
-  await owner.query('DELETE FROM principals');
+  await owner.query('DELETE FROM principals WHERE issuer=$1', [issuer]);
   await claims.deliver(await sign());
   await claims.deliver(await sign({ username: 'secret', evidence: 'proof-19' }));
   await claims.deliver(await sign({ username: ' Secret ', evidence: 'proof-20' }));
@@ -117,6 +117,7 @@ test('backfill after import resolves earlier claims, combining multiple names on
   await claims.backfill();
   await claims.backfill();
   assert.deepEqual(await access(), [5, 4]);
+  assert.deepEqual(await access(other), [0, 0]);
   assert.equal((await owner.query("SELECT * FROM audit_events WHERE action='legacy-claim'")).rowCount, 3);
 });
 
@@ -176,4 +177,22 @@ test('audit failure rolls back the binding and all matching Collections so a ret
   assert.equal((await owner.query('SELECT * FROM claim_bindings')).rowCount, 0);
   await claims.deliver(token);
   assert.deepEqual(await access(), [3, 2]);
+});
+
+test('the claim consumer refuses a standalone local account namespace', async () => {
+  const { rows: [installation] } = await owner.query('SELECT issuer FROM local_installation');
+  assert.throws(() => legacyClaims(pool, { issuer: installation.issuer, audience, key: keys.publicKey }));
+});
+
+test('a fresh signature is required for backdated evidence even before JWT expiry', async t => {
+  const { run } = await snapshot(t);
+  await run('--apply');
+  const now = Math.floor(Date.now() / 1000);
+  t.mock.timers.enable({ apis: ['Date'], now: now * 1000 });
+  const token = await sign({ exp: now + 600 });
+  t.mock.timers.tick(121_000);
+  assert.equal(await claims.deliver(token), 'review');
+  assert.deepEqual(await access(), [0, 0]);
+  assert.equal(await claims.deliver(await sign({ iat: now + 1 })), 'accepted');
+  assert.deepEqual(await access(), [3, 0]);
 });

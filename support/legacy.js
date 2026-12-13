@@ -25,12 +25,14 @@ export async function legacySnapshot(t, url, ...numbers) {
     CREATE TABLE puddleuser(puddle,user,security);
     CREATE TABLE messages(ui,locale,key,message,reviewed);
   `);
-  for (const n of numbers) source.exec(`
-    INSERT INTO collections VALUES (${n},'Invented ${n}','Sample','dictionary','📘','Libras','BR','BR-SP',1,2);
-    INSERT INTO entries VALUES (${n},9,'AS10011L520x520S10000490x490','R520x520S10011490x490',
-      'Private phrase','Book','Detail','Imaginary author','2010-01-01T12:00:00Z','2011-02-03T12:00:00Z');
-    INSERT INTO terms VALUES (${n},9,2,'Flower','en'),(${n},9,1,'Flôr','pt');
-  `);
+  for (const n of numbers) {
+    const sgn = BigInt(n);
+    source.prepare("INSERT INTO collections VALUES (?,?,'Sample','dictionary','📘','Libras','BR','BR-SP',1,2)")
+      .run(sgn, `Invented ${n}`);
+    source.prepare(`INSERT INTO entries VALUES (?,9,'AS10011L520x520S10000490x490','R520x520S10011490x490',
+      'Private phrase','Book','Detail','Imaginary author','2010-01-01T12:00:00Z','2011-02-03T12:00:00Z')`).run(sgn);
+    source.prepare("INSERT INTO terms VALUES (?,9,2,'Flower','en'),(?,9,1,'Flôr','pt')").run(sgn, sgn);
+  }
   const env = { DATABASE_URL: url, MEDIA_ROOT: root, PATH: process.env.PATH };
   async function run(mode, sgn, code = 0) {
     const args = ['dist/signpuddle-import.js', mode, '--snapshot', file];

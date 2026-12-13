@@ -1,3 +1,4 @@
+import { transaction } from './transaction.js';
 import { createHash } from 'node:crypto';
 import { parseCookie } from 'cookie';
 import type { Request } from 'express';
@@ -65,18 +66,7 @@ export abstract class SessionStore {
     return value && digest('session:' + value).toString('base64url');
   }
 
-  protected async transaction<T>(operation: (db: PoolClient) => Promise<T>) {
-    const db = await this.db.connect();
-    try {
-      await db.query('BEGIN');
-      const result = await operation(db);
-      await db.query('COMMIT');
-      return result;
-    } catch (error) {
-      await db.query('ROLLBACK');
-      throw error;
-    } finally {
-      db.release();
-    }
+  protected transaction<T>(operation: (db: PoolClient) => Promise<T>) {
+    return transaction(this.db, operation);
   }
 }

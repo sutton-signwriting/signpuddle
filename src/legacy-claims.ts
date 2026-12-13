@@ -1,8 +1,10 @@
+import { transaction } from './transaction.js';
 import { createHash } from 'node:crypto';
 import { errors, jwtVerify } from 'jose';
 import type { Pool, PoolClient } from 'pg';
 import { digest } from './legacy-report.js';
 import { isUuid } from './collections.js';
+import { httpsOrigin } from './login.js';
 
 type Registration = { issuer: string; audience: string; key: CryptoKey };
 type Binding = { id: string; principal_id: string; username: string; evidence: string };
@@ -47,7 +49,7 @@ async function resolve(db: PoolClient, binding: Binding) {
 }
 
 async function verify(token: string, { key, issuer, audience }: Registration) {
-  if (typeof token !== 'string' || token.length > 8192) return;
+  if (token.length > 8192) return;
   try {
     const { payload } = await jwtVerify(token, key, {
       algorithms: ['RS256'], typ: 'sp20-claim+jwt', issuer, audience,
@@ -64,31 +66,18 @@ async function verify(token: string, { key, issuer, audience }: Registration) {
   }
 }
 
-async function review(db: Pool | PoolClient, token: string, reason: string, binding?: string) {
-  const digest = createHash('sha256').update(token).digest();
+async function review(db: Pool | PoolClient, token: unknown, reason: 'invalid' | 'conflict', binding?: string) {
+  const fingerprint = typeof token === 'string'
+    ? createHash('sha256').update(token).digest()
+    : digest([typeof token, token]);
   await db.query(`INSERT INTO claim_reviews(delivery_digest,reason,binding_id)
-    VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [digest, reason, binding]);
+    VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [fingerprint, reason, binding]);
   return 'review';
 }
 
-async function transaction<T>(pool: Pool, run: (db: PoolClient) => Promise<T>) {
-  const db = await pool.connect();
-  try {
-    await db.query('BEGIN');
-    const result = await run(db);
-    await db.query('COMMIT');
-    return result;
-  } catch (error) {
-    await db.query('ROLLBACK');
-    throw error;
-  } finally {
-    db.release();
-  }
-}
-
 // Called only by the synthetic provider. No HTTP route, CLI or runtime registration.
-export function legacyClaims(pool: Pool, registration: Registration) {
-  const { issuer } = registration;
+export function legacyClaims(pool: Pool, { issuer, audience, key }: Registration) {
+  if (!httpsOrigin(issuer) || !audience.trim()) throw Error('Invalid claim registration');
   return {
     async backfill() {
       const { rows } = await pool.query<Binding>(`SELECT b.* FROM claim_bindings b WHERE issuer=$1 AND EXISTS (
@@ -96,8 +85,9 @@ export function legacyClaims(pool: Pool, registration: Registration) {
       ) ORDER BY b.id`, [issuer]);
       for (const binding of rows) await transaction(pool, db => resolve(db, binding));
     },
-    async deliver(token: string) {
-      const claim = await verify(token, registration);
+    async deliver(token: unknown) {
+      if (typeof token !== 'string') return review(pool, token, 'invalid');
+      const claim = await verify(token, { issuer, audience, key });
       if (!claim) return review(pool, token, 'invalid');
       const { sub, username, evidence } = claim;
       return transaction(pool, async db => {
