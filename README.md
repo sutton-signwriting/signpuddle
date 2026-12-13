@@ -528,6 +528,36 @@ on Node 22.13+ or newer LTS with FFmpeg and util-linux. Load the operator
 PostgreSQL statement and parameter logging disabled for this operation.
 Use invented data only in development, staging, tests and ticket evidence.
 
+To prepare the six-table export from a frozen, read-only `sp20/data` tree,
+run the converter after `npm run build`. Use a dedicated private output
+directory outside the source tree. The command replaces the SQLite file
+and prints JSON counts.
+
+```sh
+npm run --silent signpuddle-snapshot -- --sp20-data "$DATA" --out "$SNAPSHOT" --sgn 4 --ui 1
+```
+
+Use comma-separated IDs for `--sgn` and optional `--ui`, or `--all` for
+all numbered sign and UI files. Supported files in `sgn/<N>/<sid>.<ext>`
+go into the adjacent `media/` tree. `--attachments-dir DIR` also copies
+that layout under DIR. Use a fresh directory per export to avoid stale media.
+Embedded renderings are ignored. The importer verifies the media bytes.
+
+Review metadata before use. Collections default to private dictionaries,
+with country from the country attribute or ISO name suffix (fallback US)
+and language from the file (fallback ASL for 4, und otherwise). The first
+single FSW term supplies sign, passages supply signtext, and video text
+goes in detail. Missing dates use the other date or the Unix epoch.
+Invalid Entries including those without canonical FSW stop conversion.
+UI files need a supported locale (UI 1 defaults to en), a v1 key in
+`key` or the first term, and a message in text or the next term. Only
+reviewed messages (`reviewed="1"`) or exact approved translations are
+included. Check stderr for skipped messages.
+
+By default `puddleuser` is empty. Only for authorized migrations,
+`--include-users` reads selected username grants from `$DATA/security.db`
+without copying email or password columns. Entry attribution retains `usr`.
+
 Use an approved, frozen UTF-8 SQLite export in its own read-only directory
 outside the checkout and separate from the media store. Finish and close the
 export with no pending journal or WAL. Keep temporary space private. Never

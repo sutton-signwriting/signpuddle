@@ -246,3 +246,35 @@ test('audit policy changes and preserve local withdrawal on replay', async t => 
   assert.equal((await run('--resume', 131, 2)).conflicts, 1);
   assert.equal((await owner.query('SELECT * FROM collections WHERE published')).rowCount, 0);
 });
+
+test('sp20 snapshot round-trips through dry run, apply and reconciliation', async t => {
+  const { dir, file, run } = await snapshot(t);
+  const data = join(dir, 'data');
+  await mkdir(join(data, 'spml'), { recursive: true });
+  await mkdir(join(data, 'sgn', '4'), { recursive: true });
+  await writeFile(join(data, 'sgn', '4', '9.png'), sample('png'));
+  await writeFile(join(data, 'spml', 'sgn4.spml'), `<spml type="sgn" puddle="4">
+    <term>American Sign Language</term>
+    <entry id="9" cdt="1262347200" mdt="1296734400" usr="Invented">
+      <term>AS10011L520x520S10000490x490</term><term>Flower</term>
+      <text>Private phrase</text><src>Book</src><video>clip</video>
+    </entry></spml>`);
+  await writeFile(join(data, 'spml', 'ui1.spml'), `<spml type="ui" puddle="1">
+    <entry id="1"><term>search</term><text>Search</text></entry></spml>`);
+  await exec(process.execPath, ['dist/src/signpuddle-snapshot.js', '--sp20-data', data, '--out', file, '--all']);
+  const plan = await run('--dry-run');
+  assert.equal(plan.entries.accepted, 1);
+  assert.equal(plan.catalogs.accepted, 1);
+  assert.equal(plan.attachments.accepted, 1);
+  assert.equal((await owner.query('SELECT * FROM entries')).rowCount, 0);
+  assert.equal((await run('--apply')).entries.accepted, 1);
+  const { rows } = await owner.query(`SELECT legacy_sgn, legacy_sid, name, sign, term, source, detail, attribution,
+    e.created_at, e.updated_at FROM entries e JOIN collections c ON c.id=e.collection_id JOIN terms ON entry_id=e.id`);
+  assert.deepEqual(rows, [{ legacy_sgn: 4, legacy_sid: 9, name: 'American Sign Language',
+    sign: 'AS10011L520x520S10000490x490', term: 'Flower', source: 'Book', detail: 'clip', attribution: 'Invented',
+    created_at: new Date('2010-01-01T12:00:00Z'), updated_at: new Date('2011-02-03T12:00:00Z') }]);
+  const report = await run('--reconcile');
+  assert.equal(report.entries.skipped, 1);
+  assert.equal(report.verified, 1);
+  assert.equal(report.catalogs.skipped, 1);
+});

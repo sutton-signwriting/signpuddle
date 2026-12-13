@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "scripts": {
     "test": "npm run build && node --test --test-concurrency=1",
-    "build": "tsc",
+    "build": "tsc && mkdir -p dist/src && ln -sf ../signpuddle-snapshot.js dist/src/signpuddle-snapshot.js",
     "typecheck": "tsc --noEmit",
     "check:ticket": "bash scripts/check-ticket.sh",
     "start": "node dist/server.js",
@@ -12,7 +12,8 @@
     "signpuddle-import": "node dist/signpuddle-import.js",
     "worker": "node dist/worker.js",
     "smoke:staging": "node deploy/staging.mjs",
-    "lint": "oxlint --deny-warnings --ignore-pattern public/signmaker.js src test support public deploy vendor"
+    "lint": "oxlint --deny-warnings --ignore-pattern public/signmaker.js src test support public deploy vendor",
+    "signpuddle-snapshot": "node dist/src/signpuddle-snapshot.js"
   },
   "private": true,
   "type": "module",
@@ -34,6 +35,7 @@
     "nunjucks": "^3.2.4",
     "openid-client": "^6.9.1",
     "pg": "^8.23.1",
+    "sax": "^1.6.1",
     "stream-json": "^3.9.0",
     "unicode-case-folding": "2.1.0"
   },
@@ -43,6 +45,7 @@
     "@types/node": "^22.20.8",
     "@types/nunjucks": "^3.2.7",
     "@types/pg": "^8.23.1",
+    "@types/sax": "^1.2.7",
     "oxlint": "1.97.0",
     "playwright": "^1.66.0",
     "typescript": "^5.9.3"
