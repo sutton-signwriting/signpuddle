@@ -6,10 +6,10 @@ import { searchSigns, BroadSearch } from './sign-search.js';
 import { rateLimit } from 'express-rate-limit';
 import { searchWords } from './word-search.js';
 import { levels } from './policy.js';
-import { isTool, isTranslationTool, parseBrowseQuery, browseQuery, searchQuery } from './browse-paths.js';
+import { displayTools, isDisplayTool, isTool, isTranslationTool, parseBrowseQuery, browseQuery, searchQuery } from './browse-paths.js';
 import type { Challenge } from './auth.js';
 import { AuthorizationRequired, type SessionStore } from './session-store.js';
-import { render } from './render.js';
+import { render, renderDisplay } from './render.js';
 import { findEntry, preview } from './entries.js';
 import { fields, findCollection, isUuid, listCollections } from './collections.js';
 import { Router, urlencoded, type RequestHandler } from 'express';
@@ -30,7 +30,7 @@ async function entryPage(
   context: object,
 ) {
   const image = result && !result.invalid ? await render(result.field, result.fsw, 'svg') : null;
-  return templates.render('entry.njk', { ...context, entry, result, image: image?.toString('base64') });
+  return templates.render('entry.njk', { ...context, displayTools, entry, result, image: image?.toString('base64') });
 }
 
 export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge) {
@@ -102,7 +102,9 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
     const tool = req.params.tool;
     const translating = isTranslationTool(tool);
     if (tool && !isTool(tool)) return next();
-    const destination = collection + (tool ? '/tools/' + tool : search ? '/search' + search.query(page) : eid ? '/entries/' + (isUuid(eid) ? eid : 'missing') : query(page));
+    const entryQuery = isDisplayTool(tool) && typeof req.query.entry === 'string' && isUuid(req.query.entry)
+      ? '?entry=' + req.query.entry : '';
+    const destination = collection + (tool ? '/tools/' + tool + entryQuery : search ? '/search' + search.query(page) : eid ? '/entries/' + (isUuid(eid) ? eid : 'missing') : query(page));
     const root = '/' + locale + '/' + collection;
     const switchTo = cid && locales.find(tag => tag === req.query.switch);
     if (!prefix || switchTo) {
@@ -119,8 +121,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
     try {
       if (cid && tool) {
         const [item] = (await findCollection(db, cid, 1, principal?.id)).items;
-        if (tool === 'customize' || tool === 'columnmaker') {
-          const columns = tool === 'columnmaker';
+        if (isDisplayTool(tool)) {
+          const columns = tool === displayTools.signtext;
           const field = columns ? 'signtext' : 'sign';
           res.set('Cache-Control', 'private, no-store');
           const eid = req.query.entry;
@@ -137,17 +139,17 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
           const invalid = !options || !(columns ? ['preview', 'print'] : ['preview', 'print', 'svg', 'png']).includes(action) ||
             (submitted && (preview({ field, value, encoding: 'FSW' }).invalid ||
               ('scale' in options && !fitsImage(value, options))));
-          const bytes = submitted && !invalid ? await render(field, value, action === 'png' ? 'png' : 'svg', options) : null;
-          if (bytes && (action === 'svg' || action === 'png')) {
+          const output = submitted && !invalid ? await renderDisplay(value, options, action) : null;
+          if (output?.download) {
             res.set('Content-Security-Policy', "default-src 'none'; sandbox");
             res.set('X-Content-Type-Options', 'nosniff');
-            return res.attachment('sign.' + action).send(bytes);
+            return res.attachment('sign.' + action).send(output.download);
           }
-          const error = invalid ? t.invalidDisplay : submitted && !bytes ? t.noImage : null;
+          const error = invalid ? t.invalidDisplay : submitted && !output ? t.noImage : null;
           return res.status(invalid ? 422 : error ? 503 : 200).send(templates.render('display.njk', {
             ...context, root, item, tool, field, value, source, options: options ?? parseOptions({}), error,
             printing: !error && action === 'print',
-            ...bytes && (columns ? JSON.parse(bytes.toString()) : { pages: [{ image: bytes.toString('base64'), value }] }),
+            pages: output?.pages, overflow: output?.overflow,
             signIn, switches: switches(false),
           }));
         }
@@ -170,7 +172,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
         const status = !item ? 404 : result?.invalid ? 422 : 200;
         const image = result && !result.invalid ? await render(field, result.fsw, 'svg') : null;
         res.status(status).send(templates.render('tool.njk', {
-          ...context, item, root, destination: translating ? collection + '/tools/signtext' : destination,
+          ...context, displayTools, item, root, destination: translating ? collection + '/tools/signtext' : destination,
           field, result, image: image?.toString('base64'),
           signIn: item && signIn, switches: switches(!item),
         }));

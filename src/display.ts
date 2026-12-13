@@ -1,4 +1,5 @@
 import { fsw } from '@sutton-signwriting/core/core.js';
+
 export type Style = { scale: number; padding: number; color: string; background: string };
 
 export function styleOptions(body: Record<string, unknown>): Style | undefined {
@@ -21,13 +22,19 @@ export function columnOptions(body: Record<string, unknown>): Columns | undefine
   return { width: +width, height: +height, spacing: +spacing };
 }
 
+export function imageSize(size: { width: number; height: number }, { scale, padding }: Style) {
+  const w = size.width + 2 * padding;
+  const h = size.height + 2 * padding;
+  const width = Math.ceil(w * scale);
+  const height = Math.ceil(h * scale);
+  if (width * height <= 1_000_000) return { width, height, w, h };
+}
+
 // Check the canonical sign's ink bounds before starting a rasterizer.
-export function fitsImage(value: string, { scale, padding }: Style) {
+export function fitsImage(value: string, style: Style) {
   const { max, spatials } = fsw.parse.sign(value);
   if (!max || !spatials) return false;
-  function extent(axis: number) {
-    const start = Math.min(...spatials!.map(s => s.coord[axis]));
-    return Math.ceil((max![axis] - start + 2 * padding) * scale);
-  }
-  return extent(0) * extent(1) <= 1_000_000;
+  const width = max[0] - Math.min(...spatials.map(s => s.coord[0]));
+  const height = max[1] - Math.min(...spatials.map(s => s.coord[1]));
+  return !!imageSize({ width, height }, style);
 }

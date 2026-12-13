@@ -7,6 +7,13 @@ export function dimensions(svg: string) {
   return { width: Number(match[1]), height: Number(match[2]) };
 }
 
+async function tokenSvg(token: string) {
+  if (!token.startsWith('S')) return font.fsw.signSvg(token);
+  // font-db derives punctuation bounds by reflecting its origin around 500,500.
+  const centered = await font.fsw.symbolNormalize(token);
+  return (await font.fsw.symbolSvg(centered)).replace(centered, token);
+}
+
 // Fill each column top to bottom, then advance right independently of UI direction.
 export async function columnPages(value: string, { width, height, spacing }: Columns) {
   const pages: { value: string; image: string }[] = [];
@@ -25,9 +32,12 @@ export async function columnPages(value: string, { width, height, spacing }: Col
   }
 
   for (const token of value.split(' ')) {
-    const svg = token.startsWith('S') ? await font.fsw.symbolSvg(token) : await font.fsw.signSvg(token);
+    const svg = await tokenSvg(token);
     const size = dimensions(svg);
-    const scale = Math.min(1, height / size.height, width / size.width);
+    const lane = token.includes('L') ? -1 : token.includes('R') ? 1 : 0;
+    // Leave room for a visible lane shift even when the sign spans the column.
+    const available = lane ? width * 0.75 : width;
+    const scale = Math.min(1, height / size.height, available / size.width);
     if (scale < 1) overflow = true;
     const h = size.height * scale;
     if (y && y + h > height) {
@@ -35,7 +45,6 @@ export async function columnPages(value: string, { width, height, spacing }: Col
       else x += width + spacing;
       y = 0;
     }
-    const lane = token.includes('L') ? -1 : token.includes('R') ? 1 : 0;
     const inset = Math.max(0, (width - size.width * scale) / 2);
     const left = x + inset + lane * Math.min(width / 4, inset);
     body += `<g transform="translate(${left} ${y}) scale(${scale})">${svg}</g>`;

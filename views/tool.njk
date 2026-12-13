@@ -20,7 +20,7 @@
       {% if image %}<img src="data:image/svg+xml;base64,{{ image }}" alt="{{ t.preview }}">
       {% else %}<p>{{ t.noImage }}</p>{% endif %}
       <p><output dir="ltr">{{ result.fsw }}</output></p>
-      {% set tool = "customize" if field == "sign" else "columnmaker" %}
+      {% set tool = displayTools[field] %}
       <form method="post" action="{{ root }}/tools/{{ tool }}">
         <input type="hidden" name="value" value="{{ result.fsw }}">
         <button>{{ t[tool] }}</button>

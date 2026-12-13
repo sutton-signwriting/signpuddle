@@ -59,8 +59,14 @@ export function isTranslationTool(tool: unknown): tool is 'translate' | 'fingers
   return tool === 'translate' || tool === 'fingerspell';
 }
 
+export const displayTools = { sign: 'customize', signtext: 'columnmaker' } as const;
+
+export function isDisplayTool(tool: unknown) {
+  return tool === displayTools.sign || tool === displayTools.signtext;
+}
+
 export function isTool(tool: unknown) {
-  return tool === 'columnmaker' || tool === 'customize' || tool === 'signmaker' || tool === 'signtext' || isTranslationTool(tool);
+  return isDisplayTool(tool) || tool === 'signmaker' || tool === 'signtext' || isTranslationTool(tool);
 }
 
 export function destination(value: unknown) {
@@ -68,11 +74,18 @@ export function destination(value: unknown) {
   const [path, query] = value.split('?');
   const locale = locales.find(tag => path.startsWith('/' + tag + '/'));
   const route = locale ? path.slice(locale.length + 1) : path;
-  if (locale && query === undefined) {
+  if (locale) {
     const tool = /^\/collections\/([^/]+)\/tools\/([^/]+)$/.exec(route);
-    if (tool && isUuid(tool[1]) && isTool(tool[2])) return { locale, path };
-    const editor = /^\/collections\/([^/]+)\/entries\/(?:new|([^/]+)\/(?:edit|delete))$/.exec(route);
-    if (route === '/drafts' || (editor && isUuid(editor[1]) && (!editor[2] || isUuid(editor[2])))) return { locale, path };
+    if (tool && isUuid(tool[1]) && isTool(tool[2])) {
+      if (query === undefined) return { locale, path };
+      const entry = /^\?entry=([^?]+)$/.exec(value.slice(path.length));
+      if (isDisplayTool(tool[2]) && entry && isUuid(entry[1])) return { locale, path: value };
+      return;
+    }
+    if (query === undefined) {
+      const editor = /^\/collections\/([^/]+)\/entries\/(?:new|([^/]+)\/(?:edit|delete))$/.exec(route);
+      if (route === '/drafts' || (editor && isUuid(editor[1]) && (!editor[2] || isUuid(editor[2])))) return { locale, path };
+    }
   }
   const search = /^\/collections\/([^/]+)\/search$/.exec(route);
   // Percent encoding can expand a 256-unit search term to 2304 bytes.

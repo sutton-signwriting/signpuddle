@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { before, test } from 'node:test';
 import { Client } from 'pg';
+import { destination } from '../dist/browse-paths.js';
 import { startService } from '../support/service.js';
 
 const cid = '00000000-0000-4000-8000-000000000001';
@@ -105,4 +106,28 @@ test('Collection and Entry tools print in Chromium with and without JavaScript',
     assert.equal(pdf.toString('latin1').match(/\/Type \/Page\b/g)?.length, 2);
     await page.close();
   }
+});
+
+test('switching locale keeps the Entry and punctuation uses its glyph dimensions', async () => {
+  const path = '/tools/columnmaker?entry=' + eid;
+  const target = '/ar/collections/' + cid + path;
+  assert.deepEqual(destination(target), { locale: 'ar', path: target });
+  assert.equal(destination(target + '&entry=' + eid), undefined);
+  const entry = await fetch(root + path);
+  assert.ok((await entry.text()).includes(target));
+  const value = 'S38700500x500';
+  const response = await submit('columnmaker', { value });
+  assert.equal(response.status, 200);
+  const [svg] = images(await response.text());
+  assert.match(svg, /width="74" height="8"/);
+  assert.ok(svg.includes(value));
+});
+
+test('wide signs retain distinct lanes even in the narrowest column', async () => {
+  const value = 'L554x520S10000490x490 R554x520S10000490x490';
+  const html = await (await submit('columnmaker', { width: '64', value })).text();
+  assert.match(html, /role="alert".*overflow/i);
+  const [svg] = images(html);
+  const [left, right] = Array.from(svg.matchAll(/<g transform="translate\(([\d.]+) /g), m => +m[1]);
+  assert.ok(left < right);
 });

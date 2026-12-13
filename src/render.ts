@@ -9,7 +9,7 @@ let windowStart = 0;
 let requests = 0;
 
 // Bound native rasterization with a process deadline and a service-wide budget.
-export async function render(field: Field, value: string, format: 'svg' | 'png', options?: Style | Columns) {
+async function runWorker(field: Field, value: string, format: 'svg' | 'png' | 'pages', options?: Style | Columns) {
   if (Date.now() - windowStart >= 1000) {
     requests = 0;
     windowStart = Date.now();
@@ -29,4 +29,25 @@ export async function render(field: Field, value: string, format: 'svg' | 'png',
   } finally {
     running--;
   }
+}
+
+export function render(field: Field, value: string, format: 'svg' | 'png') {
+  return runWorker(field, value, format);
+}
+
+type DisplayOutput = {
+  pages?: { image: string; value: string }[];
+  overflow?: boolean;
+  download?: Buffer;
+};
+
+export async function renderDisplay(value: string, options: Style | Columns, action: string): Promise<DisplayOutput | null> {
+  if ('width' in options) {
+    const bytes = await runWorker('signtext', value, 'pages', options);
+    return bytes && JSON.parse(bytes.toString());
+  }
+  const bytes = await runWorker('sign', value, action === 'png' ? 'png' : 'svg', options);
+  if (!bytes) return null;
+  if (action === 'svg' || action === 'png') return { download: bytes };
+  return { pages: [{ image: bytes.toString('base64'), value }] };
 }

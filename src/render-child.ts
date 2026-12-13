@@ -1,5 +1,5 @@
 import { columnPages, dimensions } from './columns.js';
-import type { Style } from './display.js';
+import { imageSize, type Style } from './display.js';
 import font from '@sutton-signwriting/font-db';
 import { Resvg } from '@resvg/resvg-js';
 import { text } from 'node:stream/consumers';
@@ -17,13 +17,11 @@ async function passageSvg(value: string) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${body}</svg>`;
 }
 
-function customize(svg: string, { scale, padding, color, background }: Style) {
-  const size = dimensions(svg);
-  const w = size.width + 2 * padding;
-  const h = size.height + 2 * padding;
-  const width = Math.ceil(w * scale);
-  const height = Math.ceil(h * scale);
-  if (width * height > 1_000_000) throw new RangeError();
+function customize(svg: string, style: Style) {
+  const size = imageSize(dimensions(svg), style);
+  if (!size) throw new RangeError();
+  const { w, h, width, height } = size;
+  const { padding, color, background } = style;
   const sign = svg.replace('<svg ', `<svg x="${padding}" y="${padding}" fill="${color}" `);
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${w} ${h}">
     <rect width="100%" height="100%" fill="${background}"/>${sign}</svg>`;
@@ -31,7 +29,7 @@ function customize(svg: string, { scale, padding, color, background }: Style) {
 
 // Input is canonical FSW only. A single sign spans at most 499 x 499.
 const { fsw: value, options } = JSON.parse(await text(process.stdin));
-if (options && 'width' in options) {
+if (process.argv[3] === 'pages') {
   process.stdout.write(JSON.stringify(await columnPages(value, options)));
 } else {
   let svg = process.argv[2] === 'sign' ? await font.fsw.signSvg(value) : await passageSvg(value);
