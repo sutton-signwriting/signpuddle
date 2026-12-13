@@ -128,7 +128,7 @@ export async function login(listen, host) {
 
 export async function grantCollectionAccess(owner) {
   await owner.query(`
-    GRANT SELECT ON public_collections, public_entries, public_terms, public_signs, public_symbols TO health_probe;
+    GRANT SELECT ON public_collections, public_entries, public_terms, public_alphabet, public_signs, public_symbols TO health_probe;
     GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, active_terms, active_signs, active_symbols TO health_probe;
     GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region, public_level, registered_level, policy_revision, archived_at) ON collections TO health_probe;
     GRANT INSERT, UPDATE, DELETE ON collection_grants TO health_probe;
@@ -137,7 +137,7 @@ export async function grantCollectionAccess(owner) {
     GRANT SELECT, INSERT (sign, signtext, text, source, detail, attribution, created_by, updated_by, collection_id),
       UPDATE (sign, signtext, text, source, detail, attribution,
       updated_by, updated_at, revision, deleted_at) ON entries TO health_probe;
-    GRANT SELECT, INSERT, DELETE ON terms TO health_probe;
+    GRANT SELECT, INSERT, DELETE ON terms, alphabet_mappings TO health_probe;
     GRANT UPDATE (content_revision) ON collections TO health_probe;
     GRANT SELECT, INSERT, UPDATE, DELETE ON drafts, draft_recoveries TO health_probe;
   `);

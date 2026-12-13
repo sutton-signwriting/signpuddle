@@ -1,3 +1,4 @@
+import { passage, translation } from './translation.js';
 import { Router, urlencoded } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import nunjucks from 'nunjucks';
@@ -19,7 +20,7 @@ const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefin
 
 export function writing(db: Pool, login: { origin: string; issuer?: string }, sessions: SessionStore, start: Challenge, withdraw: Withdraw) {
   const routes = Router({ strict: true, caseSensitive: true });
-  const parse = urlencoded({ extended: false, limit: '128kb', parameterLimit: 20 });
+  const parse = urlencoded({ extended: false, limit: '128kb', parameterLimit: 80 });
   const throttle = rateLimit({
     limit: 90, windowMs: 60_000,
     handler: (_req, res) => {
@@ -62,6 +63,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
     if ((cid && !isUuid(cid)) || (eid && !isUuid(eid))) return fail(404);
     let actor;
     let autosave = false;
+    let transfer = false;
     try {
       let submission: { binding: Binding; payload: Fields; action: string } | undefined;
       if (post) {
@@ -75,6 +77,10 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           if (body.csrf !== csrf) return fail(403);
           if (body.action !== 'confirm' && (body.action !== 'delete' || body.confirm !== 'yes' ||
               !/^[1-9]\d{0,9}$/.test(body.revision))) return fail(422);
+        } else if (!eid && body.action === 'transfer') {
+          if (body.csrf !== csrf) return fail(403);
+          if (body.tool !== 'translate' && body.tool !== 'fingerspell') return fail(422);
+          transfer = true;
         } else if (body.action === 'restore' || body.action === 'discard') {
           if (body.csrf !== csrf || (body.action === 'discard' && body.confirm !== 'yes')) return fail(403);
           if ((body.action === 'restore' || body.recovery) && !isUuid(body.recovery)) return fail(422);
@@ -113,7 +119,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           deleteEntry(client, target, item, authority, req.body.revision, recheck, withdraw));
         return res.redirect(303, collection);
       }
-      if (post && !submission) {
+      if (post && !submission && !transfer) {
         await sessions.write(actor, 'ordinary', client => selectVersion(client, target, req.body));
         return res.redirect(303, req.body.action === 'discard' && !req.body.recovery ? cancel : path);
       }
@@ -156,6 +162,11 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         }
         const binding = await issueForm(client, target, csrf, entry?.revision ?? null, draft);
         const payload = submission && preview ? submission.payload : draft?.payload ?? fields(entry ?? {});
+        if (transfer) {
+          const value = passage(await translation(client, cid, req.body.tool, req.body, owner));
+          payload.signtext = [payload.signtext, value].filter(Boolean).join(' ');
+          if (payload.signtext.length > limits.signtext) throw new AdminError(422);
+        }
         const copies = await recoveries(client, target);
         const stale = draft && draft.base_revision !== (entry?.revision ?? null);
         const changed = stale || copies.some(copy => copy.base_revision !== (entry?.revision ?? null));
@@ -169,7 +180,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         }
       }
       res.status(invalid ? 422 : 200).send(templates.render('writer.njk', {
-        ...context, ...editor, root: collection, path, limits, csrf, signedIn: true, cancel, eid, images, preview, invalid,
+        ...context, ...editor, root: collection, path, limits, csrf, signedIn: true, cancel, eid, images, preview, transfer, invalid,
       }));
     } catch (error) {
       if (actor && error instanceof ConfirmationRequired) return start(res, path, 'step-up', actor.sessionId);

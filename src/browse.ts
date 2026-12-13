@@ -1,3 +1,6 @@
+import { AdminError } from './administration.js';
+import { searchSnapshot } from './search-db.js';
+import { passage, translation } from './translation.js';
 import { searchSigns, BroadSearch } from './sign-search.js';
 import { rateLimit } from 'express-rate-limit';
 import { searchWords } from './word-search.js';
@@ -96,7 +99,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
     }
     const collection = cid ? 'collections/' + (isUuid(cid) ? cid : 'missing') : '';
     const tool = req.params.tool;
-    if (tool && tool !== 'signmaker' && tool !== 'signtext') return next();
+    const translating = tool === 'translate' || tool === 'fingerspell';
+    if (tool && !translating && tool !== 'signmaker' && tool !== 'signtext') return next();
     const destination = collection + (tool ? '/tools/' + tool : search ? '/search' + search.query(page) : eid ? '/entries/' + (isUuid(eid) ? eid : 'missing') : query(page));
     const root = '/' + locale + '/' + collection;
     const switchTo = cid && locales.find(tag => tag === req.query.switch);
@@ -114,12 +118,27 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
     try {
       if (cid && tool) {
         const [item] = (await findCollection(db, cid, 1, principal?.id)).items;
+        let input = req.body;
+        if (item && translating) {
+          const body = req.method === 'POST' ? req.body : undefined;
+          const actor = principal?.id;
+          const state = await searchSnapshot(db, client => translation(client, item.id, tool, body, actor));
+          if (body?.action !== 'signtext') {
+            res.send(templates.render('translate.njk', {
+              ...context, ...state, item, root, signIn, switches: switches(false),
+              csrf: sessions?.csrfToken(req), canWrite: actor && item.level >= levels.add,
+            }));
+            return;
+          }
+          input = { encoding: 'FSW', value: passage(state) };
+        }
         const field = tool === 'signmaker' ? 'sign' : 'signtext';
-        const result = item && req.method === 'POST' ? preview({ ...req.body, field }) : null;
+        const result = item && req.method === 'POST' ? preview({ ...input, field }) : null;
         const status = !item ? 404 : result?.invalid ? 422 : 200;
         const image = result && !result.invalid ? await render(field, result.fsw, 'svg') : null;
         res.status(status).send(templates.render('tool.njk', {
-          ...context, item, root, destination, field, result, image: image?.toString('base64'),
+          ...context, item, root, destination: translating ? collection + '/tools/signtext' : destination,
+          field, result, image: image?.toString('base64'),
           signIn: item && signIn, switches: switches(!item),
         }));
         return;
@@ -145,6 +164,11 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
       }
       result = cid ? await findCollection(db, cid, page, principal?.id) : await listCollections(db, filters, page, principal?.id);
     } catch (error) {
+      if (translating && error instanceof AdminError) {
+        const message = error.status === 404 ? t.missing : error.status === 409 ? t.conflict : t.invalidTranslation;
+        res.status(error.status).send(templates.render('error.njk', { ...context, message }));
+        return;
+      }
       if (search && (error instanceof BroadSearch || error instanceof Error && 'code' in error && error.code === '57014')) {
         const message = search.type === 'word' ? t.broadSearch : t.broadPattern;
         res.status(422).send(templates.render('error.njk', { ...context, message }));

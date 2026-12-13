@@ -53,6 +53,21 @@
 </form>
 </article>
 {% if settings and recent and item.level == levels.admin %}
+<h2>{{ t.alphabet }}</h2>
+<article>
+  <form method="post" action="{{ path }}">
+    {{ binding() }}
+    <label>{{ t.character }}<input name="character" maxlength="32" required></label>
+    <label class="full">{{ t.mappingHelp }}<textarea name="entries" dir="ltr"></textarea></label>
+    <button name="action" value="alphabet">{{ t.saveMapping }}</button>
+  </form>
+  <dl>
+    {% for mapping in item.mappings %}
+    <dt><bdi>{{ mapping.key }}</bdi></dt>
+    <dd>{% for id in mapping.ids %}<a href="/{{ locale }}/collections/{{ cid }}/entries/{{ id }}">{{ id }}</a><br>{% endfor %}</dd>
+    {% endfor %}
+  </dl>
+</article>
 <h2>{{ t.access }}</h2>
 <article>
 <form method="post" action="{{ path }}">

@@ -42,6 +42,7 @@ try {
     [8, 'db/008-drafts.sql'],
     [9, 'db/009-word-search.sql'],
     [10, 'db/010-sign-search.sql'],
+    [11, 'db/011-alphabet.sql'],
   ] as const) {
     if ((await db.query('SELECT version FROM schema_migrations WHERE version = $1', [version])).rowCount) continue;
     await db.query(await readFile(file, 'utf8'));

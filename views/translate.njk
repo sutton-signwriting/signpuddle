@@ -1,0 +1,61 @@
+{% extends "layout.njk" %}
+{% block title %}{{ t[tool] }}{% endblock %}
+{% block content %}
+<a href="{{ root }}">{{ item.name }}</a>
+<h1>{{ t[tool] }}</h1>
+<article>
+<form method="post" action="{{ root }}/tools/{{ tool }}">
+  {% if not spell %}
+  <label>{{ t.dictionary }}
+    <select name="dictionary" required>
+      {% for source in dictionaries %}
+      <option value="{{ source.id }}"{% if source.id == dictionary %} selected{% endif %}>{{ source.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endif %}
+  <label>{{ t.alphabet }}
+    <select name="alphabet"{% if spell %} required{% endif %}>
+      <option value="">{{ t['none'] }}</option>
+      {% for source in alphabets %}
+      <option value="{{ source.id }}"{% if source.id == alphabet %} selected{% endif %}>{{ source.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="full">{{ t.text }}
+    <textarea name="text" dir="auto" maxlength="512" required>
+{{ text }}</textarea>
+  </label>
+  <button name="action" value="review">{{ t[tool] }}</button>
+  {% if slots %}
+  <p class="full">{{ t.correctTranslation }}</p>
+  {% for slot in slots %}
+    {% if slot.selected %}
+    <section class="full">
+      <label><bdi>{{ slot.text }}</bdi>
+        <select name="choice{{ loop.index0 }}">
+          {% for option in slot.options %}
+          <option value="{{ option.id }}"{% if option.id == slot.selected.id %} selected{% endif %}>{{ loop.index }} · {{ option.label }} · {{ option.sign }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <a href="/{{ locale }}/collections/{{ alphabet if slot.spelling else dictionary }}/entries/{{ slot.selected.id }}" target="_blank" rel="noopener">
+        <img loading="lazy" src="/{{ locale }}/collections/{{ alphabet if slot.spelling else dictionary }}/entries/{{ slot.selected.id }}/sign.svg" alt="{{ slot.text }} · {{ slot.selected.sign }}">
+      </a>
+    </section>
+    {% else %}
+    <p class="full" role="alert"><bdi>{{ slot.text }}</bdi> · {{ t.unmapped if slot.spelling else t.unresolved }}</p>
+    {% endif %}
+  {% endfor %}
+  {% if complete %}
+    <button name="action" value="signtext">{{ t.openPassage }}</button>
+    {% if canWrite %}
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="tool" value="{{ tool }}">
+    <button name="action" value="transfer" formaction="{{ root }}/entries/new">{{ t.appendPassage }}</button>
+    {% endif %}
+  {% endif %}
+  {% endif %}
+</form>
+</article>
+{% endblock %}

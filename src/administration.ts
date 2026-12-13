@@ -1,3 +1,4 @@
+import { replaceMapping } from './alphabet.js';
 import type { Authority } from './session-store.js';
 import { isUuid } from './collections.js';
 import type { Pool, PoolClient } from 'pg';
@@ -60,7 +61,11 @@ export async function loadPolicy(db: Pool | PoolClient, cid: string, actor: stri
     SELECT c.*, a.level, CASE WHEN $3 AND a.level=$4 THEN ARRAY(
       SELECT json_build_object('principal_id', principal_id, 'level', level)
       FROM collection_grants WHERE collection_id=c.id ORDER BY principal_id
-    ) END AS grants
+    ) END AS grants,
+    CASE WHEN $3 AND a.level=$4 THEN ARRAY(
+      SELECT json_build_object('key', character_key, 'ids', array_agg(entry_id ORDER BY ordinal))
+      FROM alphabet_mappings WHERE collection_id=c.id GROUP BY character_key ORDER BY character_key
+    ) END AS mappings
     FROM collections c JOIN collection_access($2) a USING (id)
     WHERE c.id=$1`, [cid, actor, includeGrants, levels.admin]);
   return item as CollectionPolicySnapshot | undefined;
@@ -109,6 +114,11 @@ export type Withdraw = (collectionId: string) => Promise<void>;
 
 export async function administer(db: PoolClient, item: CollectionPolicySnapshot, actor: string, authority: Authority, form: Form, withdraw: Withdraw) {
   requireLevel(item, form.action === 'metadata' ? levels.manage : levels.admin);
+  if (form.action === 'alphabet') {
+    const change = await replaceMapping(db, item.id, form.character, form.entries);
+    if (!change) throw new AdminError(422);
+    return audit(db, actor, item.id, 'alphabet', item.policy_revision + 1, change.before, change.after);
+  }
   if (form.action === 'grant') {
     if (!form.account || !isUuid(form.account) || !/^[0-5]$/.test(form.level)) throw new AdminError(422);
     const target = await db.query('SELECT id FROM principals WHERE id=$1 AND issuer=$2', [form.account, authority.issuer]);

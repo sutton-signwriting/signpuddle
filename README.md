@@ -20,7 +20,7 @@ npm ci
 npm run typecheck
 npm run build
 DATABASE_URL="$OWNER_URL" npm run migrate
-psql "$OWNER_URL" -v ON_ERROR_STOP=1 -c 'GRANT SELECT ON public_collections, public_entries, public_terms, public_signs, public_symbols TO signpuddle'
+psql "$OWNER_URL" -v ON_ERROR_STOP=1 -c 'GRANT SELECT ON public_collections, public_entries, public_terms, public_alphabet, public_signs, public_symbols TO signpuddle'
 # Optional synthetic Collections for a fresh local database only
 psql "$OWNER_URL" -v ON_ERROR_STOP=1 -f db/demo.sql
 DATABASE_URL='postgresql://signpuddle:local-password@127.0.0.1:5432/signpuddle' PORT=3000 npm start
@@ -69,6 +69,18 @@ results in a second connection. Use `ROLLBACK` for unexpected differences
 or `COMMIT` to publish the rebuild. Readers retain access during the rebuild,
 which locks the Collection and its Entries against writes.
 
+Migration 011 adds alphabet mappings. In Collection settings, admins can
+assign one character at a time using Entry IDs from that Collection, one
+per line in preferred order. Leave the list empty to remove a mapping.
+Only active Entries with a sign qualify. Each Collection supplies its own
+alphabet independently of its dictionary terms.
+
+Open Translate or Fingerspeller from the destination Collection. Choose
+a readable dictionary for Translate and an alphabet to spell unknown words.
+Review the choices before opening SignText. Spacing remains visible in the
+source text. Canonical FSW uses one space between signs. Writers can append
+the passage to their new Entry form and save it as a draft before publishing.
+
 The demo Entry in Jardim has a sign and a passage. Open either preview
 with FSW selected, or select SWU before pasting Unicode. Copy as SWU
 provides selectable text without JavaScript. Preview never saves changes.
@@ -87,7 +99,7 @@ Express serves the fonts, core FSW module and symbol dimensions locally.
 
 The schema owner needs permission to install pg_trgm. Migration 002 seeds
 the ISWA inventory from the pinned font database. The anonymous web role only needs
-the five public views above. Keep the built render-child.js alongside the
+the six public views above. Keep the built render-child.js alongside the
 server. Rendering permits 128 symbols per field, 64 passage segments,
 one million pixels and two seconds per image. FSW remains readable when
 an image exceeds the limits.
@@ -95,7 +107,7 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 010 and grant the web role the following additional permissions.
+migrations through 011 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
@@ -218,7 +230,7 @@ for the web service and the account CLI. Nexus always requires OIDC.
 An unconfigured development server still supports anonymous browsing.
 A Login outage never switches authentication modes.
 
-Build and migrate through 010. The migration generates a permanent issuer
+Build and migrate through 011. The migration generates a permanent issuer
 for this database. Preserve it on restore and initialize a fresh database
 for each independent installation. In addition to the public views in
 Local development, grant the following permissions to the web role
@@ -284,16 +296,16 @@ no account sync, legacy claim binding or Activity Telemetry.
 
 ## Writing Entries
 
-For either authentication mode migrate through 010 and grant the web role
+For either authentication mode migrate through 011 and grant the web role
 these additional permissions. Anonymous-only installations still need just
-the five public views.
+the six public views.
 
 ```sql
 GRANT SELECT ON iswa_symbols, case_folds TO signpuddle;
 GRANT SELECT, INSERT (sign, signtext, text, source, detail, attribution, created_by, updated_by, collection_id),
   UPDATE (sign, signtext, text, source, detail, attribution,
   updated_by, updated_at, revision, deleted_at) ON entries TO signpuddle;
-GRANT SELECT, INSERT, DELETE ON terms TO signpuddle;
+GRANT SELECT, INSERT, DELETE ON terms, alphabet_mappings TO signpuddle;
 GRANT UPDATE (content_revision) ON collections TO signpuddle;
 GRANT SELECT, INSERT, UPDATE, DELETE ON drafts, draft_recoveries TO signpuddle;
 ```

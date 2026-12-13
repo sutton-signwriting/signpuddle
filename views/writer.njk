@@ -60,7 +60,7 @@
   </label>
   {% endfor %}
   <p role="status" class="full" data-saved="{{ t.saved }}" data-unsaved="{{ t.unsaved }}"
-    data-saving="{{ t.saving }}" data-failed="{{ t.autosaveFailed }}">{{ t.saved if draft and not preview else t.unsaved }}</p>
+    data-saving="{{ t.saving }}" data-failed="{{ t.autosaveFailed }}">{{ t.saved if draft and not preview and not transfer else t.unsaved }}</p>
   <a id="resume" hidden target="_blank" rel="noopener" href="{{ path }}">{{ t.resume }}</a>
   {% if stale %}
   <button name="action" value="reconcile">{{ t.reconcile }}</button>

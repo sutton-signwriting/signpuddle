@@ -1,4 +1,10 @@
 export default {
+  translate: 'Traduzir', fingerspell: 'Soletração', alphabet: 'Alfabeto', character: 'Caractere',
+  mappingHelp: 'IDs das entradas em ordem de preferência, um por linha. Deixe em branco para remover a associação.',
+  saveMapping: 'Salvar associação', unresolved: 'Palavra desconhecida', unmapped: 'Caractere sem associação',
+  correctTranslation: 'Edite o texto ou escolha um alfabeto para soletrar palavras desconhecidas. Envie novamente para atualizar as imagens.',
+  openPassage: 'Abrir no SignText', appendPassage: 'Adicionar a uma nova entrada no SignText',
+  invalidTranslation: 'Escolha uma fonte e confira o texto. Tente uma passagem de até 64 sinais.',
   paletteHome: 'Início',
   paletteUp: 'Voltar',
   paletteMore: 'Mais',

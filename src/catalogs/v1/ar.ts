@@ -1,4 +1,10 @@
 export default {
+  translate: 'ترجمة', fingerspell: 'التهجئة بالأصابع', alphabet: 'الأبجدية', character: 'الحرف',
+  mappingHelp: 'معرّفات المدخلات حسب الأفضلية، واحد في كل سطر. اترك الحقل فارغًا لإزالة الربط.',
+  saveMapping: 'حفظ الربط', unresolved: 'كلمة غير معروفة', unmapped: 'حرف غير مرتبط بإشارة',
+  correctTranslation: 'عدّل النص أو اختر أبجدية لتهجئة الكلمات غير المعروفة. أعد الإرسال لتحديث المعاينات.',
+  openPassage: 'فتح في SignText', appendPassage: 'إضافة إلى مدخل جديد في SignText',
+  invalidTranslation: 'اختر مصدرًا وتحقق من النص. جرّب مقطعًا أقصر لا يتجاوز 64 إشارة.',
   paletteHome: 'البداية',
   paletteUp: 'للأعلى',
   paletteMore: 'المزيد',
