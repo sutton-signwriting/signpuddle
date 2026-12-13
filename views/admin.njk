@@ -20,8 +20,8 @@
 {% block title %}{{ heading }}{% endblock %}
 {% block content %}
 <h1>{{ heading }}</h1>
-{% if settings and item.level == levels.admin %}<p><a href="/{{ locale }}/collections/{{ item.id }}/imports">{{ t.imports }}</a></p>{% endif %}
-{% if settings %}<p><a href="/{{ locale }}/collections/{{ item.id }}"><bdi>{{ item.name }}</bdi></a></p>{% endif %}
+{% if settings and item.level == levels.admin %}<p><a href="{{ links.imports(item.id) }}">{{ t.imports }}</a></p>{% endif %}
+{% if settings %}<p><a href="{{ links.collection(item.id) }}"><bdi>{{ item.name }}</bdi></a></p>{% endif %}
 {% if recover %}<p>{{ t.collectionId }} <bdi>{{ cid }}</bdi></p>{% endif %}
 <article>
 <form method="post" action="{{ path }}">
@@ -74,7 +74,7 @@
   <dl>
     {% for mapping in item.mappings %}
     <dt><bdi>{{ mapping.key }}</bdi></dt>
-    <dd>{% for id in mapping.ids %}<a href="/{{ locale }}/collections/{{ cid }}/entries/{{ id }}">{{ id }}</a><br>{% endfor %}</dd>
+    <dd>{% for id in mapping.ids %}<a href="{{ links.entry(cid, id) }}">{{ id }}</a><br>{% endfor %}</dd>
     {% endfor %}
   </dl>
 </article>

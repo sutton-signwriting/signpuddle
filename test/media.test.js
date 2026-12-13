@@ -570,3 +570,42 @@ test('a viewer gets 404 for a missing attachment and 403 for a forbidden change'
   assert.equal((await post(path + '/delete', fields)).status, 403);
   assert.equal((await get(path)).status, 200);
 });
+
+test('silent authorization and step-up return to the Entry without removing its attachment', async t => {
+  const previous = cookie;
+  cookie = await signIn(origin);
+  t.after(() => { cookie = previous; });
+  assert.equal((await upload()).status, 303);
+  const file = await link();
+  const fields = { ...await form(), confirm: 'yes', returnTo: collection + '/admin' };
+  const remove = () => get(file + '/delete', {
+    method: 'POST', redirect: 'manual', headers: { origin, cookie }, body: new URLSearchParams(fields),
+  });
+  const { rows: [session] } = await owner.query(`
+    UPDATE partner_sessions SET access_expires_at=now()-interval '1 second', recent_auth_time=NULL
+    WHERE handle_digest=sha256(convert_to($1, 'UTF8')) RETURNING id`, [cookie.split('=')[1]]);
+  for (const silent of [true, false]) {
+    const start = await remove();
+    assert.equal(start.status, 303);
+    const url = new URL(start.headers.get('location'));
+    assert.equal(url.searchParams.get(silent ? 'prompt' : 'max_age'), silent ? 'none' : '900');
+    const redirect = await fetch(url, { redirect: 'manual' });
+    const { rows: [before] } = await owner.query(
+      "UPDATE partner_sessions SET last_activity=now()-interval '1 minute' WHERE id=$1 RETURNING last_activity", [session.id]);
+    const result = await fetch(redirect.headers.get('location'), { redirect: 'manual', headers: {
+      cookie: cookie + '; ' + start.headers.get('set-cookie').split(';')[0],
+    } });
+    const path = result.headers.get('location');
+    assert.equal(path, entry + (silent ? '?continued=1' : ''));
+    assert.equal(await link(path), file);
+    const { rows: [after] } = await owner.query('SELECT last_activity FROM partner_sessions WHERE id=$1', [session.id]);
+    if (silent) assert.deepEqual(after.last_activity, before.last_activity);
+    else assert.ok(after.last_activity > before.last_activity);
+  }
+  assert.equal((await remove()).headers.get('location'), entry);
+  assert.equal(await link(), undefined);
+  await owner.query("UPDATE partner_sessions SET last_activity=now()-interval '3 hours' WHERE id=$1", [session.id]);
+  const expired = await remove();
+  assert.equal(expired.status, 401);
+  assert.ok((await expired.text()).includes('href="/auth/sign-in?returnTo=' + encodeURIComponent(entry) + '"'));
+});

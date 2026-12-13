@@ -129,6 +129,13 @@ async function follow(start, previous, change = () => {}) {
   };
 }
 
+async function changeReturn(flow, path) {
+  const changed = await owner.query(
+    "UPDATE auth_transactions SET return_path=$1 WHERE state_digest=sha256(convert_to($2, 'UTF8'))",
+    [path, flow.callback.searchParams.get('state')]);
+  assert.equal(changed.rowCount, 1);
+}
+
 function sessionCookie(result) {
   const value = result.headers.getSetCookie().find(item => item.startsWith('__Host-signpuddle='));
   return value?.split(';')[0];
@@ -506,12 +513,17 @@ test('without renewal consent a bound silent authorization preserves identity, a
     assert.equal(params.has('max_age'), false);
   });
   assert.ok([400, 403].includes((await flow.finish(flow.cookie.replace(cookie, other))).status));
+  const altered = await follow(await post(base, cookie, 'continue', csrfOf(html)), cookie);
+  await changeReturn(altered, '/en/?country=BR&continued=1');
+  const rejected = await altered.finish();
+  assert.equal(rejected.status, 400);
+  assert.equal(location(rejected), null);
   const again = await follow(await post(base, cookie, 'continue', csrfOf(html)), cookie);
   primary.response.scope = 'openid profile remember_session';
   const result = await again.finish();
   delete primary.response.scope;
   assert.equal(result.status, 303);
-  assert.equal(new URL(location(result), base).pathname, '/auth/session');
+  assert.equal(location(result), '/auth/session?continued=1');
   assert.equal(sessionCookie(result), undefined);
   const returned = await fetch(base + location(result), { headers: { cookie } });
   assert.equal(returned.status, 200);
@@ -991,10 +1003,7 @@ test('OIDC canonicalizes supported UI prefixes and negotiates only unprefixed re
 
 test('the OIDC callback rechecks the stored ordinary return before redirecting', async () => {
   const flow = await authorize();
-  const changed = await owner.query(
-    "UPDATE auth_transactions SET return_path=$1 WHERE state_digest=sha256(convert_to($2, 'UTF8'))",
-    [collection + '?country=BR', flow.callback.searchParams.get('state')]);
-  assert.equal(changed.rowCount, 1);
+  await changeReturn(flow, collection + '?country=BR');
   const response = await flow.finish();
   assert.equal(response.status, 400);
   assert.equal(location(response), null);
@@ -1036,4 +1045,21 @@ test('word matching trims Unicode whitespace while sign-in excludes control char
   assert.match(html, />Flor</);
   assert.doesNotMatch(html, /href="\/auth\/sign-in\?returnTo=/);
   assert.equal((await get('/auth/sign-in?returnTo=' + encodeURIComponent(path))).status, 400);
+});
+
+test('OIDC session challenges ignore posted pages and consume invalid workflow returns once', async () => {
+  const base = await partner(primary);
+  const cookie = sessionCookie(await (await authorize(base)).finish());
+  const csrf = csrfOf(await (await session(base, cookie)).text());
+  const confirm = async () => follow(await fetch(base + '/auth/step-up', {
+    method: 'POST', redirect: 'manual', headers: { cookie, origin: base },
+    body: new URLSearchParams({ csrf, returnTo: collection + '/admin' }),
+  }), cookie);
+  const flow = await confirm();
+  await changeReturn(flow, collection + '/imports');
+  for (const response of [await flow.finish(), await flow.finish()]) {
+    assert.equal(response.status, 400);
+    assert.equal(location(response), null);
+  }
+  assert.equal(location(await (await confirm()).finish()), '/auth/session');
 });

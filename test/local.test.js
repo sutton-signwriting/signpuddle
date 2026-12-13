@@ -557,3 +557,49 @@ test('local sign-in restores a localized tool and rejects an Entry on Translate'
   assert.equal(result.status, 303);
   assert.equal(result.headers.get('location'), returnTo);
 });
+
+test('local confirmation checks the destination at the prompt and on password submission', async () => {
+  assert.equal(cli(['create', 'Reviewer'], password), 0);
+  const cookie = cookieFor(await signIn('Reviewer'));
+  const { csrf } = await session(cookie);
+  const path = '/auth/step-up';
+  const root = '/pt-BR/collections/00000000-0000-4000-8000-000000000001';
+  const job = root + '/imports/00000000-0000-4000-8000-000000000002';
+  const prompt = await post(path, cookie, { csrf, returnTo: job.replace('pt-BR', 'pt-br') });
+  assert.equal(prompt.status, 200);
+  assert.ok((await prompt.text()).includes('name="returnTo" value="' + job + '"'));
+  for (const returnTo of [root + '/imports', job + '?next=//example.org', job + '#fragment']) {
+    for (const fields of [{ csrf, returnTo }, { csrf, returnTo, password }]) {
+      const rejected = await post(path, cookie, fields);
+      assert.equal(rejected.status, 400);
+      assert.equal(rejected.headers.get('location'), null);
+    }
+  }
+  const fallback = await post(path, cookie, { csrf });
+  assert.match(await fallback.text(), /name="returnTo" value="\/auth\/session"/);
+  assert.equal((await post(path, cookie, { csrf, password })).headers.get('location'), '/auth/session');
+});
+
+test('ordinary local sign-in restores drafts and refuses administration pages on GET and POST', async () => {
+  const username = 'Draft reviewer';
+  assert.equal(cli(['create', username], password), 0);
+  const path = '/auth/sign-in';
+  const drafts = '/ar/drafts';
+  const link = /href="(\/auth\/sign-in\?returnTo=[^"]+)"/.exec(await (await get(drafts)).text())[1];
+  const start = await get(link);
+  const cookie = start.headers.get('set-cookie').split(';')[0];
+  const html = await start.text();
+  assert.ok(html.includes('name="returnTo" value="' + drafts + '"'));
+  const form = { csrf: token(html), username, password };
+  const root = '/ar/collections/00000000-0000-4000-8000-000000000001';
+  for (const returnTo of ['/ar/collections/new', root + '/admin', root + '/recover', '/auth/session']) {
+    for (const response of [await get(path + '?returnTo=' + encodeURIComponent(returnTo)),
+      await post(path, cookie, { ...form, returnTo })]) {
+      assert.equal(response.status, 400);
+      assert.equal(response.headers.get('location'), null);
+    }
+  }
+  const result = await post(path, cookie, { ...form, returnTo: drafts });
+  assert.equal(result.headers.get('location'), drafts);
+  assert.match(await (await get(drafts, cookieFor(result))).text(), /lang="ar" dir="rtl"/);
+});

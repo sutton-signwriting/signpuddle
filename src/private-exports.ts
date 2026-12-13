@@ -1,3 +1,4 @@
+import { protectedPages } from './browse-paths.js';
 import { downloadRange } from './download-range.js';
 import { Router, urlencoded, type Response } from 'express';
 import { open } from 'node:fs/promises';
@@ -65,7 +66,7 @@ export function privateExports(db: Pool, sessions: SessionStore, origin: string,
     const show = (id?: string, failure?: string) => {
       const link = id && path + '?job=' + id;
       if (link) res.status(202).location(link).set('Retry-After', '3');
-      res.send(templates.render('export.njk', { ...context, path, csrf, link, format, failure, signedIn: true }));
+      res.send(templates.render('export.njk', { ...context, links: protectedPages(locale), path, csrf, link, format, failure, signedIn: true }));
     };
     if (req.method === 'POST') {
       if (!csrf || req.body?.csrf !== csrf || req.get('origin') !== origin) return res.status(403).end();

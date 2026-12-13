@@ -5,7 +5,7 @@
   {% if cid %}<a href="{{ home }}">{{ t.browse }}</a>{% endif %}
   {% if missing %}<h1>{{ t.missing }}</h1>
   {% elif not cid %}<h1>{{ t.collections }} ({{ total }})</h1>
-  {% if canCreate %}<p><a href="/{{ locale }}/collections/new">{{ t.createCollection }}</a></p>{% endif %}
+  {% if canCreate %}<p><a href="{{ links.newCollection }}">{{ t.createCollection }}</a></p>{% endif %}
   <form method="get" action="{{ home }}">
     {% for control in controls %}
     <label>{{ t[control.field] }}
@@ -28,7 +28,7 @@
     <p><a href="{{ item.countryUrl }}">{{ item.place }}</a>{% if item.region %} · <bdi>{{ item.region_name }}</bdi>{% endif %}</p>
     <p>{{ t[item.kind] }} · <bdi>{{ item.language }}</bdi></p>
     <p><bdi>{{ item.description }}</bdi></p>
-    {% if item.level >= levels.manage %}<p><a href="{{ item.url }}/admin">{{ t.settings }}</a></p>{% endif %}
+    {% if item.level >= levels.manage %}<p><a href="{{ links.admin(item.id) }}">{{ t.settings }}</a></p>{% endif %}
     {% if not cid %}<p>{{ t.entries }} ({{ item.entry_count }})</p>{% endif %}
   </article>
   {% if cid %}

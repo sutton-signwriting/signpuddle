@@ -10,7 +10,7 @@ import { searchWords } from './word-search.js';
 import { levels } from './policy.js';
 import {
   tools, toolPage, toolLink, signText, browsePage, supportedLocale, localized, switchLocale,
-  signInLink, searchPage, searchForm, newEntryForm,
+  signInLink, searchPage, searchForm, newEntryForm, protectedPages,
 } from './browse-paths.js';
 import type { Challenge } from './auth.js';
 import { AuthorizationRequired, type SessionStore } from './session-store.js';
@@ -63,7 +63,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     let canCreate = false;
     try {
       if (!prefix) mapped = await legacyLocale(db, ui);
-      const continued = !cid && req.query.continued === '1';
+      const continued = (!cid || !!eid) && req.method === 'GET' && req.query.continued === '1';
       if (!res.locals.throttled || !prefix) {
         principal = await sessions?.use(req, continued || res.locals.throttled ? 'background' : undefined);
       }
@@ -87,7 +87,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     }
     const uiLocale = prefix ?? mapped ?? principal?.locale ?? fallback;
     const context = {
-      ...uiContext(uiLocale), searchForm, newEntryForm, tools, toolLink, home: localized(uiLocale, '/'),
+      ...uiContext(uiLocale), links: protectedPages(uiLocale), searchForm, newEntryForm, tools, toolLink, home: localized(uiLocale, '/'),
       signedIn: !!principal?.id, canContinue: principal && !principal.id,
     };
     const { locale, t } = context;
@@ -213,7 +213,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         const previewResult = entry && req.method === 'POST' ? preview(req.body) : null;
         res.status(!entry ? 404 : previewResult?.invalid ? 422 : 200).send(await entryPage(entry, previewResult, {
           csrf: sessions?.csrfToken(req), media: media && entry && await attachments(db, cid, eid, principal?.id),
-          ...context, levels, signIn: entry && signIn, root, destination, switches: switches(!entry),
+          ...context, cid, levels, signIn: entry && signIn, root, destination, switches: switches(!entry),
         }));
         return;
       }

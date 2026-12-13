@@ -454,12 +454,13 @@ test('invalid navigation tokens get bound reauthorization without extending the 
   provider.response.profile.site_grants = [globalAdmin];
   const { cookie } = await signIn();
   provider.response.invalidToken = true;
-  const start = await get('/en/?country=BR', cookie);
+  const start = await get('/en/?country=BR&language=Libras&token=private', cookie);
   assert.equal(start.status, 303);
   assert.equal(new URL(location(start)).searchParams.get('prompt'), 'none');
   provider.response.invalidToken = false;
   t.mock.timers.tick(60000);
   const callback = await finish(start, cookie);
+  assert.equal(location(callback), '/en/?country=BR&language=Libras&continued=1');
   const page = await get(location(callback), cookie);
   const html = await page.text();
   assert.match(html, /Create a Collection/);
@@ -477,4 +478,28 @@ test('administrative confirmation shares the sign-in rate limit', async () => {
     await start.body.cancel();
   }
   assert.equal((await post(create, cookie, { csrf })).status, 429);
+});
+
+test('recovery and administration resume at the selected form without replaying the write', async () => {
+  provider.response.profile.site_grants = [globalAdmin];
+  const { cookie, csrf } = await signIn();
+  const recovery = hidden + '/recover';
+  const admin = hidden + '/admin';
+  const redirect = await get(create + '?recover=' + hidden.split('/').at(-1), cookie);
+  assert.equal(location(redirect), recovery);
+  const fields = { csrf, revision: '1', action: 'recover', returnTo: admin };
+  const challenge = await post(recovery, cookie, fields);
+  const resumed = await finish(challenge, cookie);
+  assert.equal(location(resumed), recovery);
+  assert.ok((await (await get(recovery, cookie)).text()).includes('action="' + recovery + '"'));
+  assert.equal((await get(hidden, cookie)).status, 404);
+  assert.equal(location(await post(recovery, cookie, fields)), hidden);
+  const revision = revisionOf(await (await get(admin, cookie)).text());
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=NULL');
+  const change = await post(admin, cookie, { ...metadata, csrf, revision, action: 'metadata', returnTo: recovery });
+  assert.equal(location(await finish(change, cookie)), admin);
+  const page = await (await get(admin, cookie)).text();
+  assert.ok(page.includes('action="' + admin + '"'));
+  assert.match(page, /Private garden/);
+  assert.doesNotMatch(page, /New signs/);
 });

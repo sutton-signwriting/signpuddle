@@ -6,20 +6,21 @@
     <button>{{ label }}</button>
   </form>
 {% endmacro %}
-{% set base = destination + "/media" %}
+{% set actions = links.media(cid, entry.id) %}
 {% set canAttach = csrf and (entry.level >= levels.edit or (entry.level >= levels.add and media.initial)) %}
 {% if canAttach or media.files.length %}
 <section>
   <h2>{{ t.media }}</h2>
   {% for file in media.files %}
-  {% set url = file.url or base + "/" + file.id %}
+  {% set attachment = actions.file(file.id) %}
+  {% set url = file.url or attachment.url %}
   <figure>
     {% if file.video %}<video controls preload="metadata" src="{{ url }}"></video>
     {% else %}<img src="{{ url }}" alt="{{ file.filename }}">{% endif %}
     <figcaption><a href="{{ url }}"><bdi>{{ file.filename }}</bdi></a></figcaption>
     {% if csrf and entry.level >= levels.edit %}
-    {{ upload(base + "/" + file.id + "/replace", t.replaceMedia) }}
-    <form action="{{ base }}/{{ file.id }}/delete" method="post">
+    {{ upload(attachment.replace, t.replaceMedia) }}
+    <form action="{{ attachment.remove }}" method="post">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <input type="hidden" name="revision" value="{{ media.revision }}">
       <label><input type="checkbox" name="confirm" value="yes" required> {{ t.confirmMedia }}</label>
@@ -29,7 +30,7 @@
   </figure>
   {% endfor %}
   {% if canAttach %}
-  {{ upload(base, t.attach) }}
+  {{ upload(actions.upload, t.attach) }}
   {% endif %}
 </section>
 {% endif %}

@@ -351,13 +351,17 @@ test('recent authentication expires after approval and requires a fresh confirma
   await work();
   assert.doesNotMatch(await page(collection), /Orchid/);
   assert.match(await page(job), /approve to continue/);
-  const challenge = await approve(job);
+  const challenge = await approve(job, { returnTo: path });
   assert.equal(new URL(challenge.headers.get('location')).searchParams.get('max_age'), '900');
   const redirect = await fetch(challenge.headers.get('location'), { redirect: 'manual' });
   const end = await fetch(redirect.headers.get('location'), { redirect: 'manual', headers: {
     cookie: cookie + '; ' + challenge.headers.get('set-cookie').split(';')[0],
   } });
   assert.equal(end.headers.get('location'), job);
+  const review = await page(job);
+  assert.ok(review.includes('action="' + job + '"'));
+  assert.match(review, /approve to continue/);
+  assert.doesNotMatch(await page(collection), /Orchid/);
   assert.equal((await approve(job)).status, 303);
   await work();
   assert.match(await page(job), /Import complete/);
@@ -689,4 +693,15 @@ test('a silent return to the upload form never extends idle time', async () => {
   assert.equal((await get(path + '?continued=1')).status, 200);
   await owner.query("UPDATE partner_sessions SET last_activity=last_activity-interval '2 minutes'");
   assert.equal((await get(path + '?continued=1')).status, 401);
+});
+
+test('sign-in links identify the imports list and valid jobs without reflecting malformed IDs', async () => {
+  const job = path + '/00000000-0000-4000-8000-000000000002';
+  for (const target of [path, job]) {
+    const response = await fetch(origin + target + '?key=private');
+    assert.ok((await response.text()).includes('href="/auth/sign-in?returnTo=' + encodeURIComponent(target) + '"'));
+  }
+  const invalid = await fetch(origin + path + '/bad');
+  assert.equal(invalid.status, 404);
+  assert.doesNotMatch(await invalid.text(), /returnTo=/);
 });

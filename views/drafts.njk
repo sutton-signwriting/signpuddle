@@ -5,7 +5,7 @@
 {% if not drafts.length %}<p>{{ t.emptyDrafts }}</p>{% endif %}
 <ul>
 {% for draft in drafts %}
-  <li><a href="/{{ locale }}/collections/{{ draft.collection_id }}/entries/{% if draft.entry_id %}{{ draft.entry_id }}/edit{% else %}new{% endif %}">{{ draft.name }} · {{ t.resume }} · {{ draft.updated_at.toISOString() }}</a></li>
+  <li><a href="{{ links.edit(draft.collection_id, draft.entry_id) if draft.entry_id else links.newEntry(draft.collection_id) }}">{{ draft.name }} · {{ t.resume }} · {{ draft.updated_at.toISOString() }}</a></li>
 {% endfor %}
 </ul>
 {% endblock %}

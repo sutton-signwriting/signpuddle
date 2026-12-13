@@ -727,3 +727,18 @@ test('a preview cannot reuse a private submission discarded while it waited for 
   assert.doesNotMatch(await result.text(), /discarded version/);
   assert.equal((await owner.query('SELECT FROM draft_recoveries')).rowCount, 0);
 });
+
+test('writer sign-in links return to the canonical form and recheck current access', async () => {
+  for (const [path, status] of [['/en/drafts', 200], [create, 200], [edit, 403], [entry + '/delete', 403]]) {
+    const response = await get(path.replace('/0000', '/%30000') + '?binding=private');
+    assert.equal(response.status, 401);
+    const link = /href="(\/auth\/sign-in\?returnTo=[^"]+)"/.exec(await response.text())[1];
+    assert.equal(link, '/auth/sign-in?returnTo=' + encodeURIComponent(path));
+    const result = await finish(await get(link));
+    assert.equal(location(result), path);
+    const cookie = result.headers.getSetCookie().find(item => item.startsWith('__Host-signpuddle=')).split(';')[0];
+    const resumed = await get(location(result), cookie);
+    assert.equal(resumed.status, status);
+    if (path === create) assert.ok((await resumed.text()).includes('action="' + path + '"'));
+  }
+});

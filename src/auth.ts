@@ -75,10 +75,7 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     }).href;
   });
   routes.get('/auth/sign-in', throttle, async (req, res) => {
-    const target = destination(req.query.returnTo);
-    if (!target) return failure(res, 400);
-    res.locals.locale = target.locale ?? res.locals.locale;
-    await start(res, target.path, 'sign-in');
+    await start(res, req.query.returnTo, 'sign-in');
   });
   routes.post('/auth/continue', throttle, form, protect, async (req, res) => {
     const session = await sessions.use(req, 'background');
@@ -92,7 +89,10 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     res.locals.locale = session.locale;
     await start(res, '/auth/session', 'step-up', session.sessionId);
   });
-  async function start(res: Response, path: string, intent: Intent, sessionId?: string) {
+  async function start(res: Response, path: unknown, intent: Intent, sessionId?: string) {
+    const target = destination(path, intent);
+    if (!target) return failure(res, 400);
+    res.locals.locale = target.locale ?? res.locals.locale;
     const config = await login.configuration();
     const state = oidc.randomState();
     const binding = oidc.randomState();
@@ -113,7 +113,7 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     await db.query(`INSERT INTO auth_transactions
       (state_digest, browser_digest, issuer, client_id, redirect_uri, intent, nonce, verifier, return_path, session_id)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-      [digest(state), digest(binding), login.issuer, login.clientId, login.callback, intent, nonce, verifier, path, sessionId]);
+      [digest(state), digest(binding), login.issuer, login.clientId, login.callback, intent, nonce, verifier, target.path, sessionId]);
     res.cookie(bindingName, binding, { ...cookie, maxAge: 600_000 }).redirect(303, url.href);
   }
   routes.get('/auth/callback', async (req, res) => {
@@ -133,12 +133,13 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     if (!transaction) return failure(res, 400);
     res.clearCookie(bindingName, cookie);
     const sessionPath = transaction.intent === 'continue' ? '/auth/session?continued=1' : '/auth/session';
-    const target = transaction.session_id ? { path: sessionPath, locale: undefined } : destination(transaction.return_path);
+    const target = destination(transaction.return_path, transaction.intent);
+    if (!target) return failure(res, 400);
     if (transaction.session_id && url.searchParams.get('iss') === login.issuer && url.searchParams.has('error')) {
       return res.redirect(303, sessionPath);
     }
-    res.locals.locale = target?.locale ?? res.locals.locale;
-    if (!target || url.searchParams.get('iss') !== login.issuer || !url.searchParams.get('code')) {
+    res.locals.locale = target.locale ?? res.locals.locale;
+    if (url.searchParams.get('iss') !== login.issuer || !url.searchParams.get('code')) {
       return failure(res, 400);
     }
     let authorization;
@@ -151,7 +152,7 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
       const session = await sessions.use(req, 'background', { sessionId: transaction.session_id, authorization });
       if (!session?.id) return failure(res, 403);
       // Server-selected destinations must treat a silent return as background activity.
-      const path = transaction.return_path;
+      const path = target.path;
       const marker = transaction.intent === 'continue' ? (path.includes('?') ? '&' : '?') + 'continued=1' : '';
       return res.redirect(303, path + marker);
     }

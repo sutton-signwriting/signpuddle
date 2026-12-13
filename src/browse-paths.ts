@@ -1,3 +1,4 @@
+import type { Intent } from './login.js';
 import { frequencyParams, frequencyQuery } from './frequency.js';
 import { signParams, signQuery } from './sign-search.js';
 import { wordQuery } from './word-search.js';
@@ -81,6 +82,44 @@ export function newEntryForm(root: string) {
   return root + '/entries/new';
 }
 
+export function protectedPages(locale: Locale) {
+  const collection = (cid: string) => localized(locale, browsePage({ cid }).root);
+  const entry = (cid: string, eid: string) => localized(locale, browsePage({ cid, eid }).path());
+  return {
+    collection, entry,
+    drafts: localized(locale, '/drafts'),
+    newCollection: localized(locale, '/collections/new'),
+    admin: (cid: string) => collection(cid) + '/admin',
+    recover: (cid: string) => collection(cid) + '/recover',
+    imports: (cid: string, job?: string) => collection(cid) + '/imports' + (job ? '/' + job : ''),
+    newEntry: (cid: string) => newEntryForm(collection(cid)),
+    edit: (cid: string, eid: string) => entry(cid, eid) + '/edit',
+    delete: (cid: string, eid: string) => entry(cid, eid) + '/delete',
+    media(cid: string, eid: string) {
+      const upload = entry(cid, eid) + '/media';
+      function file(mid: string) {
+        const url = upload + '/' + mid;
+        return { url, replace: url + '/replace', remove: url + '/delete' };
+      }
+      return { upload, file };
+    },
+  };
+}
+
+function protectedReturn(locale: Locale, path: string, intent: Intent) {
+  const pages = protectedPages(locale);
+  if (path === pages.drafts) return intent !== 'step-up';
+  if (path === pages.newCollection) return intent !== 'sign-in';
+  // Compare the entire path to the generated page, including its prefix and IDs.
+  const [, , , cid, , id] = path.split('/');
+  if (!isUuid(cid)) return false;
+  if (path === pages.admin(cid) || path === pages.recover(cid)) return intent !== 'sign-in';
+  if (path === pages.newEntry(cid) || path === pages.imports(cid)) return intent !== 'step-up';
+  if (!isUuid(id)) return false;
+  if (path === pages.edit(cid, id)) return intent !== 'step-up';
+  return path === pages.entry(cid, id) || path === pages.delete(cid, id) || path === pages.imports(cid, id);
+}
+
 export function searchForm(root: string, type: 'word' | 'sign' | 'symbol' | 'query' = 'word') {
   return root + '/search' + (type === 'word' ? '' : '?type=' + type);
 }
@@ -158,13 +197,17 @@ export function toolLink(root: string, tool: typeof tools[number], entry?: unkno
   return { tool, entryParam, path: root + '/tools/' + tool.name + query };
 }
 
-export function destination(value: unknown = '/'): Destination | undefined {
+export function destination(value: unknown, intent: Intent = 'sign-in'): Destination | undefined {
+  if (value === undefined) value = intent === 'sign-in' ? '/' : '/auth/session';
+  if (value === '/auth/session' && intent !== 'sign-in') return { locale: undefined, path: value };
   if (typeof value !== 'string' || value.length > 2560 || /[\\#\s\p{Cc}]/u.test(value)) return;
   const [rawPath, query, extra] = value.split('?');
   if (extra !== undefined || (query !== undefined && query.split('&').some(pair => !/^[^=]+=[^=]*$/.test(pair)))) return;
   const locale = supportedLocale(/^\/([^/]+)\//.exec(rawPath)?.[1]);
   const route = locale ? rawPath.slice(locale.length + 1) : rawPath;
   const path = locale ? localized(locale, route) : route;
+  if (locale && query === undefined && protectedReturn(locale, path, intent)) return { locale, path };
+  if (intent === 'step-up' || (intent === 'continue' && (!locale || route !== '/'))) return;
   if (locale) {
     const tool = /^\/collections\/([^/]+)\/tools\/([^/]+)$/.exec(route);
     if (tool && isUuid(tool[1])) {
@@ -172,12 +215,6 @@ export function destination(value: unknown = '/'): Destination | undefined {
       const page = toolPage(root, tool[2], new URLSearchParams(query).get('entry'));
       if (!page || page.path !== path + (query === undefined ? '' : '?' + query)) return;
       return { locale, path: page.path };
-    }
-    if (query === undefined) {
-      const imports = /^\/collections\/([^/]+)\/imports(?:\/([^/]+))?$/.exec(route);
-      if (imports && isUuid(imports[1]) && (!imports[2] || isUuid(imports[2]))) return { locale, path };
-      const editor = /^\/collections\/([^/]+)\/entries\/(?:new|([^/]+)\/(?:edit|delete))$/.exec(route);
-      if (route === '/drafts' || (editor && isUuid(editor[1]) && (!editor[2] || isUuid(editor[2])))) return { locale, path };
     }
   }
   const search = /^\/collections\/([^/]+)\/search$/.exec(route);

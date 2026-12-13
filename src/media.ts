@@ -1,3 +1,4 @@
+import { protectedPages, signInLink } from './browse-paths.js';
 import { downloadRange } from './download-range.js';
 import { Router, urlencoded } from 'express';
 import { pipeline } from 'node:stream/promises';
@@ -159,7 +160,7 @@ export function mediaRoutes(db: Pool, store: MediaStorage, login: { origin: stri
     const locale = locales.find(tag => tag === req.params.locale);
     res.set('Cache-Control', 'private, no-store');
     if (!locale || !isUuid(cid) || !isUuid(eid) || (mid && !isUuid(mid))) return res.status(404).end();
-    const path = '/' + locale + '/collections/' + cid + '/entries/' + eid;
+    const path = protectedPages(locale).entry(cid, eid);
     res.locals.locale = locale;
     res.set('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' " + (login.issuer ?? ''));
     const context = uiContext(locale);
@@ -197,7 +198,7 @@ export function mediaRoutes(db: Pool, store: MediaStorage, login: { origin: stri
         413: t.formTooLarge, 422: t.invalidMedia,
       };
       res.status(status).send(templates.render('error.njk', {
-        ...context, message: messages[status] ?? t.unavailable, signIn: status === 401 && '/auth/sign-in',
+        ...context, message: messages[status] ?? t.unavailable, signIn: status === 401 && signInLink(path),
         retry: status !== 404 && path,
       }));
     }

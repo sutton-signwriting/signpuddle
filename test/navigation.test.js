@@ -168,3 +168,75 @@ test('translation hands off to the localized new Entry form without carrying too
   assert.deepEqual(navigation.destination(path), { locale: 'pt', path });
   assert.equal(navigation.destination(path + '?text=private'), undefined);
 });
+
+test('ordinary sign-in and step-up share localized pages but allow different returns', () => {
+  const pages = navigation.protectedPages('pt-BR');
+  for (const [path, route, signIn, stepUp] of [
+    [pages.drafts, '/drafts', true, false],
+    [pages.newCollection, '/collections/new', false, true],
+    [pages.admin(cid), collection + '/admin', false, true],
+    [pages.recover(cid), collection + '/recover', false, true],
+    [pages.imports(cid), collection + '/imports', true, false],
+    [pages.imports(cid, eid), collection + '/imports/' + eid, true, true],
+    [pages.newEntry(cid), collection + '/entries/new', true, false],
+    [pages.entry(cid, eid), entry, true, true],
+    [pages.edit(cid, eid), entry + '/edit', true, false],
+    [pages.delete(cid, eid), entry + '/delete', true, true],
+  ]) {
+    assert.equal(path, '/pt-BR' + route);
+    const target = { locale: 'pt-BR', path };
+    assert.deepEqual(navigation.destination(path), signIn ? target : undefined, path);
+    assert.deepEqual(navigation.destination(path, 'step-up'), stepUp ? target : undefined, path);
+    assert.equal(navigation.destination(route, 'step-up'), undefined);
+    if (route !== entry) assert.equal(navigation.destination(route), undefined);
+    assert.equal(navigation.switchLocale(target, 'ar'), '/ar' + route);
+  }
+  const session = { path: '/auth/session', locale: undefined };
+  assert.deepEqual(navigation.destination(undefined, 'step-up'), session);
+  assert.deepEqual(navigation.destination(session.path, 'step-up'), session);
+  for (const path of ['/en/', '/en' + collection, '/en' + search, '/en' + collection + '/tools/signtext']) {
+    assert.equal(navigation.destination(path, 'step-up'), undefined);
+  }
+});
+
+test('silent continuation accepts only session, filtered lists and localized workflow pages', () => {
+  const root = '/pt' + collection;
+  const detail = '/pt' + entry;
+  const filtered = '/pt/?country=BR&language=A+%26+B&page=2';
+  for (const path of [filtered, '/pt/', '/pt/drafts', '/pt/collections/new', root + '/admin', root + '/recover',
+    root + '/entries/new', detail, detail + '/edit', detail + '/delete', root + '/imports', root + '/imports/' + eid]) {
+    assert.deepEqual(navigation.destination(path, 'continue'), { locale: 'pt', path });
+  }
+  assert.deepEqual(navigation.destination('/auth/session', 'continue'), { locale: undefined, path: '/auth/session' });
+  for (const path of [root, entry, '/pt' + search, root + '/tools/signmaker', '/?country=BR', filtered + '&continued=1']) {
+    assert.equal(navigation.destination(path, 'continue'), undefined, path);
+  }
+});
+
+test('all return intents reject malformed protected routes and injected state', () => {
+  const root = '/pt' + collection;
+  const detail = '/pt' + entry;
+  for (const intent of ['sign-in', 'step-up', 'continue']) {
+    for (const path of ['/auth/callback', '/auth/session?', '/auth/session?continued=1', '/fr' + entry,
+      '/pt/collections/bad/admin', '/pt/collections/bad/recover', '/pt/collections/new/extra',
+      root + '/imports/bad', root + '/imports/' + eid + '/approve', root + '/entries/bad/delete',
+      detail + '/delete/', detail + '/media', detail + '/sign.png', detail + '/delete?confirm=yes',
+      detail + '/delete#confirm', detail + '%2Fdelete', detail + '/delete\n', detail + '\\delete',
+      root + '/admin?returnTo=//example.org', '//example.org' + detail, 'https://example.org' + detail,
+      [detail, detail]]) {
+      assert.equal(navigation.destination(path, intent), undefined, intent + ' ' + path);
+    }
+  }
+});
+
+test('media forms use the localized Entry but only the Entry itself is a return destination', () => {
+  const mid = '00000000-0000-4000-8000-000000000003';
+  const media = navigation.protectedPages('ar').media(cid, eid);
+  const base = '/ar' + entry + '/media';
+  assert.equal(media.upload, base);
+  const file = media.file(mid);
+  assert.deepEqual(file, { url: base + '/' + mid, replace: base + '/' + mid + '/replace', remove: base + '/' + mid + '/delete' });
+  for (const path of [media.upload, file.url, file.replace, file.remove]) {
+    for (const intent of ['sign-in', 'step-up', 'continue']) assert.equal(navigation.destination(path, intent), undefined);
+  }
+});

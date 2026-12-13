@@ -1,4 +1,4 @@
-import { toolFor, searchForm } from './browse-paths.js';
+import { toolFor, searchForm, protectedPages, signInLink } from './browse-paths.js';
 import { passage, translation } from './translation.js';
 import { Router, urlencoded } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -40,14 +40,14 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
     throttle(req, res, next);
   }, async (req, res) => {
     const locale = res.locals.locale;
-    const context = uiContext(locale);
+    const links = protectedPages(locale);
+    const context = { ...uiContext(locale), links };
     const { t } = context;
     const cid = req.params.cid as string | undefined;
     const eid = (req.params.eid as string | undefined) ?? null;
-    const collection = '/' + locale + '/collections/' + cid;
-    const cancel = collection + (eid ? '/entries/' + eid : '');
-    const path = req.path;
-    const deleting = path.endsWith('/delete');
+    const deleting = req.path.endsWith('/delete');
+    const path = !cid ? links.drafts : !eid ? links.newEntry(cid)
+      : deleting ? links.delete(cid, eid) : links.edit(cid, eid);
     const post = req.method === 'POST';
     const csrf = sessions.csrfToken(req);
     let held = false;
@@ -57,7 +57,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         413: t.formTooLarge, 422: t.invalidEntry,
       };
       res.status(status).send(templates.render('error.njk', {
-        ...context, message: messages[status] ?? t.unavailable, signIn: status === 401 && '/auth/sign-in?returnTo=' + encodeURIComponent(path),
+        ...context, message: messages[status] ?? t.unavailable, signIn: status === 401 && signInLink(path),
         held, retry: !deleting && (status === 409 || (held && [403, 503].includes(status))) && path,
       }));
     };
@@ -107,6 +107,8 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         return res.send(templates.render('drafts.njk', { ...context, signedIn: true, drafts }));
       }
       const target = { owner, cid, eid };
+      const collection = links.collection(cid);
+      const cancel = eid ? links.entry(cid, eid) : collection;
       if (deleting) {
         const { item, prepared: { entry } } = await preflightCollection(sessions, actor, target, 'manage', prepareTarget);
         if (!post) {
@@ -141,7 +143,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         checkFields(saved.payload);
         if (!invalid) {
           const id = await publish(sessions, actor, target, saved, item);
-          return res.redirect(303, collection + '/entries/' + id);
+          return res.redirect(303, links.entry(cid, id));
         }
       }
       const editor = await writeCollection(sessions, actor, {

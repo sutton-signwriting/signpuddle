@@ -1,3 +1,4 @@
+import { localized, protectedPages } from './browse-paths.js';
 import { Router, urlencoded } from 'express';
 import nunjucks from 'nunjucks';
 import type { Pool } from 'pg';
@@ -36,7 +37,8 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
     const cid = req.params.cid as string | undefined;
     const recover = req.path.endsWith('/recover');
     const settings = !!cid && !recover;
-    const path = '/' + locale + '/collections/' + (cid ? cid + (recover ? '/recover' : '/admin') : 'new');
+    const links = protectedPages(locale);
+    const path = !cid ? links.newCollection : recover ? links.recover(cid) : links.admin(cid);
     const context = uiContext(locale);
     const { t } = context;
     const csrf = sessions.csrfToken(req);
@@ -67,7 +69,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
       if (!write && !cid && req.query.recover !== undefined) {
         const id = req.query.recover;
         if (typeof id !== 'string' || !isUuid(id)) return fail(422);
-        return res.redirect('/' + locale + '/collections/' + id + '/recover');
+        return res.redirect(links.recover(id));
       }
       const previous = cid ? await loadPolicy(db, cid, actor.id, settings && !write && actor.recent) : undefined;
       // Even a missing target must pass through the same fresh global check
@@ -81,7 +83,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
             ON x.collection_id=a.id WHERE a.level>=$2 AND a.id=$3 AND x.actor_id IS NULL`,
             [actor.id, levels.manage, cid])).rows[0];
         res.send(templates.render('admin.njk', {
-          ...context, signedIn: true, csrf, recent: actor.recent, roles, levels, kinds, icons,
+          ...context, links, signedIn: true, csrf, recent: actor.recent, roles, levels, kinds, icons,
           item: settings ? previous : {}, path, settings,
           recover, cid, build, revision: previous && previous.policy_revision,
         }));
@@ -105,7 +107,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
       });
       if (settings && req.body.action === 'policy' && req.body.public_level === '1' && !previous?.public_level) await publishCollectionMedia(id);
       const archived = settings && req.body.action === 'archive';
-      res.redirect(303, '/' + locale + '/' + (archived ? '' : 'collections/' + id));
+      res.redirect(303, archived ? localized(locale, '/') : links.collection(id));
     } catch (error) {
       if (error instanceof ConfirmationRequired) return start(res, path, 'step-up', actor.sessionId);
       if (error instanceof AuthorizationRequired) {

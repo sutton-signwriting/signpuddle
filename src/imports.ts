@@ -1,3 +1,4 @@
+import { protectedPages, signInLink } from './browse-paths.js';
 import { randomUUID } from 'node:crypto';
 import { Router, urlencoded } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -39,7 +40,9 @@ export function imports(db: Pool, login: { origin: string; issuer?: string }, se
     const context = uiContext(locale);
     const { t } = context;
     const { cid, id } = req.params as { cid: string; id?: string };
-    const path = '/' + locale + '/collections/' + cid + '/imports';
+    const links = protectedPages(locale);
+    const valid = isUuid(cid) && (!id || isUuid(id));
+    const path = links.imports(cid, id);
     const write = req.method === 'POST';
     const fail = (status: number) => {
       const messages: Record<number, string> = {
@@ -47,11 +50,10 @@ export function imports(db: Pool, login: { origin: string; issuer?: string }, se
         413: t.formTooLarge, 422: t.invalidImport,
       };
       res.status(status).send(templates.render('error.njk', {
-        ...context, message: messages[status] ?? t.unavailable, signIn: (status === 401 || (status === 404 && id)) &&
-          '/auth/sign-in?returnTo=' + encodeURIComponent(path + (id ? '/' + id : '')),
+        ...context, message: messages[status] ?? t.unavailable, signIn: valid && (status === 401 || (status === 404 && id)) && signInLink(path),
       }));
     };
-    if (!isUuid(cid) || (id && !isUuid(id))) return fail(404);
+    if (!valid) return fail(404);
     const csrf = sessions.csrfToken(req);
     if (write && (!csrf || req.get('origin') !== login.origin)) return fail(403);
     let sessionId;
@@ -64,15 +66,15 @@ export function imports(db: Pool, login: { origin: string; issuer?: string }, se
       const activity = id ? 'poll' : req.query.continued === '1' ? 'background' : undefined;
       const actor = await sessions.use(req, write ? undefined : activity);
       if (actor && !actor.id && !write && req.query.continued !== '1') {
-        return challenge(res, path + (id ? '/' + id : ''), 'continue', actor.sessionId);
+        return challenge(res, path, 'continue', actor.sessionId);
       }
       if (!actor?.id || !csrf) return fail(id ? 404 : 401);
       sessionId = actor.sessionId;
       const item = await loadPolicy(db, cid, actor.id);
       if (item?.level !== levels.admin) return fail(!id && item?.level ? 403 : 404);
-      const view = { ...context, signedIn: true, item, csrf, path };
+      const view = { ...context, signedIn: true, item, csrf, path, links };
       if (write && !id) {
-        const location = path + '/' + await enqueue(db, sessions, req, item, actor, csrf);
+        const location = links.imports(cid, await enqueue(db, sessions, req, item, actor, csrf));
         return res.status(202).location(location).send(templates.render('imports.njk', { ...view, location }));
       }
       if (!id) return res.send(templates.render('imports.njk', { ...view, key: randomUUID() }));
@@ -81,7 +83,7 @@ export function imports(db: Pool, login: { origin: string; issuer?: string }, se
       if (!job) return fail(404);
       if (write) {
         await approveImport(sessions, actor, job, req.body, item);
-        return res.redirect(303, path + '/' + job.id);
+        return res.redirect(303, path);
       }
       const { rows } = await db.query('SELECT payload FROM import_rows WHERE job_id=$1 ORDER BY ordinal LIMIT 5', [job.id]);
       res.send(templates.render('imports.njk', { ...view, job, samples: rows.map(row => JSON.parse(row.payload)) }));
@@ -89,7 +91,7 @@ export function imports(db: Pool, login: { origin: string; issuer?: string }, se
       if (error instanceof AuthorizationRequired && !id) return fail(401);
       if (error instanceof SessionEnded) return fail(401);
       if (sessionId && id && (error instanceof ConfirmationRequired || error instanceof AuthorizationRequired)) {
-        return challenge(res, path + '/' + id, error instanceof ConfirmationRequired ? 'step-up' : 'continue', sessionId);
+        return challenge(res, path, error instanceof ConfirmationRequired ? 'step-up' : 'continue', sessionId);
       }
       fail(error instanceof AdminError ? error.status : 503);
     }

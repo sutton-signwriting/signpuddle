@@ -9,8 +9,8 @@
   <h1><bdi>{{ entry.terms | join(" · ") or t.entry }}</bdi></h1>
   <nav>
     <a rel="bookmark" href="{{ destination }}">{{ t.share }}</a>
-    {% if entry.level >= levels.edit %}<a href="{{ destination }}/edit">{{ t.editEntry }}</a>{% endif %}
-    {% if entry.level >= levels.manage %}<a href="{{ destination }}/delete">{{ t.deleteEntry }}</a>{% endif %}
+    {% if entry.level >= levels.edit %}<a href="{{ links.edit(cid, entry.id) }}">{{ t.editEntry }}</a>{% endif %}
+    {% if entry.level >= levels.manage %}<a href="{{ links.delete(cid, entry.id) }}">{{ t.deleteEntry }}</a>{% endif %}
   </nav>
   {% for field in ["sign", "signtext"] %}
     {% if entry[field] %}
