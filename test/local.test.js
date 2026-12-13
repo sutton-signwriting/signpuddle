@@ -1,0 +1,281 @@
+import assert from 'node:assert/strict';
+import { createApp } from '../dist/app.js';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { before, beforeEach, test } from 'node:test';
+import { Client, Pool } from 'pg';
+import { startDatabase } from '../support/service.js';
+import express from 'express';
+import { chromium } from 'playwright';
+import { grantCollectionAccess, grantWebAccess, httpsFixture, login } from '../support/login.js';
+
+let origin, listen;
+let visitor = 0;
+beforeEach(() => { visitor++; });
+let owner, db, operatorUrl, webUrl;
+const password = 'synthetic test passphrase';
+const local = { AUTH_MODE: 'local', SIGNPUDDLE_ORIGIN: 'https://independent.test' };
+
+before(async t => {
+  t.after(() => owner?.end());
+  t.after(() => db?.end());
+  const database = await startDatabase(t);
+  webUrl = database.webUrl;
+  const ownerUrl = database.ownerUrl;
+  execFileSync(process.execPath, ['dist/migrate.js'], { env: { DATABASE_URL: ownerUrl } });
+  owner = new Client({ connectionString: ownerUrl });
+  await owner.connect();
+  db = new Pool({ connectionString: webUrl });
+  listen = await httpsFixture(t);
+  const app = express();
+  origin = await listen('127.0.0.1', app);
+  app.use(createApp(db, { ...local, SIGNPUDDLE_ORIGIN: origin }));
+  await grantCollectionAccess(owner);
+  operatorUrl = ownerUrl.replace('postgres:synthetic-admin-password', 'accounts:synthetic-account-password');
+  await owner.query(`
+    CREATE ROLE accounts LOGIN PASSWORD 'synthetic-account-password';
+    GRANT CONNECT ON DATABASE health_test TO accounts;
+    GRANT SELECT ON local_installation TO accounts;
+    GRANT INSERT (issuer, subject), SELECT (id) ON principals TO accounts;
+    GRANT INSERT, SELECT (login, principal_id), UPDATE (password_hash, enabled) ON local_accounts TO accounts;
+    GRANT DELETE, SELECT (principal_id) ON local_sessions TO accounts;
+    GRANT SELECT ON local_accounts, local_installation, principals TO health_probe;
+    GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, recent_auth_time) ON local_sessions TO health_probe;
+  `);
+});
+
+test('local auth is explicit and unavailable on either Nexus host', () => {
+  assert.doesNotThrow(() => createApp({}, local));
+  for (const origin of ['https://signpuddle.org', 'https://test.signpuddle.org', 'http://offline.test', undefined]) {
+    assert.throws(() => createApp({}, { ...local, SIGNPUDDLE_ORIGIN: origin }));
+  }
+  assert.throws(() => createApp({}, { AUTH_MODE: 'automatic' }));
+  assert.throws(() => createApp({}, { SIGNPUDDLE_ORIGIN: local.SIGNPUDDLE_ORIGIN }));
+});
+
+function cli(args, input = '', url = operatorUrl) {
+  const result = spawnSync(process.execPath, ['dist/account.js', ...args], {
+    env: { ...local, DATABASE_URL: url }, input, encoding: 'utf8',
+  });
+  assert.ok(![password, input.trim()].some(secret => secret && (result.stdout + result.stderr).includes(secret)));
+  return result.status;
+}
+
+test('only the operator can create accounts and normalized names are unique', () => {
+  assert.equal(cli(['create', 'Straße'], password + '\n'), 0);
+  assert.equal(cli(['create', ' ＳTRASSE '], password), 1);
+  assert.equal(cli(['create', 'visitor', password]), 1);
+  assert.equal(cli(['create', 'empty']), 1);
+  assert.equal(cli(['create', 'visitor', '--operator'], password, webUrl), 1);
+});
+
+const get = (path, cookie = '') => fetch(origin + path, { headers: { cookie }, redirect: 'manual' });
+const post = (path, cookie, data, source = origin) => fetch(origin + path, {
+  method: 'POST', redirect: 'manual', headers: { cookie, origin: source, 'x-forwarded-for': '192.0.2.' + visitor }, body: new URLSearchParams(data),
+});
+const token = html => /name="csrf" value="([\w-]+)"/.exec(html)[1];
+const cookieFor = res => res.headers.getSetCookie().find(c => c.startsWith('__Host-signpuddle=')).split(';')[0];
+
+async function signIn(name, secret = password) {
+  const page = await get('/auth/sign-in?returnTo=/pt/');
+  assert.equal(page.status, 200);
+  const cookie = page.headers.get('set-cookie').split(';')[0];
+  return post('/auth/sign-in', cookie, { csrf: token(await page.text()), username: name, password: secret, returnTo: '/pt/' });
+}
+
+test('local sign-in and logout use protected browser sessions without Login', async () => {
+  assert.equal(cli(['create', 'Reader'], password), 0);
+  const response = await signIn(' READER ');
+  assert.equal(response.status, 303);
+  assert.equal(response.headers.get('location'), '/pt/');
+  const cookie = cookieFor(response);
+  const header = response.headers.getSetCookie().find(c => c.startsWith(cookie));
+  for (const attribute of ['Secure', 'HttpOnly', 'SameSite=Lax', 'Path=/']) assert.ok(header.includes(attribute));
+  assert.doesNotMatch(header, /Max-Age|Expires|Domain/);
+  const session = await get('/auth/session', cookie);
+  assert.equal(session.status, 200);
+  const csrf = token(await session.text());
+  assert.equal((await post('/auth/sign-out', cookie, { csrf }, 'https://other.test')).status, 403);
+  const logout = await post('/auth/sign-out', cookie, { csrf });
+  assert.equal(logout.headers.get('location'), '/');
+  assert.equal((await get('/auth/session', cookie)).status, 401);
+  assert.equal((await get('/auth/callback')).status, 404);
+  assert.equal((await post('/oidc/backchannel-logout', '', {})).status, 404);
+});
+
+async function session(cookie) {
+  const page = await get('/auth/session', cookie);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  return { csrf: token(html), id: /<bdi>([a-f0-9-]{36})<\/bdi>/.exec(html)[1] };
+}
+
+test('reset closes every session and preserves identity, disable prevents further use', async () => {
+  assert.equal(cli(['create', 'Writer'], password), 0);
+  const first = cookieFor(await signIn('Writer'));
+  const second = cookieFor(await signIn('Writer'));
+  const { id } = await session(first);
+  const next = 'a different synthetic passphrase';
+  assert.equal(cli(['reset', 'writer'], next, webUrl), 1);
+  assert.equal(cli(['reset', 'writer'], next), 0);
+  for (const cookie of [first, second]) assert.equal((await get('/auth/session', cookie)).status, 401);
+  const wrong = await signIn('writer');
+  assert.equal(wrong.status, 401);
+  const message = await wrong.text();
+  const cookie = cookieFor(await signIn('writer', next));
+  assert.equal((await session(cookie)).id, id);
+  assert.equal(cli(['disable', 'Writer'], '', webUrl), 1);
+  assert.equal(cli(['disable', 'Writer']), 0);
+  assert.equal((await get('/auth/session', cookie)).status, 401);
+  for (const name of ['writer', 'absent']) {
+    const denied = await signIn(name, next);
+    assert.equal(denied.status, 401);
+    assert.equal(await denied.text(), message);
+  }
+});
+
+test('an offline operator confirms a password and administers a private Collection without JS', async t => {
+  const outbound = t.mock.method(globalThis, 'fetch', async () => { throw Error('Offline'); });
+  assert.equal(cli(['create', 'Guest'], password), 0);
+  assert.equal(cli(['create', 'Admin', '--operator'], password), 0);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ javaScriptEnabled: false, ignoreHTTPSErrors: true });
+  await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+  page.setDefaultTimeout(3000);
+  const click = (role, name) => page.getByRole(role, { name, exact: true }).click();
+  async function login(name) {
+    await page.goto(origin + '/en/');
+    await click('link', 'Sign in');
+    await page.getByLabel('Username').fill(name);
+    await page.getByLabel('Password').fill(password);
+    await click('button', 'Sign in');
+  }
+  await login('Admin');
+  await click('link', 'Create a Collection');
+  await click('button', 'Confirm recent sign-in');
+  await page.getByLabel('Password').fill(password);
+  await click('button', 'Confirm recent sign-in');
+  await page.getByLabel('Name').fill('Offline dictionary');
+  await page.getByLabel('Sign language').fill('ASL');
+  await page.getByLabel('Country').fill('US');
+  await click('button', 'Create a Collection');
+  const url = page.url();
+  assert.match(url, /\/en\/collections\/[a-f0-9-]{36}$/);
+  await click('link', 'Collection settings');
+  await page.getByLabel('Name').fill('Private dictionary');
+  await click('button', 'Save details');
+  assert.match(await page.textContent('h1'), /Private dictionary/);
+  await click('link', 'My session');
+  await click('button', 'Sign out');
+  await login('Guest');
+  assert.equal((await page.goto(url)).status(), 404);
+  assert.equal((await page.goto(url + '/admin')).status(), 404);
+  assert.equal((await page.goto(origin + '/en/collections/new')).status(), 403);
+  assert.equal(outbound.mock.callCount(), 0);
+});
+
+test('sign-in validates browser binding, origin and local destinations, and shares throttling with confirmation', async () => {
+  assert.equal((await get('/auth/sign-in?returnTo=//other.test')).status, 400);
+  const start = await get('/auth/sign-in');
+  assert.equal(start.headers.get('cache-control'), 'private, no-store');
+  const cookie = start.headers.get('set-cookie').split(';')[0];
+  const data = { username: 'unknown', password, csrf: token(await start.text()) };
+  const path = '/auth/sign-in';
+  assert.equal((await post(path, '', data)).status, 403);
+  assert.equal((await post(path, cookie, data, 'https://other.test')).status, 403);
+  assert.equal((await post(path, cookie, { ...data, csrf: 'bad' })).status, 403);
+  assert.equal((await post(path, cookie, { ...data, returnTo: '//other.test' })).status, 400);
+  for (let i = 0; i < 6; i++) assert.equal((await post(path, cookie, data)).status, 401);
+  assert.equal((await post('/auth/step-up', cookie, data)).status, 429);
+});
+
+test('password confirmation is session-bound, lasts 15 minutes and preserves both default deadlines', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60000 });
+  assert.equal(cli(['create', 'Clock', '--operator'], password), 0);
+  const cookie = cookieFor(await signIn('clock'));
+  const other = cookieFor(await signIn('clock'));
+  const { csrf } = await session(cookie);
+  const path = '/auth/step-up';
+  const create = '/en/collections/new';
+  const form = { csrf, password, returnTo: create };
+  assert.equal((await post(path, other, form)).status, 403);
+  assert.equal((await post(path, cookie, { ...form, returnTo: '//other.test' })).status, 400);
+  assert.equal((await post(path, cookie, { ...form, password: 'wrong' })).status, 401);
+  assert.doesNotMatch(await (await get(create, cookie)).text(), /name="country"/);
+  assert.equal((await post(path, cookie, form)).headers.get('location'), create);
+  t.mock.timers.tick(900000);
+  assert.match(await (await get(create, cookie)).text(), /name="country"/);
+  t.mock.timers.tick(1000);
+  assert.doesNotMatch(await (await get(create, cookie)).text(), /name="country"/);
+  assert.equal((await fetch(origin + '/auth/session', { headers: { cookie: other, purpose: 'prefetch' } })).status, 200);
+  t.mock.timers.tick(7200000 - 901000);
+  assert.equal((await get('/auth/session', other)).status, 401);
+  for (let hour = 2; hour < 8; hour++) {
+    assert.equal((await get('/auth/session', cookie)).status, 200);
+    if (hour === 7) assert.equal((await post(path, cookie, form)).status, 303);
+    t.mock.timers.tick(3600000);
+  }
+  assert.equal((await get('/auth/session', cookie)).status, 401);
+});
+
+async function operator(name) {
+  assert.equal(cli(['create', name, '--operator'], password), 0);
+  const cookie = cookieFor(await signIn(name));
+  const { csrf, id } = await session(cookie);
+  assert.equal((await post('/auth/step-up', cookie, { password, csrf })).status, 303);
+  return { cookie, csrf, id };
+}
+
+test('only explicit grants open private content, even for recovery and an identical OIDC subject', async () => {
+  const creator = await operator('Creator');
+  const recovery = await operator('Recovery');
+  const created = await post('/en/collections/new', creator.cookie, {
+    csrf: creator.csrf, name: 'Private', language: 'ASL', country: 'US',
+    kind: 'dictionary', icon: '📘', public_level: '0', registered_level: '0',
+  });
+  assert.equal(created.status, 303);
+  const path = created.headers.get('location');
+  assert.equal((await get(path, recovery.cookie)).status, 404);
+  assert.equal((await post(path + '/recover', recovery.cookie, {
+    csrf: recovery.csrf, revision: '1', action: 'recover',
+  })).status, 303);
+  assert.equal((await get(path, recovery.cookie)).status, 200);
+
+  // Give a synthetic issuer the same subject as the local creator.
+  const { rows: [localAccount] } = await owner.query('SELECT subject FROM principals WHERE id=$1', [creator.id]);
+  const provider = await login(listen, '127.0.0.2');
+  provider.response.claims = { sub: localAccount.subject };
+  provider.response.profile = { sub: localAccount.subject };
+  await grantWebAccess(owner);
+  const app = express();
+  const partner = await listen('127.0.0.3', app);
+  app.use(createApp(db, {
+    SIGNPUDDLE_ORIGIN: partner, OIDC_ISSUER: provider.issuer,
+    OIDC_CLIENT_ID: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-secret',
+  }));
+  const manual = { redirect: 'manual' };
+  provider.response.unavailable = true;
+  assert.equal((await fetch(partner + '/auth/sign-in?mode=local', manual)).status, 503);
+  assert.equal((await fetch(partner + '/auth/sign-in', { method: 'POST' })).status, 404);
+  provider.response.unavailable = false;
+  const start = await fetch(partner + '/auth/sign-in', manual);
+  const authorize = await fetch(start.headers.get('location'), manual);
+  const callback = await fetch(authorize.headers.get('location'), {
+    ...manual, headers: { cookie: start.headers.get('set-cookie').split(';')[0] },
+  });
+  const cookie = cookieFor(callback);
+  const headers = { cookie };
+  const oidcSession = await fetch(partner + '/auth/session', { headers });
+  assert.equal(oidcSession.status, 200);
+  const account = /<bdi>([a-f0-9-]{36})<\/bdi>/.exec(await oidcSession.text())[1];
+  assert.notEqual(account, creator.id);
+  assert.equal((await fetch(partner + path, { headers })).status, 404);
+  assert.equal((await get(path, cookie)).status, 404);
+  assert.equal((await post(path + '/admin', creator.cookie, {
+    csrf: creator.csrf, action: 'grant', account, level: '5', revision: '2',
+  })).status, 422);
+  assert.equal((await get(path, creator.cookie)).status, 200);
+  assert.equal(cli(['reset', 'Creator'], 'synthetic replacement'), 0);
+  assert.equal((await get(path, creator.cookie)).status, 404);
+  assert.equal((await get(path, cookieFor(await signIn('Creator', 'synthetic replacement')))).status, 200);
+});

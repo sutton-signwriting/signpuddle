@@ -169,3 +169,63 @@ revocations on startup and after each one-minute wait, in batches of up to
 
 Login tests require OpenSSL and a current Node.js LTS patch release. They
 create temporary HTTPS certificates and two synthetic Login issuers.
+
+## Independent installations with local accounts
+
+Set `AUTH_MODE=local` and the exact independent HTTPS `SIGNPUDDLE_ORIGIN`
+for the web service and the account CLI. Nexus always requires OIDC.
+An unconfigured development server still supports anonymous browsing.
+A Login outage never switches authentication modes.
+
+Build and migrate through 007. The migration generates a permanent issuer
+for this database. Preserve it on restore and initialize a fresh database
+for each independent installation. In addition to the public views in
+Local development, grant the following permissions to the web role
+`signpuddle` and a separate CLI-only role `signpuddle_accounts`. Both roles
+need database connection and schema usage. Keep the CLI credentials
+outside the service environment.
+
+```sql
+GRANT SELECT ON collections, collection_grants, subdivisions, active_entries TO signpuddle;
+GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region,
+  public_level, registered_level, policy_revision, archived_at) ON collections TO signpuddle;
+GRANT INSERT, UPDATE, DELETE ON collection_grants TO signpuddle;
+GRANT INSERT ON audit_events TO signpuddle;
+GRANT SELECT ON local_accounts, local_installation, principals TO signpuddle;
+GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, recent_auth_time) ON local_sessions TO signpuddle;
+
+GRANT SELECT ON local_installation TO signpuddle_accounts;
+GRANT INSERT (issuer, subject), SELECT (id) ON principals TO signpuddle_accounts;
+GRANT INSERT, SELECT (login, principal_id), UPDATE (password_hash, enabled)
+  ON local_accounts TO signpuddle_accounts;
+GRANT DELETE, SELECT (principal_id) ON local_sessions TO signpuddle_accounts;
+```
+
+Run the compiled CLI from the project root with the CLI role's connection
+URL. Supply a single UTF-8 password line of 1–1024 bytes through a protected
+pipe. The CLI refuses terminal input and extra arguments. Keep credentials
+out of shell history, database parameter logs and proxy logs.
+
+```sh
+export AUTH_MODE=local SIGNPUDDLE_ORIGIN=https://puddle.example.org
+export DATABASE_URL="$ACCOUNTS_URL"
+systemd-ask-password 'Administrator password' | node dist/account.js create coordinator --operator
+systemd-ask-password 'Writer password' | node dist/account.js create writer
+systemd-ask-password 'Replacement password' | node dist/account.js reset writer
+node dist/account.js disable writer
+```
+
+Only `--operator` grants creation and recovery authority. Sign in and
+choose **Create a Collection**, then confirm the password. Recovery
+requires an explicit, audited Collection Grant before viewing private
+content. Account names are unique after Unicode NFKC normalization,
+trimming and case folding. Passwords are hashed with Argon2id. Reset and
+disable close all sessions for that account. Reset preserves its UUID
+and grants and leaves disabled accounts disabled.
+
+Use the web role for `npm start`. Terminate HTTPS at the trusted loopback
+proxy and overwrite forwarded client IP headers. Sign-in and password
+confirmation share a limit of ten submissions per client IP per minute
+per process. Sessions expire after two idle hours or eight hours total.
+Confirmation lasts 15 minutes. Local mode makes no Login calls and has
+no account sync, legacy claim binding or Activity Telemetry.

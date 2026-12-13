@@ -1,0 +1,70 @@
+import { createHash } from 'node:crypto';
+import { parseCookie } from 'cookie';
+import type { Request } from 'express';
+import type { Pool, PoolClient } from 'pg';
+import type { Locale } from './catalogs/v1/index.js';
+import { defaultLimits, rememberedLimits, recentAge } from './login.js';
+
+export const sessionName = '__Host-signpuddle';
+export const digest = (value: string) => createHash('sha256').update(value).digest();
+
+export function handle(req: Request) {
+  const value = parseCookie(req.headers.cookie ?? '')[sessionName];
+  return value && /^[\w-]{43}$/.test(value) ? value : undefined;
+}
+
+export function interactive(req: Request) {
+  const destination = req.get('sec-fetch-dest');
+  if (req.method === 'HEAD' || (destination && destination !== 'document')) return false;
+  return !['purpose', 'sec-purpose', 'x-moz'].some(header => req.get(header)?.includes('prefetch'));
+}
+
+export const seconds = (date: Date) => Math.floor(date.getTime() / 1000);
+
+export function deadline(row: { signed_in_at: Date; last_activity: Date; remembered?: boolean }) {
+  const limits = row.remembered ? rememberedLimits : defaultLimits;
+  return Math.min(seconds(row.signed_in_at) + limits.absolute, seconds(row.last_activity) + limits.idle);
+}
+
+export function recent(time: Date | null, at: number) {
+  return time !== null && seconds(time) <= at && at - seconds(time) <= recentAge;
+}
+
+export class SessionEnded extends Error {}
+export class ConfirmationRequired extends Error {}
+export class AuthorizationRequired extends Error {}
+export type Actor = { sessionId: string; id: string };
+
+type Session = { sessionId: string; locale: Locale; recent: boolean } & ({ id: string } | { id: undefined });
+export type Change<T> = (
+  db: PoolClient, authority: { canCreate: boolean; issuer: string }, recheck: () => Promise<void>,
+) => Promise<T>;
+
+export abstract class SessionStore {
+  constructor(protected db: Pool) {}
+
+  abstract use(req: Request, activity?: 'user' | 'background'): Promise<Session | undefined>;
+  abstract close(req: Request): Promise<void>;
+  abstract canCreate(actor: Actor): Promise<boolean>;
+  abstract privileged<T>(actor: Actor, change: Change<T>): Promise<T>;
+
+  csrfToken(req: Request) {
+    const value = handle(req);
+    return value && digest('session:' + value).toString('base64url');
+  }
+
+  protected async transaction<T>(operation: (db: PoolClient) => Promise<T>) {
+    const db = await this.db.connect();
+    try {
+      await db.query('BEGIN');
+      const result = await operation(db);
+      await db.query('COMMIT');
+      return result;
+    } catch (error) {
+      await db.query('ROLLBACK');
+      throw error;
+    } finally {
+      db.release();
+    }
+  }
+}

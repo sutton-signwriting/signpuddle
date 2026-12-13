@@ -38,6 +38,7 @@ try {
     [4, 'db/004-renewal.sql'],
     [5, 'db/005-backchannel-logout.sql'],
     [6, 'db/006-collection-access.sql'],
+    [7, 'db/007-local-accounts.sql'],
   ] as const) {
     if ((await db.query('SELECT version FROM schema_migrations WHERE version = $1', [version])).rowCount) continue;
     await db.query(await readFile(file, 'utf8'));

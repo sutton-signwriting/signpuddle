@@ -1,4 +1,5 @@
 export default {
+  username: 'Username', password: 'Password',
   formTooLarge: 'The submitted form is too large.',
   lastAdmin: 'Grant admin access to another account before removing the last admin.',
   privateHelp: 'For a private Collection, set both access levels to None.',

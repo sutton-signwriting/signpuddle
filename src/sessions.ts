@@ -1,31 +1,20 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { siteGrants } from './policy.js';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { covers, siteGrants } from './policy.js';
 import { fetchUserInfo, tokenRevocation, WWWAuthenticateChallengeError } from 'openid-client';
-import { parseCookie } from 'cookie';
+import {
+  AuthorizationRequired, ConfirmationRequired, SessionEnded, SessionStore, deadline, digest, handle,
+  interactive, recent, seconds, type Actor, type Change,
+} from './session-store.js';
 import type { Request } from 'express';
 import type { Pool, PoolClient } from 'pg';
 import { locales, type Locale } from './catalogs/v1/index.js';
 import { credentials } from './credentials.js';
-import { defaultLimits, rememberedLimits, recentAge, renew, type exchange, type Login } from './login.js';
-
-export const sessionName = '__Host-signpuddle';
-export const digest = (value: string) => createHash('sha256').update(value).digest();
-
-function handle(req: Request) {
-  const value = parseCookie(req.headers.cookie ?? '')[sessionName];
-  return value && /^[\w-]{43}$/.test(value) ? value : undefined;
-}
+import { defaultLimits, rememberedLimits, renew, type exchange, type Login } from './login.js';
 
 function preferredLocale(value = 'en') {
   const tag = value.toLowerCase();
   return locales.find(locale => locale.toLowerCase() === tag) ??
     locales.find(locale => locale === tag.split('-')[0]) ?? 'en';
-}
-
-function interactive(req: Request) {
-  const destination = req.get('sec-fetch-dest');
-  if (req.method === 'HEAD' || (destination && destination !== 'document')) return false;
-  return !['purpose', 'sec-purpose', 'x-moz'].some(header => req.get(header)?.includes('prefetch'));
 }
 
 const matchesSession = `
@@ -50,13 +39,6 @@ interface SessionRow {
   refresh_ciphertext: Buffer | null;
 }
 
-const seconds = (date: Date) => Math.floor(date.getTime() / 1000);
-
-function deadline(row: SessionRow) {
-  const limits = row.remembered ? rememberedLimits : defaultLimits;
-  return Math.min(seconds(row.signed_in_at) + limits.absolute, seconds(row.last_activity) + limits.idle);
-}
-
 async function liveTime(db: PoolClient, id: string, final = false) {
   const { rows: [clock] } = await db.query(
     `SELECT clock_timestamp() AS time FROM partner_session_status
@@ -65,24 +47,16 @@ async function liveTime(db: PoolClient, id: string, final = false) {
   return Math.max(seconds(clock.time), Math.floor(Date.now() / 1000));
 }
 
-function recent(time: Date | null, at: number) {
-  return time !== null && seconds(time) <= at && at - seconds(time) <= recentAge;
-}
-
 // Take this lock before any session row lock. The next statement gets a
 // fresh snapshot after a concurrent logout or authorization commits.
 async function lockSid(db: PoolClient, sid: string) {
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [sid]);
 }
 
-export class SessionEnded extends Error {}
-export class ConfirmationRequired extends Error {}
-export class AuthorizationRequired extends Error {}
-type Actor = { sessionId: string; id: string };
 type GrantCache = { site: string; subject: string; grants: ReturnType<typeof siteGrants>; expiresAt: number };
 
-export class Sessions {
-  constructor(private db: Pool, private login: Login) {}
+export class Sessions extends SessionStore {
+  constructor(db: Pool, private login: Login) { super(db); }
 
   private async actorSession(actor: Actor, db?: PoolClient) {
     const { rows: [row] } = await (db ?? this.db).query<SessionRow & { grant_cache: GrantCache | null }>(`
@@ -110,7 +84,11 @@ export class Sessions {
     }
   }
 
-  async readSiteGrants(actor: Actor) {
+  async canCreate(actor: Actor) {
+    return covers(await this.readSiteGrants(actor), 'admin');
+  }
+
+  private async readSiteGrants(actor: Actor) {
     const row = await this.actorSession(actor);
     const { site } = this.login;
     const { subject, grant_cache: cache } = row;
@@ -128,9 +106,7 @@ export class Sessions {
     });
   }
 
-  async privileged<T>(actor: Actor, change: (
-    db: PoolClient, grants: ReturnType<typeof siteGrants>, recheck: () => Promise<void>,
-  ) => Promise<T>) {
+  async privileged<T>(actor: Actor, change: Change<T>) {
     const checked = await this.actorSession(actor);
     if (!recent(checked.recent_auth_time, Math.floor(Date.now() / 1000))) throw new ConfirmationRequired();
     // UserInfo must not hold session or Collection locks. Bind its result to
@@ -146,7 +122,7 @@ export class Sessions {
         if (!recent(live.recent_auth_time, at)) throw new ConfirmationRequired();
       }
       await confirm(false);
-      const result = await change(db, grants, () => confirm(false));
+      const result = await change(db, { canCreate: covers(grants, 'admin'), issuer: this.login.issuer }, () => confirm(false));
       await confirm(true);
       return result;
     });
@@ -195,11 +171,6 @@ export class Sessions {
       if (!result.rowCount) throw Error('Expired Login authorization');
       return { value, locale, maxAge: remembered ? absolute * 1000 - Date.now() : undefined };
     });
-  }
-
-  csrfToken(req: Request) {
-    const value = handle(req);
-    return value && digest('session:' + value).toString('base64url');
   }
 
   private binding(value: string) {
@@ -285,21 +256,6 @@ export class Sessions {
       console.error('Session cleanup unavailable');
     }
     setTimeout(() => this.retryClosures(), 60_000).unref();
-  }
-
-  private async transaction<T>(operation: (db: PoolClient) => Promise<T>) {
-    const db = await this.db.connect();
-    try {
-      await db.query('BEGIN');
-      const result = await operation(db);
-      await db.query('COMMIT');
-      return result;
-    } catch (error) {
-      await db.query('ROLLBACK');
-      throw error;
-    } finally {
-      db.release();
-    }
   }
 
   async use(req: Request, activity: 'user' | 'background' = interactive(req) ? 'user' : 'background',

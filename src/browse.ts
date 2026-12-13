@@ -1,7 +1,7 @@
-import { covers, levels } from './policy.js';
+import { levels } from './policy.js';
 import { parseBrowseQuery, browseQuery } from './browse-paths.js';
 import type { Challenge } from './auth.js';
-import { AuthorizationRequired, type Sessions } from './sessions.js';
+import { AuthorizationRequired, type SessionStore } from './session-store.js';
 import { render } from './render.js';
 import { findEntry, preview } from './entries.js';
 import { fields, findCollection, isUuid, listCollections } from './collections.js';
@@ -26,7 +26,7 @@ async function entryPage(
   return templates.render('entry.njk', { ...context, entry, result, image: image?.toString('base64') });
 }
 
-export function browse(db: Pool, sessions?: Sessions, challenge?: Challenge) {
+export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge) {
   const routes = Router();
   const entryPath = '/collections/:cid/entries/:eid';
   const show: RequestHandler = async (req, res, next) => {
@@ -49,7 +49,7 @@ export function browse(db: Pool, sessions?: Sessions, challenge?: Challenge) {
       principal = await sessions?.use(req, continued ? 'background' : undefined);
       if (!cid && prefix && sessions && principal?.id) {
         try {
-          canCreate = covers(await sessions.readSiteGrants(principal), 'admin');
+          canCreate = await sessions.canCreate(principal);
         } catch (error) {
           if (error instanceof AuthorizationRequired && challenge && !continued && !invalid) {
             res.locals.locale = prefix;

@@ -126,13 +126,19 @@ export async function login(listen, host) {
   return { issuer, metadata, logoutToken, response, renewals, exchanges, revocations, rotate, get lastIssued() { return lastIssued; }, get signer() { return key.privateKey; } };
 }
 
-export async function grantWebAccess(owner) {
+export async function grantCollectionAccess(owner) {
   await owner.query(`
     GRANT SELECT ON public_collections, public_entries TO health_probe;
     GRANT SELECT ON collections, collection_grants, subdivisions, active_entries TO health_probe;
     GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region, public_level, registered_level, policy_revision, archived_at) ON collections TO health_probe;
     GRANT INSERT, UPDATE, DELETE ON collection_grants TO health_probe;
     GRANT INSERT ON audit_events TO health_probe;
+  `);
+}
+
+export async function grantWebAccess(owner) {
+  await grantCollectionAccess(owner);
+  await owner.query(`
     GRANT SELECT, INSERT, DELETE ON auth_transactions TO health_probe;
     GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON partner_ended_sessions TO health_probe;
     GRANT SELECT, INSERT, UPDATE (closing_at, grant_cache) ON partner_session_status TO health_probe;

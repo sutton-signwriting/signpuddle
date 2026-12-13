@@ -7,13 +7,12 @@ import {
 import { isUuid } from './collections.js';
 import { locales, uiContext } from './catalogs/v1/index.js';
 import type { Challenge } from './auth.js';
-import type { Login } from './login.js';
-import { covers, levels, roles } from './policy.js';
-import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type Sessions } from './sessions.js';
+import { levels, roles } from './policy.js';
+import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type SessionStore } from './session-store.js';
 
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
-export function administration(db: Pool, login: Login, sessions: Sessions, start: Challenge, withdraw: Withdraw) {
+export function administration(db: Pool, login: { origin: string; issuer?: string }, sessions: SessionStore, start: Challenge, withdraw: Withdraw) {
   const routes = Router({ caseSensitive: true, strict: true });
   const parse = urlencoded({ extended: false, limit: '32kb' });
   const paths = ['/:locale/collections/new', '/:locale/collections/:cid/recover', '/:locale/collections/:cid/admin'];
@@ -23,7 +22,7 @@ export function administration(db: Pool, login: Login, sessions: Sessions, start
     res.locals.locale = locale;
     res.set('Cache-Control', 'private, no-store');
     res.set('Referrer-Policy', 'same-origin');
-    res.set('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' " + login.issuer);
+    res.set('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' " + (login.issuer ?? ''));
     parse(req, res, error => {
       if (!error) return next();
       const context = uiContext(locale);
@@ -63,7 +62,7 @@ export function administration(db: Pool, login: Login, sessions: Sessions, start
     if (!actor) return fail(401);
     if (!actor.id) return write ? start(res, path, 'continue', actor.sessionId) : fail(401);
     try {
-      if (!settings && (!write || !actor.recent) && !covers(await sessions.readSiteGrants(actor), 'admin')) return fail(cid ? 404 : 403);
+      if (!settings && (!write || !actor.recent) && !await sessions.canCreate(actor)) return fail(cid ? 404 : 403);
       if (!write && !cid && req.query.recover !== undefined) {
         const id = req.query.recover;
         if (typeof id !== 'string' || !isUuid(id)) return fail(422);
@@ -86,14 +85,14 @@ export function administration(db: Pool, login: Login, sessions: Sessions, start
       if (cid && !/^[1-9]\d{0,9}$/.test(req.body.revision)) return fail(422);
       if (recover && req.body.action !== 'recover') return fail(422);
       if (Object.values(req.body).some(value => typeof value !== 'string' || value.includes('\0'))) return fail(422);
-      const id = await sessions.privileged(actor, async (client, grants, recheck) => {
-        if (!settings && !covers(grants, 'admin')) throw new AdminError(cid ? 404 : 403);
+      const id = await sessions.privileged(actor, async (client, authority, recheck) => {
+        if (!settings && !authority.canCreate) throw new AdminError(cid ? 404 : 403);
         if (cid && !previous) throw new AdminError(404);
         if (previous) {
           const item = await lockPolicy(client, previous, actor.id, req.body.revision);
           await recheck();
           if (recover) await changeGrant(client, item, actor.id, actor.id, levels.admin, 'recover');
-          else await administer(client, item, actor.id, login.issuer, req.body, withdraw);
+          else await administer(client, item, actor.id, authority.issuer, req.body, withdraw);
           return item.id;
         }
         return createCollection(client, actor.id, req.body);

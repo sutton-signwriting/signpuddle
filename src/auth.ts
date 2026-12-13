@@ -1,6 +1,7 @@
 import { destination } from './browse-paths.js';
 import { parseCookie } from 'cookie';
-import { digest, sessionName, type Sessions } from './sessions.js';
+import type { Sessions } from './sessions.js';
+import { digest, sessionName, type SessionStore } from './session-store.js';
 import { exchange, recentAge, type Intent, type Login } from './login.js';
 import nunjucks from 'nunjucks';
 import { Router, urlencoded, type ErrorRequestHandler, type RequestHandler, type Response } from 'express';
@@ -9,11 +10,11 @@ import * as oidc from 'openid-client';
 import type { Pool } from 'pg';
 import { locales, uiContext, type Locale } from './catalogs/v1/index.js';
 
-const cookie = { secure: true, httpOnly: true, sameSite: 'lax', path: '/' } as const;
+export const cookie = { secure: true, httpOnly: true, sameSite: 'lax', path: '/' } as const;
 const bindingName = '__Host-signpuddle-login';
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
-function failure(res: Response, status: number) {
+export function failure(res: Response, status: number) {
   const locale: Locale = res.locals.locale ?? 'en';
   const context = uiContext(locale);
   const message = status === 503 ? context.t.unavailable : context.t.authFailed;
@@ -22,17 +23,52 @@ function failure(res: Response, status: number) {
 
 export type Challenge = (res: Response, path: string, intent: 'step-up' | 'continue', sessionId: string) => void;
 
-export function authentication(db: Pool, login: Login, sessions: Sessions) {
+export function browserRoutes(login: { origin: string; issuer?: string }, sessions: SessionStore,
+  signedOut: () => Promise<string>) {
   const routes = Router({ strict: true, caseSensitive: true });
   routes.use(['/auth', '/signed-out'], (req, res, next) => {
     res.locals.locale = req.acceptsLanguages(...locales) || 'en';
     res.set('Cache-Control', 'private, no-store');
-    res.set('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' " + login.issuer);
-    res.set('Referrer-Policy', 'no-referrer');
+    res.set('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' " + (login.issuer ?? ''));
+    res.set('Referrer-Policy', login.issuer ? 'no-referrer' : 'same-origin');
     next();
   });
   const throttle = rateLimit({
-    limit: 30, windowMs: 60_000, handler: (_req, res) => failure(res, 429),
+    limit: login.issuer ? 30 : 10, windowMs: 60_000, handler: (_req, res) => failure(res, 429),
+  });
+  const form = urlencoded({ extended: false, limit: login.issuer ? '1kb' : '12kb' });
+  const protect: RequestHandler = (req, res, next) => {
+    const token = sessions.csrfToken(req);
+    if (req.get('origin') !== login.origin || !token || req.body?.csrf !== token) return failure(res, 403);
+    next();
+  };
+  routes.get('/auth/session', async (req, res) => {
+    const principal = await sessions.use(req, req.query.continued === '1' ? 'background' : undefined);
+    // A same-origin form POST must retain its Origin for the logout check.
+    res.set('Referrer-Policy', 'same-origin');
+    res.status(principal?.id ? 200 : 401).send(templates.render('session.njk', {
+      ...uiContext(principal?.locale ?? res.locals.locale),
+      id: principal?.id, recent: principal?.recent, canAuthorize: principal && !principal.id,
+      signIn: !principal?.id && '/auth/sign-in', csrf: sessions.csrfToken(req),
+    }));
+  });
+  routes.post('/auth/sign-out', form, protect, async (req, res) => {
+    await sessions.close(req);
+    res.clearCookie(sessionName, cookie);
+    res.redirect(303, await signedOut());
+  });
+  const unavailable: ErrorRequestHandler = (error, _req, res, _next) => {
+    failure(res, error?.status === 413 ? 413 : 503);
+  };
+  return { routes, throttle, form, protect, unavailable };
+}
+
+export function authentication(db: Pool, login: Login, sessions: Sessions) {
+  const { routes, throttle, form, protect, unavailable } = browserRoutes(login, sessions, async () => {
+    const config = await login.configuration();
+    return oidc.buildEndSessionUrl(config, {
+      client_id: login.clientId, post_logout_redirect_uri: login.signedOut,
+    }).href;
   });
   routes.get('/auth/sign-in', throttle, async (req, res) => {
     const target = destination(req.query.returnTo ?? '/');
@@ -40,12 +76,6 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     res.locals.locale = target.locale ?? res.locals.locale;
     await start(res, target.path, 'sign-in');
   });
-  const form = urlencoded({ extended: false, limit: '1kb' });
-  const protect: RequestHandler = (req, res, next) => {
-    const token = sessions.csrfToken(req);
-    if (req.get('origin') !== login.origin || !token || req.body?.csrf !== token) return failure(res, 403);
-    next();
-  };
   routes.post('/auth/continue', throttle, form, protect, async (req, res) => {
     const session = await sessions.use(req, 'background');
     if (!session || session.id) return failure(res, 401);
@@ -126,30 +156,9 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     res.cookie(sessionName, session.value, { ...cookie, maxAge: session.maxAge })
       .redirect(303, target.locale ? target.path : '/' + session.locale + target.path);
   });
-  routes.get('/auth/session', async (req, res) => {
-    const principal = await sessions.use(req, req.query.continued === '1' ? 'background' : undefined);
-    // A same-origin form POST must retain its Origin for the logout check.
-    res.set('Referrer-Policy', 'same-origin');
-    res.status(principal?.id ? 200 : 401).send(templates.render('session.njk', {
-      ...uiContext(principal?.locale ?? res.locals.locale),
-      id: principal?.id, recent: principal?.recent, canAuthorize: principal && !principal.id,
-      signIn: !principal?.id && '/auth/sign-in', csrf: sessions.csrfToken(req),
-    }));
-  });
-  routes.post('/auth/sign-out', form, protect, async (req, res) => {
-    await sessions.close(req);
-    res.clearCookie(sessionName, cookie);
-    const config = await login.configuration();
-    res.redirect(303, oidc.buildEndSessionUrl(config, {
-      client_id: login.clientId, post_logout_redirect_uri: login.signedOut,
-    }).href);
-  });
   routes.get('/signed-out', (_req, res) => {
     res.redirect(303, '/');
   });
-  const unavailable: ErrorRequestHandler = (error, _req, res, _next) => {
-    failure(res, error?.status === 413 ? 413 : 503);
-  };
   routes.use(unavailable);
   const challenge: Challenge = (res, path, intent, sessionId) => {
     throttle(res.req, res, error => {

@@ -12,9 +12,19 @@ function httpsOrigin(value: string | undefined): value is string {
   return !!value && value.startsWith('https://') && URL.canParse(value) && new URL(value).origin === value;
 }
 
+export function localOrigin(env: NodeJS.ProcessEnv) {
+  if (env.AUTH_MODE === undefined || env.AUTH_MODE === 'oidc') return;
+  if (env.AUTH_MODE !== 'local') throw Error('Invalid AUTH_MODE');
+  const origin = env.SIGNPUDDLE_ORIGIN;
+  if (!httpsOrigin(origin) || nexus.has('https://' + new URL(origin).hostname.replace(/\.$/, ''))) {
+    throw Error('Local accounts require an independent HTTPS origin');
+  }
+  return origin;
+}
+
 export function configureLogin(env: NodeJS.ProcessEnv) {
   const { SIGNPUDDLE_ORIGIN: origin, OIDC_CLIENT_SECRET: secret } = env;
-  if (!origin && !Object.keys(env).some(key => key.startsWith('OIDC_'))) return;
+  if (!env.AUTH_MODE && !origin && !Object.keys(env).some(key => key.startsWith('OIDC_'))) return;
   if (!httpsOrigin(origin) || !secret?.trim()) throw Error('Missing or invalid Login registration');
   const preset = nexus.get(origin);
   const issuer = env.OIDC_ISSUER ?? preset?.issuer;
