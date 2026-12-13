@@ -6,6 +6,8 @@
 
 **Status:** resolved
 
+**Model used:** `gpt-6.3-astra` (reasoning effort: high, `-p astra` — data-integrity-critical idempotent legacy SQLite importer and reconciliation)
+
 **Model tier recommendation:** astra-high
 
 **Spec:** [Legacy migration](../../../docs/spec.md#legacy-migration)
