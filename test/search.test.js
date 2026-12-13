@@ -298,13 +298,23 @@ test('a broad sign query asks for a narrower pattern without returning partial r
   assert.match(await response.text(), /more specific pattern/);
 });
 
-test('frequency counts all occurrences once per matching Entry across spellings and fields', async t => {
+async function frequencyBrowser(t) {
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ javaScriptEnabled: false, extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.83' } });
   page.setDefaultTimeout(2500);
+  return page;
+}
+
+async function openFrequency(t) {
+  const page = await frequencyBrowser(t);
   await page.goto(origin + collection + '/search?q=Flo&mode=prefix');
   await page.getByRole('link', { name: 'Symbol frequency' }).click();
+  return page;
+}
+
+test('frequency counts all occurrences once per matching Entry across spellings and fields', async t => {
+  const page = await openFrequency(t);
   const counts = () => page.locator('tbody tr').allInnerTexts();
   assert.deepEqual(await counts(), ['Spatial\tS100\t3\t1', 'Sequence\tS100\t1\t1', 'Spatial\tS387\t1\t1']);
   await page.getByRole('link', { name: 'Complete symbol' }).click();
@@ -313,19 +323,17 @@ test('frequency counts all occurrences once per matching Entry across spellings 
 });
 
 test('drill from group to rotation and remove constraints without JavaScript', async t => {
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ javaScriptEnabled: false, extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.83' } });
-  page.setDefaultTimeout(2500);
-  await page.goto(origin + collection + '/search?q=Flo&mode=prefix');
+  const page = await openFrequency(t);
   const follow = name => page.getByRole('link', { name, exact: true }).click();
-  await follow('Symbol frequency');
   await follow('ISWA group');
   const choose = async (code, occurrences) => {
     const row = page.locator('tbody tr').filter({ hasText: 'Spatial' }).filter({ hasText: code });
     assert.equal(await row.innerText(), 'Spatial\t' + code + '\t' + occurrences + '\t1');
     await row.getByRole('link').click();
   };
+  await choose('G100', 3);
+  assert.equal(await page.getByRole('link', { name: 'Complete symbol' }).count(), 0);
+  await follow('Clear symbol filters');
   await choose('G100', 3);
   await choose('S100', 3);
   await choose('0', 2);
@@ -346,5 +354,25 @@ test('invalid frequency views and occurrence constraints are rejected', async ()
     'q=Flor&frequency=symbol&focus=any.S10000', 'q=Flor&frequency=symbol&returnPage=0']) {
     const response = await fetch(origin + collection + '/search?' + query, { headers });
     assert.equal(response.status, 422, query);
+    assert.match(await response.text(), /Check the frequency/);
   }
+});
+
+test('complete symbol pages preserve symbol options and narrow by part', async t => {
+  const passage = Array.from('0123456789abc', r => 'M550x550S1000' + r + '490x490').join(' ');
+  const { rows: [entry] } = await owner.query(`INSERT INTO entries(collection_id, signtext)
+    VALUES ($1, $2) RETURNING id`, [collection.split('/').pop(), 'AS10011' + passage]);
+  t.after(() => owner.query('DELETE FROM entries WHERE id=$1', [entry.id]));
+  const page = await frequencyBrowser(t);
+  const original = origin + collection + '/search?type=symbol&q=100&fill=1&rotation=1&part=sequence';
+  await page.goto(original);
+  await page.getByRole('link', { name: 'Symbol frequency' }).click();
+  await page.getByRole('link', { name: 'Complete symbol' }).click();
+  assert.equal(await page.locator('tbody tr').first().innerText(), 'Spatial\tS10000\t3\t2');
+  await page.locator('[rel=next]').click();
+  await page.getByRole('link', { name: 'Spatial Complete symbol S10011' }).click();
+  assert.equal(await page.locator('main li').count(), 1);
+  assert.match(await page.locator('main li').innerText(), /Flower/);
+  await page.getByRole('link', { name: 'Back to search results' }).click();
+  assert.equal(page.url(), original);
 });

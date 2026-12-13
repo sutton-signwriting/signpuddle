@@ -65,3 +65,7 @@ button[value="archive"] { background: #912f20; margin-block: 1rem; }
 .discard input[type="checkbox"], fieldset input[type="checkbox"] { display: inline; width: auto; }
 button[value="discard"], button[value="delete"] { background: #912f20; }
 span:target { background: #ffeb90; color: #171717; outline: 2px solid currentColor; }
+.frequency { margin-block: 1rem; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.frequency :is(th, td) { text-align: start; padding: .4rem clamp(.2rem, 1vw, 1rem); border-bottom: 1px solid #cedce4; }
+.frequency th { overflow-wrap: anywhere; }
+.frequency td:nth-child(n+3) { text-align: end; }

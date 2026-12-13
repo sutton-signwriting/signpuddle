@@ -82,7 +82,9 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
     }
     const search = res.locals.search ? searchQuery(req.query) : null;
     if (search?.invalid || invalid) {
-      res.status(422).send(templates.render('error.njk', { ...context, message: !search ? t.invalid : search.type === 'word' ? t.invalidWord : t.invalidSearch }));
+      const message = !search ? t.invalid : search.frequency.invalid ? t.invalidFrequency
+        : search.type === 'word' ? t.invalidWord : t.invalidSearch;
+      res.status(422).send(templates.render('error.njk', { ...context, message }));
       return;
     }
     const collection = cid ? 'collections/' + (isUuid(cid) ? cid : 'missing') : '';

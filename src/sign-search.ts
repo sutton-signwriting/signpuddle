@@ -136,17 +136,18 @@ export async function searchSigns(db: Pool, cid: string, search: ReturnType<type
         matches.set(entry_id, positions);
       }
     }
+    const withPositions = (row: { id: string; terms: string[] }) => ({ ...row, positions: matches.get(row.id) });
     if (collection && search.frequency.level) {
       const result = await frequencyPage(client, readScope(actor) + `, matches AS (
         SELECT id, terms, 0 AS rank FROM readable WHERE collection_id=$2 AND id=ANY($3)
       )`, [actor, cid, [...matches.keys()]], search.frequency, page, actor);
-      if (result?.items) return { ...result, items: result.items.map(row => ({ ...row, positions: matches.get(row.id) })) };
+      if (result?.items) return { ...result, items: result.items.map(withPositions) };
       return result;
     }
     const ids = [...matches.keys()].slice((page - 1) * pageSize, page * pageSize);
     const items = ids.length ? (await client.query<{ id: string; terms: string[] }>(
       readScope(actor) + ' SELECT id, terms FROM readable WHERE collection_id=$2 AND id=ANY($3) ORDER BY id',
-      [actor, cid, ids])).rows.map(row => ({ ...row, positions: matches.get(row.id) })) : [];
+      [actor, cid, ids])).rows.map(withPositions) : [];
     if (collection) return { ...collection, items, total: matches.size, hasNext: matches.size > page * pageSize };
   });
 }

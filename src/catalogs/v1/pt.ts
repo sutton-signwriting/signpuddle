@@ -13,6 +13,8 @@ export default {
   rotation: 'Rotação',
   part: 'Parte',
   group: 'Grupo ISWA', remove: 'Remover',
+  clearSymbols: 'Limpar filtros de símbolos',
+  invalidFrequency: 'Verifique a visualização de frequência, o filtro de símbolos e a página de retorno.',
   frequency: 'Frequência de símbolos',
   symbol: 'Símbolo completo',
   occurrences: 'Ocorrências',

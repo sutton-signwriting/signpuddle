@@ -13,6 +13,8 @@ export default {
   rotation: 'الدوران',
   part: 'الجزء',
   group: 'مجموعة ISWA', remove: 'إزالة',
+  clearSymbols: 'مسح مرشحات الرموز',
+  invalidFrequency: 'تحقق من عرض التكرار ومرشح الرموز وصفحة العودة.',
   frequency: 'تكرار الرموز',
   symbol: 'الرمز الكامل',
   occurrences: 'مرات الظهور',
