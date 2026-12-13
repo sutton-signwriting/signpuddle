@@ -6,6 +6,8 @@
 
 **Status:** resolved
 
+**Model used:** `gpt-6.3-astra` (reasoning effort: high, `-p astra` — visibility-critical atomic public nginx exports and private authorized downloads)
+
 **Model tier recommendation:** astra-high
 
 **Spec:** [Exports](../../../docs/spec.md#exports)
