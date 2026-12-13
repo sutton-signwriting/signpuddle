@@ -1,0 +1,15 @@
+{% extends "layout.njk" %}
+{% block title %}{{ t.exports }}{% endblock %}
+{% block content %}
+<h1>{{ t.exports }} · {{ format | upper }}</h1>
+{% if link %}
+<p>{{ t.running }}</p>
+<a href="{{ link }}">{{ t.checkExport }}</a>
+{% else %}
+{% if failed %}<p role="alert">{{ t.retryable }}</p>{% endif %}
+<form method="post" action="{{ path }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <button>{{ t.prepareExport }}</button>
+</form>
+{% endif %}
+{% endblock %}

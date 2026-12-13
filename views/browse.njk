@@ -31,6 +31,22 @@
     {% if not cid %}<p>{{ t.entries }} ({{ item.entry_count }})</p>{% endif %}
   </article>
   {% if cid %}
+  {% if media %}
+  <p>{{ t.exports }}
+    {% if downloads and not downloads.revision %}{{ t.queued }}
+    {% else %}
+      {% set files = '/exports/' + item.id if downloads else '/' + locale + '/collections/' + item.id + '/exports' %}
+      <a href="{{ files }}/entries.csv">CSV</a>
+      <a href="{{ files }}/entries.json">JSON</a>
+      {% if downloads %}
+      {% for feed in ['dictionary','alphabet'] %}{% if downloads[feed] %}
+      <a href="{{ files }}/{{ feed }}.json">SignMaker · {{ t[feed] }}</a>
+      {% endif %}{% endfor %}
+      <a href="{{ files }}/manifest.json">{{ t.importRevision }} {{ downloads.revision }} · SHA-256</a>
+      {% endif %}
+    {% endif %}
+  </p>
+  {% endif %}
   {% if item.level >= levels.add %}<a href="/{{ locale }}/collections/{{ item.id }}/entries/new">{{ t.newEntry }}</a>{% endif %}
   <p><a href="/{{ locale }}/collections/{{ item.id }}/tools/signmaker">SignMaker</a>
     <a href="/{{ locale }}/collections/{{ item.id }}/tools/signtext">SignText</a>

@@ -1,4 +1,5 @@
 export default {
+  exports: 'Downloads', checkExport: 'Check download', prepareExport: 'Prepare download', refreshExports: 'Refresh downloads',
   importFields: {
     id: 'Entry ID', legacy_sid: 'Legacy ID', version: 'Format version', header: 'CSV header',
     collection: 'Collection', digest: 'Checksum', terms: 'Terms', json: 'JSON', csv: 'CSV',

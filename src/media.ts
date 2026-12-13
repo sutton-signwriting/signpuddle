@@ -60,7 +60,11 @@ async function changeMedia(db: PoolClient, store: MediaStorage, target: MediaTar
   await checkStorage(db, store);
   await store.exclusive(cid, async () => {
     if (file) await store.put(cid, file.key);
-    if (prior && item.public_level) await store.withdraw(cid, prior);
+    if (prior && item.public_level) {
+      await store.withdrawExports(cid);
+      await db.query('UPDATE exports SET manifest=NULL WHERE collection_id=$1 AND actor_id IS NULL', [cid]);
+      await store.withdraw(cid, prior);
+    }
   });
   if (file) {
     const values = [eid, file.key, file.mime, file.size, file.sha256, file.filename, owner];

@@ -1,4 +1,5 @@
 export default {
+  exports: 'Downloads', checkExport: 'Verificar download', prepareExport: 'Preparar download', refreshExports: 'Atualizar downloads',
   importFields: {
     id: 'ID da entrada', legacy_sid: 'ID antigo', version: 'Versão do formato', header: 'Cabeçalho CSV',
     collection: 'Coleção', digest: 'Soma de verificação', terms: 'Termos', json: 'JSON', csv: 'CSV',

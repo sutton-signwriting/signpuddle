@@ -201,7 +201,7 @@ Without this setting the upload UI is disabled and visibility changes
 requiring withdrawal of existing files fail closed.
 
 Use a single local filesystem supporting hard links and advisory locks. Create `public/` under
-the root and mount **only that subdirectory** read-only for nginx. Allow
+the root and mount that media projection read-only for nginx. Allow
 directory traversal and read access there (service umask 0022). Keep
 `stage/`, `objects/`, `locks/` and the installation marker private. Include
 [media.conf](deploy/nginx/media.conf) in the server block, adjusting
@@ -445,9 +445,67 @@ event and advance the Collection content revision once.
 After building, run `LONG_IMPORT=1 node --test --test-name-pattern="killed worker" test/web-import.test.js`
 to rehearse a worker crash and a validation exceeding 100 seconds on synthetic data.
 
+## Collection exports
+
+Migrate through 016. Every authenticated writer needs the queue grants
+because the Collection trigger runs inside the writing transaction.
+Apply the [offline grants](db/import-grants.sql) to the migration role.
+For the authenticated web and worker role, also apply the Web import,
+Entry media, session and Entry grants above.
+
+```sql
+GRANT SELECT, INSERT, UPDATE, DELETE ON exports TO signpuddle;
+GRANT UPDATE (exports_enabled) ON media_installation TO signpuddle;
+GRANT SELECT ON public_exports TO signpuddle;
+```
+
+A read-only anonymous instance with downloads enabled needs SELECT on
+`public_exports` alongside its public views. Set the same `MEDIA_ROOT`
+on the web service, worker and offline importer. Create `exports/` in that
+root on the same filesystem as the staging directory. Mount only this
+export projection read-only at `/var/lib/signpuddle/exports` for nginx.
+Keep `export-stage/` and `export-private/` outside all nginx mounts.
+Include [exports.conf](deploy/nginx/exports.conf) in the server block.
+Use the service account and umask 0022 for publication. Disable proxy
+and edge caching, purge any previous copies, exclude download requests
+from logs, apply staging access controls and run `nginx -t` before reload.
+
+Run the supervised `npm run worker` described above. With storage configured,
+each cycle also claims up to one export. Public changes coalesce by Collection.
+Managers can choose **Refresh downloads** in Collection settings. A build
+uses one repeatable-read snapshot and a 30-second renewable lease. The worker
+checks SHA-256 by reading each completed file back before switching the
+directory pointer. Check `exports.status` for failures after three attempts.
+Run `npm run reconcile-media` before serving a restored instance and daily
+to remove ineligible exports, requeue lost pointers and clean abandoned
+builds and private files older than 24 hours. Use the application for
+restriction, archive and deletion so withdrawal precedes commit.
+
+Each public Collection page links to `/exports/<collection UUID>/entries.csv`,
+`entries.json` and `manifest.json`. The manifest lists the content revision,
+UTC build timestamp, sizes and SHA-256 digests. Verify the downloaded files
+against one manifest and retry if a publication intervened. Entry files use
+the v1 interchange format above in Entry ID order. Attachment descriptors
+include only the public ID, filename, MIME type, size and SHA-256 digest.
+
+SignMaker reads `dictionary.json` for dictionaries and `alphabet.json` for
+Collections with active alphabet mappings. Each feed has version 1, Collection
+UUID (`collection`), `language` and an ordered `mappings` array of
+`{"key":"flower","signs":["L520x520S10000490x490"]}` records. Dictionary
+keys use Translate's normalized phrase keys with alternatives ordered by
+Entry ID. Each alphabet comes from its own Collection's explicit character
+mappings in administrator preference order. Only Entries with a sign qualify.
+
+Private readers use the localized Collection page. Up to 200 Entries stream
+directly. For larger Collections choose **Prepare download**, then **Check
+download**. The worker prepares that format privately for the requesting
+reader. The link expires one hour after the request. Changes to access,
+policy or content invalidate the result. Every request checks the live
+session and Collection access. No private SignMaker feed is published.
+
 ## Offline legacy migration
 
-Build the release, migrate through 014 and grant the web role SELECT on
+Build the release, migrate through 016 and grant the web role SELECT on
 `legacy_ui`. Provision a separate database login `signpuddle_import` with
 CONNECT and apply `db/import-grants.sql` as owner. Run from the release root
 on Node 22.13+ or newer LTS with FFmpeg and util-linux. Load the operator

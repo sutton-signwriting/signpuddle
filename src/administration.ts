@@ -114,7 +114,13 @@ export function requireLevel(item: CollectionPolicySnapshot, minimum: number) {
 export type Withdraw = (collectionId: string, db: PoolClient, entryId?: string) => Promise<void>;
 
 export async function administer(db: PoolClient, item: CollectionPolicySnapshot, actor: string, authority: Authority, form: Form, withdraw: Withdraw) {
-  requireLevel(item, form.action === 'metadata' ? levels.manage : levels.admin);
+  requireLevel(item, ['metadata', 'refresh'].includes(form.action) ? levels.manage : levels.admin);
+  if (form.action === 'refresh') {
+    if (!item.public_level) throw new AdminError(422);
+    await db.query(`UPDATE exports SET status='queued', attempts=0, available_at=now()
+      WHERE collection_id=$1 AND actor_id IS NULL AND status <> 'running'`, [item.id]);
+    return audit(db, actor, item.id, 'export-refresh', item.content_revision, null, {});
+  }
   if (form.action === 'alphabet') {
     const change = await replaceMapping(db, item.id, form.character, form.entries);
     if (!change) throw new AdminError(422);
@@ -143,7 +149,7 @@ export async function administer(db: PoolClient, item: CollectionPolicySnapshot,
   if (form.action !== 'metadata') throw new AdminError(422);
   const details = metadata(form);
   await db.query(`UPDATE collections SET name=$2, description=$3, kind=$4, icon=$5, language=$6,
-    policy_revision=policy_revision+1 WHERE id=$1`,
+    content_revision=content_revision+1, policy_revision=policy_revision+1 WHERE id=$1`,
     [item.id, details.name, details.description, details.kind, details.icon, details.language]);
   const { name, description, kind, icon, language } = item;
   await audit(db, actor, item.id, 'metadata', item.policy_revision + 1, { name, description, kind, icon, language }, details);

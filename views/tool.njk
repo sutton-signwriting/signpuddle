@@ -6,6 +6,17 @@
 {% else %}
 <a href="{{ root }}">{{ item.name }}</a>
 <h1>{{ title }}</h1>
+{% if downloads.dictionary or downloads.alphabet %}
+<article id="signmaker-feeds" data-collection="{{ item.id }}" hidden>
+  {% for feed in ['dictionary','alphabet'] %}{% if downloads[feed] %}
+  <button type="button" data-feed="{{ feed }}">{{ t[feed] }}</button>
+  {% endif %}{% endfor %}
+  <label>{{ t.importFields.terms }} / {{ t.character }}<select></select></label>
+  <label>{{ t.sign }}<select dir="ltr"></select></label>
+  <button type="button" data-use>{{ t.useSign }}</button>
+  <p role="alert" hidden>{{ t.unavailable }}</p>
+</article>
+{% endif %}
 <article>
   <form method="post" action="/{{ locale }}/{{ destination }}">
     <input type="hidden" name="encoding" value="FSW">

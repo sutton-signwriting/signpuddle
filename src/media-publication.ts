@@ -4,7 +4,7 @@ import type { Withdraw } from './administration.js';
 import type { MediaStorage, Projection } from './media-storage.js';
 
 export async function checkStorage(db: Pool | PoolClient, store: MediaStorage) {
-  const { rows: [instance] } = await db.query('SELECT id, NOT EXISTS(SELECT FROM media) AS empty FROM media_installation');
+  const { rows: [instance] } = await db.query('SELECT id, NOT exports_enabled AND NOT EXISTS(SELECT FROM media) AS empty FROM media_installation');
   await store.checkInstance(instance.id, instance.empty);
 }
 
@@ -22,10 +22,12 @@ async function attachments(db: PoolClient, cid: string, eid?: string, { reconcil
 export function withdrawal(store: MediaStorage | undefined, additional: Withdraw): Withdraw {
   return async (cid, db, eid) => {
     const files = await attachments(db, cid, eid);
-    if (files.length && !store) throw Error('MEDIA_ROOT is required to withdraw files');
+    if (!store && (files.length || (await db.query('SELECT FROM media_installation WHERE exports_enabled')).rowCount)) throw Error('MEDIA_ROOT is required to withdraw files');
     if (store) {
       await checkStorage(db, store);
       await store.exclusive(cid, async () => {
+        await store.withdrawExports(cid);
+        await db.query('UPDATE exports SET manifest=NULL WHERE collection_id=$1 AND actor_id IS NULL', [cid]);
         if (eid) {
           for (const file of files) await store.withdraw(cid, file);
         } else await store.withdraw(cid);

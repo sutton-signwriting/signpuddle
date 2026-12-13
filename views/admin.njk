@@ -53,6 +53,12 @@
   {% endif %}
 </form>
 </article>
+{% if settings and recent and item.public_level %}
+<form method="post" action="{{ path }}">
+  {{ binding() }}
+  <button name="action" value="refresh">{{ t.refreshExports }}</button>
+</form>
+{% endif %}
 {% if settings and recent and item.level == levels.admin %}
 <h2>{{ t.alphabet }}</h2>
 <article>

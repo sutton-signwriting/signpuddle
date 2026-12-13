@@ -4,3 +4,4 @@ GRANT SELECT, INSERT, UPDATE ON collections, entries, media, migration_items, le
 GRANT SELECT, INSERT, DELETE ON terms TO signpuddle_import;
 GRANT SELECT, INSERT, UPDATE, DELETE ON pending_grants TO signpuddle_import;
 GRANT INSERT ON audit_events TO signpuddle_import;
+GRANT SELECT, INSERT, UPDATE, DELETE ON exports TO signpuddle_import;

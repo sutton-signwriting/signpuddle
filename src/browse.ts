@@ -36,6 +36,10 @@ async function entryPage(
 
 export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge, media = false) {
   const routes = Router();
+  async function downloads(cid?: string) {
+    if (!media || !cid) return;
+    return (await db.query('SELECT * FROM public_exports WHERE id=$1', [cid])).rows[0];
+  }
   const toolPath = '/:locale/collections/:cid/tools/:tool';
   const entryPath = '/collections/:cid/entries/:eid';
   const show: RequestHandler = async (req, res, next) => {
@@ -177,7 +181,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         const status = !item ? 404 : result?.invalid ? 422 : 200;
         const image = result && !result.invalid ? await render(field, result.fsw, 'svg') : null;
         res.status(status).send(templates.render('tool.njk', {
-          ...context, displayTools, item, root, destination: translating ? collection + '/tools/signtext' : destination,
+          ...context, downloads: field === 'sign' && await downloads(item?.id), displayTools, item, root, destination: translating ? collection + '/tools/signtext' : destination,
           field, result, image: image?.toString('base64'),
           signIn: item && signIn, switches: switches(!item),
         }));
@@ -231,7 +235,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     res.status(missing ? 404 : 200).send(templates.render('browse.njk', {
       ...context,
       signIn: !missing && signIn, switches: switches(!!missing),
-      items, cid, missing, canCreate, levels, controls, total: listing?.total,
+      items, cid, missing, canCreate, levels, controls, downloads: cid && await downloads(items[0]?.id), media, total: listing?.total,
       previous: page > 1 ? '/' + locale + '/' + collection + query(page - 1) : null,
       next: result.hasNext ? '/' + locale + '/' + collection + query(page + 1) : null,
     }));

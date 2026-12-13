@@ -34,6 +34,7 @@ export interface MediaStorage {
   open(cid: string, key: string, range?: ByteRange): Promise<Readable>;
   delete(cid: string, key: string): Promise<void>;
   publish(cid: string, file: Projection): Promise<void>;
+  withdrawExports(cid: string): Promise<void>;
   withdraw(cid: string, file?: Projection): Promise<void>;
   inventory(): Promise<string[]>;
   prune(cid: string, files: Projection[], visible: boolean): Promise<void>;
@@ -200,6 +201,11 @@ export class DiskMedia implements MediaStorage {
         await link(original, path);
       }
     }
+  }
+
+  async withdrawExports(cid: string) {
+    await rm(join(this.root, 'exports/live', uuid(cid)), { force: true });
+    await rm(join(this.root, 'exports/generations', cid), { recursive: true, force: true });
   }
 
   async withdraw(cid: string, file?: Projection) {

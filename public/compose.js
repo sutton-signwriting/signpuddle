@@ -246,3 +246,9 @@ function editPassage(value, accept) {
   render();
   openEditor(dialog, 'signtext', () => items.join(' '), accept);
 }
+
+const feeds = document.querySelector('#signmaker-feeds');
+if (feeds) {
+  import('./signmaker-feeds.js').then(({ connectFeeds }) =>
+    connectFeeds(feeds, document.querySelector('textarea[data-compose="sign"]')));
+}

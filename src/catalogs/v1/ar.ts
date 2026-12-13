@@ -1,4 +1,5 @@
 export default {
+  exports: 'التنزيلات', checkExport: 'تحقق من التنزيل', prepareExport: 'تحضير التنزيل', refreshExports: 'تحديث التنزيلات',
   importFields: {
     id: 'معرّف المدخل', legacy_sid: 'المعرّف القديم', version: 'إصدار الصيغة', header: 'رأس CSV',
     collection: 'المجموعة', digest: 'المجموع الاختباري', terms: 'المصطلحات', json: 'JSON', csv: 'CSV',

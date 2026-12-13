@@ -128,6 +128,9 @@ export async function login(listen, host) {
 
 export async function grantCollectionAccess(owner) {
   await owner.query(`
+    GRANT SELECT ON public_exports TO health_probe;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON exports TO health_probe;
+    GRANT UPDATE (exports_enabled) ON media_installation TO health_probe;
     GRANT SELECT, INSERT, UPDATE ON jobs TO health_probe;
     GRANT SELECT, INSERT, DELETE ON import_inputs, import_rows TO health_probe;
     GRANT SELECT ON public_media, media_installation TO health_probe;
