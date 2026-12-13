@@ -92,6 +92,7 @@ export default {
   signInRequired: 'سجّل الدخول لعرض جلستك.', authFailed: 'تعذر إكمال الطلب. يرجى المحاولة مرة أخرى.',
   continueSession: 'متابعة الجلسة',
   confirm: 'تأكيد تسجيل الدخول الأخير', confirmed: 'تم تأكيد تسجيل الدخول الأخير.',
+  connectSignPuddle: 'اربط حسابك في SignPuddle 2.0 عبر Login',
   signOut: 'تسجيل الخروج', session: 'جلستي', account: 'الحساب', signIn: 'تسجيل الدخول',
   tooLarge: 'محتوى المعاينة كبير جدًا.',
   entries: 'المدخلات', entry: 'مدخل', noEntry: 'المدخل غير موجود', text: 'النص', source: 'المصدر',

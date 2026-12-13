@@ -103,7 +103,9 @@ test('local sign-in and logout use protected browser sessions without Login', as
   assert.doesNotMatch(header, /Max-Age|Expires|Domain/);
   const session = await get('/auth/session', cookie);
   assert.equal(session.status, 200);
-  const csrf = token(await session.text());
+  const html = await session.text();
+  assert.doesNotMatch(html, /connect-signpuddle/);
+  const csrf = token(html);
   assert.equal((await post('/auth/sign-out', cookie, { csrf }, 'https://other.test')).status, 403);
   const logout = await post('/auth/sign-out', cookie, { csrf });
   assert.equal(logout.headers.get('location'), '/');

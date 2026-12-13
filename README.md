@@ -115,7 +115,7 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 013 and grant the web role the following additional permissions.
+migrations through 014 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
@@ -286,7 +286,7 @@ for the web service and the account CLI. Nexus always requires OIDC.
 An unconfigured development server still supports anonymous browsing.
 A Login outage never switches authentication modes.
 
-Build and migrate through 013. The migration generates a permanent issuer
+Build and migrate through 014. The migration generates a permanent issuer
 for this database. Preserve it on restore and initialize a fresh database
 for each independent installation. In addition to the public views in
 Local development, grant the following permissions to the web role
@@ -354,7 +354,7 @@ no account sync, legacy claim binding or Activity Telemetry.
 
 ## Writing Entries
 
-For either authentication mode migrate through 013 and grant the web role
+For either authentication mode migrate through 014 and grant the web role
 these additional permissions. Anonymous-only installations still need just
 the public views listed above.
 
@@ -390,7 +390,7 @@ installations, which cannot supply Site Grants.
 
 ## Offline legacy migration
 
-Build the release, migrate through 013 and grant the web role SELECT on
+Build the release, migrate through 014 and grant the web role SELECT on
 `legacy_ui`. Provision a separate database login `signpuddle_import` with
 CONNECT and apply `db/import-grants.sql` as owner. Run from the release root
 on Node 22.13+ or newer LTS with FFmpeg and util-linux. Load the operator
@@ -470,3 +470,53 @@ safe references by kind, one-based processing order and reason.
 Keep the original snapshot immutable and correct a separate export.
 Before cutover run full reconciliation and check missing, conflicts,
 rejections, pending totals, verified checksums and policy reviews.
+
+## Legacy claims (synthetic verification only)
+
+On either Nexus site, **My session** links signed-in writers to the matching
+Login issuer's localized `/connect-signpuddle` page. Login owns password proof,
+recovery and conflict review. Connecting there does not yet activate rights
+here. Login at `4d55944` has no authenticated claim feed. UserInfo, browser
+input and Site Grants cannot establish ownership of a legacy username.
+
+Migration 014 adds the binding and review records. The only caller of
+`legacyClaims` is the synthetic test provider. There is no runtime switch,
+browser callback, local-mode integration or live worker. Keep
+`db/claim-grants.sql` in the disposable test database. Neither the web role
+nor the importer needs access to the binding tables.
+
+### Proposed Login handoff
+
+This contract awaits agreement and testing with Login.
+
+- Login would expose a private HTTPS feed using a dedicated, environment-bound
+  service credential. SignPuddle would pull ordered pages with an opaque cursor.
+  Start at the beginning for backfill. Acknowledge a page only after every
+  record commits or enters review. Retry failures from the last committed
+  cursor. Login must re-sign historical claims on delivery with fresh times
+  and the same evidence reference.
+- The synthetic provider signs one RS256 JWT per verified link with a dedicated
+  key. Pin the public key, exact HTTPS issuer and single client audience per
+  instance. Require type `sp20-claim+jwt`, `iss`, `aud`, UUID `sub`, `iat`,
+  `exp`, maximum age two minutes, `verified: true`, `source: "sp20"`, exact
+  nonblank `username` (up to 256 UTF-16 units, no NUL or unpaired surrogates)
+  and stable issuer-unique `evidence` (1–128 ASCII letters, digits, hyphens or
+  underscores). Send only this opaque reference to Login's proof. Keep proof
+  details, credentials and email at Login.
+- Call `deliver` for each envelope and `backfill` after import or resume and
+  periodically to catch overlapping commits. Backfill uses previously verified
+  local bindings. Each name resolves in one transaction across eligible
+  Collections. Incomplete or archived Collections stay inactive. Multiple
+  verified names for one principal contribute their highest imported level
+  in each Collection. Exact duplicates cannot reapply a consumed row.
+- Invalid deliveries and conflicts leave a digest in `claim_reviews` for
+  correlation with Login. The first binding is immutable. Changed pending
+  levels, local grants and prior revocations send matching rows to
+  `disposition='review'`. Audit records reference the binding. Investigate
+  with Login and the Collection administrator before making any corrections.
+  Keep raw tokens, identities and evidence out of logs.
+
+Run `npm run build && node --test test/legacy-claims.test.js` for the synthetic
+contract. Before activation, agree on transport, key rotation, retries and
+backfill with Login, verify against a Login-owned test source, and record
+end-to-end staging proof for all three claim paths under ticket 24.

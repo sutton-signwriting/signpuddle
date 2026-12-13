@@ -30,7 +30,8 @@ async function importGrants(replay: Replay, cid: string, grants: Row[]) {
     }
     const prior = current.get(user);
     const { save } = replay.decide('grants', user, security,
-      prior && { revision: prior.revision, current: prior.level, blocked: prior.disposition !== 'pending' });
+      prior && { revision: prior.revision, current: prior.level, blocked: prior.disposition !== 'pending' &&
+        !(prior.disposition === 'bound' && prior.level === security) });
     if (!save) continue;
     changed = true;
     if (security) {

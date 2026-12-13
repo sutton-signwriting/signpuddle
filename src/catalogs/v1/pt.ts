@@ -92,6 +92,7 @@ export default {
   signInRequired: 'Entre para ver a sua sessão.', authFailed: 'Não foi possível concluir o pedido. Tente novamente.',
   continueSession: 'Continuar sessão',
   confirm: 'Confirmar início de sessão recente', confirmed: 'Início de sessão confirmado.',
+  connectSignPuddle: 'Associar a sua conta do SignPuddle 2.0 no Login',
   signOut: 'Sair', session: 'A minha sessão', account: 'Conta', signIn: 'Entrar',
   tooLarge: 'O conteúdo da pré-visualização é muito grande.',
   entries: 'Entradas', entry: 'Entrada', noEntry: 'Entrada não encontrada', text: 'Texto', source: 'Fonte',

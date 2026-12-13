@@ -934,3 +934,24 @@ test('logout racing a step-up that is still renewing cannot miss the new sid', a
   assert.equal((await delivery).status, 200);
   assert.equal((await session(base, cookie)).status, 401);
 });
+
+test('a Nexus session links to the matching Login claim page without forwarding browser input', async () => {
+  const options = {
+    SIGNPUDDLE_ORIGIN: 'https://test.signpuddle.org', OIDC_SITE: 'test.signpuddle.org',
+    OIDC_ISSUER: 'https://login-test.signwriting.org', OIDC_CLIENT_ID: 'signpuddle-test',
+    OIDC_CLIENT_SECRET: 'synthetic-secret',
+  };
+  const base = await partner(primary, options);
+  const { Sessions } = await import('../dist/sessions.js');
+  const { configureLogin } = await import('../dist/login.js');
+  const now = Math.floor(Date.now() / 1000);
+  const { value } = await new Sessions(db, configureLogin(options)).open({ headers: {} }, {
+    sub: '00000000-0000-4000-8000-000000000018', sid: 'test-claim', locale: 'pt-BR',
+    authTime: now, accessToken: 'synthetic', expiresAt: now + 600, absolute: now + 3600, remembered: false,
+  });
+  const page = await fetch(base + '/auth/session?username=Secret&issuer=https://wrong.test',
+    { headers: { cookie: '__Host-signpuddle=' + value } });
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /href="https:\/\/login-test\.signwriting\.org\/pt-BR\/connect-signpuddle"/);
+  assert.doesNotMatch(await (await session(base, '')).text(), /connect-signpuddle/);
+});

@@ -4,6 +4,7 @@
   <h1>{{ t.session }}</h1>
   {% if id %}<p>{{ t.account }} <bdi>{{ id }}</bdi></p>
   {% else %}<p tabindex="-1" autofocus>{{ t.signInRequired }}</p>{% endif %}
+  {% if claimOrigin %}<p><a href="{{ claimOrigin }}/{{ locale }}/connect-signpuddle">{{ t.connectSignPuddle }}</a></p>{% endif %}
   {% if csrf %}
   {% if id %}
   {% if recent %}<p>{{ t.confirmed }}</p>{% endif %}

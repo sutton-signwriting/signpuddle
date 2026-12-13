@@ -23,7 +23,7 @@ export function failure(res: Response, status: number) {
 
 export type Challenge = (res: Response, path: string, intent: 'step-up' | 'continue', sessionId: string) => void;
 
-export function browserRoutes(login: { origin: string; issuer?: string }, sessions: SessionStore,
+export function browserRoutes(login: { origin: string; issuer?: string; claimOrigin?: string }, sessions: SessionStore,
   signedOut: () => Promise<string>) {
   const settings = login.issuer
     ? { referrer: 'no-referrer', attempts: 30, formLimit: '1kb' }
@@ -52,6 +52,7 @@ export function browserRoutes(login: { origin: string; issuer?: string }, sessio
     res.status(principal?.id ? 200 : 401).send(templates.render('session.njk', {
       ...uiContext(principal?.locale ?? res.locals.locale),
       id: principal?.id, recent: principal?.recent, canAuthorize: principal && !principal.id,
+      claimOrigin: principal?.id && login.claimOrigin,
       signIn: !principal?.id && '/auth/sign-in', csrf: sessions.csrfToken(req),
     }));
   });
