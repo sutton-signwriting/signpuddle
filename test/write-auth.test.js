@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,8 @@ import { Pool } from 'pg';
 import { administer, changeGrant, loadPolicy } from '../dist/administration.js';
 import { deposit, fields, issueForm, saveDraft, selectVersion } from '../dist/drafts.js';
 import { exportWorker } from '../dist/export-worker.js';
+import { approveImport } from '../dist/import-approval.js';
+import { runImport } from '../dist/import-worker.js';
 import { mediaRoutes } from '../dist/media.js';
 import { DiskMedia, publicPath } from '../dist/media-storage.js';
 import { deleteEntry, publish } from '../dist/publication.js';
@@ -36,6 +38,7 @@ class ControlledSessions extends SessionStore {
       return change(client, this.authority, async () => {
         await client.query('SELECT 1');
         this.events.push('recheck');
+        await this.onRecheck?.();
         if (this.expired) throw this.expired;
       });
     }, supplied);
@@ -86,6 +89,14 @@ test('an unpinned content change reaches preparation and commit on the session c
   });
   assert.deepEqual(sessions.events, ['prepare', 'recheck', 'commit']);
   assert.equal(result, 7);
+});
+
+test('a pinned import content revision stops drift before preparation or recheck', async () => {
+  await assert.rejects(whileBlocked({
+    contentRevision: 1,
+    async prepare() { sessions.events.push('prepare'); },
+  }, 'UPDATE collections SET content_revision=2'), { status: 409 });
+  assert.deepEqual(sessions.events, []);
 });
 
 async function stageUpload(client) {
@@ -169,6 +180,86 @@ test('privileged and Site Grant writes reject a caller transaction before author
   } finally {
     client.release();
   }
+});
+
+async function preview() {
+  const row = JSON.stringify({ sign: 'L520x520S10000490x490', terms: ['Iris'] });
+  const digest = createHash('sha256').update(row + '\n').digest('hex');
+  const { rows: [job] } = await db.query(`INSERT INTO jobs
+    (id,collection_id,actor_id,session_id,request_key,mode,encoding,format,input_digest,
+     status,digest,revision,policy_revision,total)
+    VALUES (gen_random_uuid(),$1,$2,$3,gen_random_uuid(),'create','FSW','json','input',
+      'preview',$4,1,1,1) RETURNING *`, [cid, actor.id, actor.sessionId, digest]);
+  await db.query('INSERT INTO import_rows VALUES ($1,1,$2)', [job.id, row]);
+  const form = { action: 'approve', digest: job.digest, revision: '1', policy_revision: '1' };
+  return { job, approve: () => approveImport(sessions, actor, job, form, previous) };
+}
+
+test('expired confirmation at approval recheck leaves the reviewed preview untouched', async () => {
+  const { job, approve } = await preview();
+  sessions.expired = new ConfirmationRequired();
+  await assert.rejects(approve(), ConfirmationRequired);
+  assert.deepEqual(sessions.events, ['recheck']);
+  assert.deepEqual((await db.query('SELECT * FROM jobs')).rows, [job]);
+});
+
+test('approval locks the Collection before the job and rejects job drift before recheck', async () => {
+  const { job, approve } = await preview();
+  await db.query(`INSERT INTO principals (issuer,subject) VALUES ('https://synthetic.test','other');
+    INSERT INTO collections (name,kind,icon,language,country,published)
+    VALUES ('Elsewhere','dictionary','📘','ASL','US',true)`);
+  for (const change of ["actor_id=(SELECT id FROM principals WHERE subject='other')",
+    "collection_id=(SELECT id FROM collections WHERE name='Elsewhere')", "digest='other'", 'revision=2', 'policy_revision=2', 'total=2',
+    "status='failed'", "mode='update'", "kind='other'"]) {
+    await assert.rejects(whileLocked('collections', approve,
+      'SELECT id FROM jobs FOR UPDATE NOWAIT; UPDATE jobs SET ' + change), { status: 409 }, change);
+    assert.deepEqual(sessions.events, []);
+    await db.query(`UPDATE jobs SET digest=$1, revision=1, policy_revision=1, total=1,
+      status='preview', mode='create', kind='import', actor_id=$2, collection_id=$3`, [job.digest, actor.id, cid]);
+  }
+});
+
+test('application takes the Collection lock before verifying the claimed job and rejects drift before recheck', async () => {
+  const { approve } = await preview();
+  await approve();
+  sessions.events = [];
+  await whileLocked('collections', () => runImport(db, sessions),
+    'SELECT id FROM jobs FOR UPDATE NOWAIT; UPDATE jobs SET policy_revision=2');
+  assert.deepEqual(sessions.events, []);
+  assert.deepEqual((await db.query('SELECT status FROM jobs')).rows, [{ status: 'failed' }]);
+  assert.equal((await db.query('SELECT FROM entries')).rowCount, 0);
+  assert.equal((await db.query('SELECT FROM audit_events')).rowCount, 0);
+  assert.equal((await loadPolicy(db, cid, actor.id)).content_revision, 1);
+});
+
+test('session expiry at application recheck pauses the locked job without publishing any Entry', async () => {
+  const { approve } = await preview();
+  await approve();
+  sessions.events = [];
+  sessions.onRecheck = async () => {
+    await assert.rejects(db.query('SELECT id FROM jobs FOR UPDATE NOWAIT'), { code: '55P03' });
+  };
+  sessions.expired = new SessionEnded();
+  await runImport(db, sessions);
+  assert.deepEqual(sessions.events, ['recheck']);
+  assert.deepEqual((await db.query('SELECT status, progress, lease FROM jobs')).rows,
+    [{ status: 'paused', progress: 0, lease: null }]);
+  assert.equal((await db.query('SELECT FROM entries')).rowCount, 0);
+  assert.equal((await db.query('SELECT FROM audit_events')).rowCount, 0);
+  assert.equal((await loadPolicy(db, cid, actor.id)).content_revision, 1);
+});
+
+test('a superseded worker exits before recheck and leaves the successor lease untouched', async () => {
+  const { approve } = await preview();
+  await approve();
+  sessions.events = [];
+  const successor = randomUUID();
+  await whileLocked('collections', () => runImport(db, sessions),
+    `UPDATE jobs SET lease='${successor}', attempts=2, progress=1`);
+  assert.deepEqual(sessions.events, []);
+  assert.deepEqual((await db.query('SELECT status, lease, attempts, progress FROM jobs')).rows,
+    [{ status: 'running', lease: successor, attempts: 2, progress: 1 }]);
+  assert.equal((await db.query('SELECT FROM entries')).rowCount, 0);
 });
 
 function whileBlocked(options, change) {

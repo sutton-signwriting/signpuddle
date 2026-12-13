@@ -80,7 +80,7 @@ export function imports(db: Pool, login: { origin: string; issuer?: string }, se
         AND actor_id=$3 AND kind='import'`, [id, cid, actor.id]);
       if (!job) return fail(404);
       if (write) {
-        await approveImport(sessions, actor, job, req.body);
+        await approveImport(sessions, actor, job, req.body, item);
         return res.redirect(303, path + '/' + job.id);
       }
       const { rows } = await db.query('SELECT payload FROM import_rows WHERE job_id=$1 ORDER BY ordinal LIMIT 5', [job.id]);

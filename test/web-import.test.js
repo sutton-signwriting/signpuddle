@@ -167,7 +167,9 @@ test('only the approved digest and revision publish, once, through word and sign
   assert.equal((await approve(job, { digest: '0'.repeat(64) })).status, 409);
   assert.equal((await approve(job, { revision: '999' })).status, 409);
   const approval = controls(await page(job));
-  assert.equal((await approve(job)).status, 303);
+  assert.equal((await approve(job, { policy_revision: '999' })).status, 409);
+  const responses = await Promise.all([post(job, new URLSearchParams(approval)), post(job, new URLSearchParams(approval))]);
+  assert.deepEqual(responses.map(response => response.status), [303, 303]);
   assert.doesNotMatch(await page(collection), /Orchid/);
   await Promise.all([work(), work()]);
   assert.match(await page(job), /Import complete/);
@@ -223,12 +225,42 @@ if (process.env.LONG_IMPORT) test('recover a killed worker and keep a long valid
   }
 });
 
+if (process.env.LONG_IMPORT) test('a long application keeps its lease while holding the job lock', async t => {
+  const job = (await upload(json(Array.from({ length: 34 }, () => ({ sign, terms: ['Orchid'] }))))).headers.get('location');
+  await work();
+  assert.equal((await approve(job)).status, 303);
+  await owner.query(`
+    CREATE FUNCTION slow_entry() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN PERFORM pg_sleep(1); RETURN NEW; END $$;
+    CREATE TRIGGER slow_entry BEFORE INSERT ON entries FOR EACH ROW EXECUTE FUNCTION slow_entry()`);
+  t.after(() => owner.query('DROP FUNCTION slow_entry() CASCADE'));
+  await work();
+  assert.deepEqual((await owner.query('SELECT status, progress FROM jobs')).rows,
+    [{ status: 'succeeded', progress: 34 }]);
+  assert.equal((await owner.query("SELECT FROM terms WHERE term='Orchid'")).rowCount, 34);
+});
+
 async function approved() {
   const job = (await upload()).headers.get('location');
   await work();
   assert.equal((await approve(job)).status, 303);
   return job;
 }
+
+test('a stale approval form cannot queue a preview after Collection content, policy or geography drift', async t => {
+  const job = (await upload()).headers.get('location');
+  await work();
+  const form = controls(await page(job));
+  t.after(() => { delete provider.response.onUserInfo; });
+  for (const change of ["region='BR-RJ'", 'policy_revision=2', 'content_revision=2']) {
+    provider.response.onUserInfo = async () => {
+      await owner.query('UPDATE collections SET ' + change + ' WHERE legacy_sgn=42');
+    };
+    assert.equal((await post(job, new URLSearchParams(form))).status, 409, change);
+    assert.deepEqual((await owner.query('SELECT status FROM jobs')).rows, [{ status: 'preview' }]);
+    await owner.query("UPDATE collections SET region='BR-SP', policy_revision=1, content_revision=1 WHERE legacy_sgn=42");
+  }
+});
 
 test('recent authentication expires after approval and requires a fresh confirmation', async () => {
   const job = await approved();
@@ -261,9 +293,26 @@ test('apply checks fresh Site Grants when required', async t => {
   provider.response.profile = { site_grants: [{ site: '*', scope: 'country', role: 'admin', country: 'BR' }] };
   t.after(() => { delete provider.response.profile; });
   const job = await approved();
+  const activity = async () => (await owner.query('SELECT last_activity FROM partner_sessions')).rows;
+  const before = await activity();
   provider.response.profile.site_grants = [];
   await work();
+  assert.deepEqual(await activity(), before);
   assert.match(await page(job), /approve to continue/);
+  assert.doesNotMatch(await page(collection), /Orchid/);
+  assert.equal((await approve(job)).status, 403);
+  provider.response.profile.site_grants = [{ site: '*', scope: 'country', role: 'admin', country: 'BR' }];
+  assert.equal((await approve(job)).status, 303);
+  await work();
+  assert.match(await page(job), /Import complete/);
+});
+
+test('policy drift during worker authorization fails the reviewed batch without publication', async t => {
+  const job = await approved();
+  provider.response.onUserInfo = () => owner.query("UPDATE collections SET region='BR-RJ' WHERE legacy_sgn=42");
+  t.after(() => { delete provider.response.onUserInfo; });
+  await work();
+  assert.match(await page(job), /Import failed/);
   assert.doesNotMatch(await page(collection), /Orchid/);
 });
 
@@ -279,6 +328,40 @@ test('a stale Collection and a changed staged batch both roll back without parti
   await work();
   assert.match(await page(job), /Import failed/);
   assert.doesNotMatch(await page(collection), /Orchid|Daisy|Iris/);
+  assert.equal((await owner.query("SELECT FROM audit_events WHERE action='entry-import'")).rowCount, 0);
+  assert.equal((await owner.query('SELECT content_revision FROM collections WHERE id=$1', [cid])).rows[0].content_revision, 2);
+});
+
+test('retry before preview needs recent admin access but only the reviewed batch needs the matching Site Grant', async t => {
+  await owner.query('UPDATE collections SET require_site_grant=true');
+  provider.response.profile = { site_grants: [] };
+  t.after(() => { delete provider.response.profile; });
+  const job = (await upload()).headers.get('location');
+  await owner.query('UPDATE jobs SET attempts=3');
+  await work();
+  const retry = controls(await page(job));
+  assert.equal(retry.action, 'retry');
+  assert.equal(retry.digest, undefined);
+  await owner.query("UPDATE partner_sessions SET recent_auth_time=now()-interval '16 minutes'");
+  const challenge = await post(job, new URLSearchParams(retry));
+  assert.equal(new URL(challenge.headers.get('location')).searchParams.get('max_age'), '900');
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=now()');
+  provider.response.onUserInfo = async () => {
+    delete provider.response.onUserInfo;
+    await owner.query('UPDATE collections SET content_revision=2');
+  };
+  assert.equal((await post(job, new URLSearchParams(retry))).status, 303);
+  await work();
+  const preview = controls(await page(job));
+  assert.equal(preview.revision, '2');
+  const submit = () => post(job, new URLSearchParams(preview));
+  const grant = { site: '*', scope: 'region', country: 'BR', region: 'BR-SP', role: 'admin' };
+  for (const wrong of [{ ...grant, role: 'manage' }, { ...grant, region: 'BR-RJ' }]) {
+    provider.response.profile.site_grants = [wrong];
+    assert.equal((await submit()).status, 403);
+  }
+  provider.response.profile.site_grants = [grant];
+  assert.equal((await submit()).status, 303);
 });
 
 test('a transient failure permits bounded retries and manual retry after exhaustion', async t => {
@@ -318,6 +401,11 @@ test('a worker returning after takeover cannot publish the same batch', async t 
   await first;
   assert.match(await page(job), /Import complete/);
   assert.equal((await page(collection)).match(/Orchid/g)?.length, 1);
+  const id = job.split('/').at(-1);
+  assert.deepEqual((await owner.query(`SELECT j.status, j.progress, j.lease, c.content_revision,
+    a.revision, a.correlation_id FROM jobs j JOIN collections c ON c.id=j.collection_id
+    JOIN audit_events a ON a.collection_id=c.id WHERE a.action='entry-import'`)).rows,
+    [{ status: 'succeeded', progress: 1, lease: null, content_revision: 2, revision: 2, correlation_id: id }]);
 });
 
 test('expired previews lose their approval controls and cannot be replayed', async () => {

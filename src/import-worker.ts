@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { interchange, RowError, type ImportEntry, type Options } from './interchange.js';
 import { transaction } from './transaction.js';
-import { authorizeImport, type Batch } from './import-approval.js';
-import { AdminError } from './administration.js';
+import { lockBatch, type Batch } from './import-approval.js';
+import { writeCollection } from './write-auth.js';
+import { AdminError, loadPolicy } from './administration.js';
 import { saveEntry } from './publication.js';
 import { configureLogin, localOrigin } from './login.js';
 import { LocalSessions } from './local-sessions.js';
@@ -90,32 +91,60 @@ async function validate(db: PoolClient, job: Job) {
   if (!saved.rowCount) throw new LeaseLost();
 }
 
-async function apply(sessions: SessionStore, job: Job & { digest: string }) {
+type ReviewedJob = Job & { digest: string };
+
+const heartbeatMs = 5000;
+
+async function renew(db: Pool | PoolClient, job: Job) {
+  const result = await db.query(`UPDATE jobs SET progress=$3, lease_until=clock_timestamp()+interval '30 seconds'
+    WHERE ${owned}`, [job.id, job.lease, job.progress]);
+  if (!result.rowCount) throw new LeaseLost();
+}
+
+async function apply(pool: Pool, sessions: SessionStore, job: ReviewedJob, heartbeat: NodeJS.Timeout) {
   const actor = { id: job.actor_id, sessionId: job.session_id };
-  await sessions.privileged(actor, async (db, authority, recheck) => {
-    await authorizeImport(db, job, authority);
-    await recheck();
-    const hash = createHash('sha256');
-    while (job.progress < job.total) {
-      const { rows } = await db.query(`SELECT payload FROM import_rows WHERE job_id=$1
-        AND ordinal>$2 ORDER BY ordinal LIMIT 200`, [job.id, job.progress]);
-      if (!rows.length) throw new RowError(0, 'digest');
-      for (const { payload } of rows) {
-        hash.update(payload + '\n');
-        const entry: ImportEntry = JSON.parse(payload);
-        await saveEntry(db, { cid: job.collection_id, eid: entry.id ?? null, owner: actor.id }, entry, entry.terms);
-        job.progress++;
+  const previous = await loadPolicy(pool, job.collection_id, actor.id);
+  if (!previous) throw new AdminError(404);
+  await writeCollection(sessions, actor, {
+    role: 'admin', previous, revision: String(job.policy_revision), contentRevision: job.revision,
+    async prepare({ db, item }) {
+      await lockBatch(db, actor, item.id, job);
+      // The pool heartbeat would now block behind our own row lock.
+      clearInterval(heartbeat);
+      const lease = await db.query(`SELECT FROM jobs WHERE ${owned} AND session_id=$3`,
+        [job.id, job.lease, actor.sessionId]);
+      if (!lease.rowCount) throw new LeaseLost();
+    },
+    commit: ({ db }) => applyRows(db, job),
+  });
+}
+
+async function applyRows(db: PoolClient, job: ReviewedJob) {
+  const hash = createHash('sha256');
+  let nextHeartbeat = performance.now() + heartbeatMs;
+  while (job.progress < job.total) {
+    const { rows } = await db.query(`SELECT payload FROM import_rows WHERE job_id=$1
+      AND ordinal>$2 ORDER BY ordinal LIMIT 200`, [job.id, job.progress]);
+    if (!rows.length) throw new RowError(0, 'digest');
+    for (const { payload } of rows) {
+      hash.update(payload + '\n');
+      const entry: ImportEntry = JSON.parse(payload);
+      await saveEntry(db, { cid: job.collection_id, eid: entry.id ?? null, owner: job.actor_id }, entry, entry.terms);
+      job.progress++;
+      if (performance.now() >= nextHeartbeat) {
+        await renew(db, job);
+        nextHeartbeat = performance.now() + heartbeatMs;
       }
     }
-    if (job.progress !== job.total || hash.digest('hex') !== job.digest) throw new RowError(0, 'digest');
-    await db.query('UPDATE collections SET content_revision=content_revision+1 WHERE id=$1', [job.collection_id]);
-    await db.query(`INSERT INTO audit_events (actor_id,collection_id,action,revision,new_policy,correlation_id)
-      VALUES ($1,$2,'entry-import',$3,$4,$5)`,
-      [actor.id, job.collection_id, job.revision + 1, { mode: job.mode, count: job.total, digest: job.digest }, job.id]);
-    const result = await db.query(`UPDATE jobs SET status='succeeded', progress=total,
-      updated_at=clock_timestamp(), lease=NULL, lease_until=NULL WHERE ${owned}`, [job.id, job.lease]);
-    if (!result.rowCount) throw new LeaseLost();
-  });
+  }
+  if (job.progress !== job.total || hash.digest('hex') !== job.digest) throw new RowError(0, 'digest');
+  await db.query('UPDATE collections SET content_revision=content_revision+1 WHERE id=$1', [job.collection_id]);
+  await db.query(`INSERT INTO audit_events (actor_id,collection_id,action,revision,new_policy,correlation_id)
+    VALUES ($1,$2,'entry-import',$3,$4,$5)`,
+    [job.actor_id, job.collection_id, job.revision + 1, { mode: job.mode, count: job.total, digest: job.digest }, job.id]);
+  const result = await db.query(`UPDATE jobs SET status='succeeded', progress=total,
+    updated_at=clock_timestamp(), lease=NULL, lease_until=NULL WHERE ${owned}`, [job.id, job.lease]);
+  if (!result.rowCount) throw new LeaseLost();
 }
 
 export function importWorker(db: Pool, env: NodeJS.ProcessEnv) {
@@ -126,7 +155,7 @@ export function importWorker(db: Pool, env: NodeJS.ProcessEnv) {
   return () => runImport(db, sessions);
 }
 
-async function runImport(db: Pool, sessions: SessionStore) {
+export async function runImport(db: Pool, sessions: SessionStore) {
   await cleanup(db);
   const job = await claim(db);
   if (!job) return false;
@@ -135,12 +164,9 @@ async function runImport(db: Pool, sessions: SessionStore) {
       WHERE ${owned}`, [job.id, job.lease]);
     return true;
   }
-  const heartbeat = setInterval(() => {
-    db.query(`UPDATE jobs SET progress=$3, lease_until=clock_timestamp()+interval '30 seconds'
-      WHERE ${owned}`, [job.id, job.lease, job.progress]).catch(() => {});
-  }, 5000);
+  const heartbeat = setInterval(() => renew(db, job).catch(() => {}), heartbeatMs);
   try {
-    if (job.digest !== null) await apply(sessions, job);
+    if (job.digest !== null) await apply(db, sessions, job, heartbeat);
     else await transaction(db, client => validate(client, job));
   } catch (error) {
     if (!(error instanceof LeaseLost)) {

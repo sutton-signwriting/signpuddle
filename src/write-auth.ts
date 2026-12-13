@@ -12,6 +12,8 @@ type Access =
   | { target: EntryTarget; role: 'add' | 'edit'; previous?: CollectionPolicySnapshot; revision?: never; privileged?: false; client?: PoolClient }
   | { target: EntryTarget; role: 'edit'; previous: CollectionPolicySnapshot; revision?: never; privileged: true }
   | { target?: never; role: 'admin'; upload: true; previous: CollectionPolicySnapshot; revision?: never; client?: PoolClient }
+  | { target?: never; role: 'admin'; validationRetry: true; previous: CollectionPolicySnapshot; revision?: never }
+  | { target?: never; role: 'admin'; previous: CollectionPolicySnapshot; revision: string; contentRevision: number }
   | { target?: never; role: 'manage' | 'admin' | 'recover'; previous: CollectionPolicySnapshot | undefined; revision: string };
 
 // Preparation may lock and verify rows. Leave mutations and withdrawal to commit.
@@ -24,8 +26,9 @@ type PreparedWrite<T, Prepared> = Access & {
 };
 
 function checkPolicy(previous: CollectionPolicySnapshot, item: CollectionPolicySnapshot,
-  authority: Authority, siteRole?: Exclude<Access['role'], 'recover'>, revision?: string) {
+  authority: Authority, siteRole?: Exclude<Access['role'], 'recover'>, revision?: string, contentRevision?: number) {
   if (previous.id !== item.id || (revision !== undefined && String(item.policy_revision) !== revision) ||
+      (contentRevision !== undefined && item.content_revision !== contentRevision) ||
       item.policy_revision !== previous.policy_revision || item.require_site_grant !== previous.require_site_grant ||
       item.country !== previous.country || item.region !== previous.region) throw new AdminError(409);
   if (siteRole && item.require_site_grant && !covers(authority.grants, siteRole, item)) throw new AdminError(403);
@@ -85,8 +88,9 @@ export async function writeCollection<T, P>(sessions: SessionStore, actor: Actor
     const cid = target?.cid ?? previous?.id;
     if (!cid) throw new AdminError(404);
     const item = await lockCollection(db, actor.id, cid, role, target);
-    const siteRole = check === 'ordinary' || role === 'recover' ? undefined : role;
-    if (previous) checkPolicy(previous, item, authority, siteRole, revision);
+    const siteRole = check === 'ordinary' || role === 'recover' || 'validationRetry' in write ? undefined : role;
+    if (previous) checkPolicy(previous, item, authority, siteRole, revision,
+      'contentRevision' in write ? write.contentRevision : undefined);
     const ctx = { db, item, authority };
     if (!write.prepare) {
       await recheck();

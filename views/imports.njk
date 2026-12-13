@@ -41,6 +41,7 @@
   {% if job.digest %}
   <input type="hidden" name="digest" value="{{ job.digest }}">
   <input type="hidden" name="revision" value="{{ job.revision }}">
+  <input type="hidden" name="policy_revision" value="{{ job.policy_revision }}">
   {% endif %}
   {% if job.status == 'retryable' %}<button name="action" value="retry">{{ t.retryImport }}</button>
   {% else %}<button name="action" value="approve">{{ t.approve }}</button>{% endif %}
