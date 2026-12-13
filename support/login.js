@@ -129,7 +129,7 @@ export async function login(listen, host) {
 export async function grantCollectionAccess(owner) {
   await owner.query(`
     GRANT SELECT ON public_collections, public_entries, public_terms TO health_probe;
-    GRANT SELECT ON collections, collection_grants, subdivisions, active_entries TO health_probe;
+    GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, active_terms TO health_probe;
     GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region, public_level, registered_level, policy_revision, archived_at) ON collections TO health_probe;
     GRANT INSERT, UPDATE, DELETE ON collection_grants TO health_probe;
     GRANT INSERT ON audit_events TO health_probe;

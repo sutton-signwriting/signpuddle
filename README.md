@@ -45,7 +45,8 @@ Search a Collection at `/:locale/collections/:cid/search` with `q`, optional
 Search accepts up to 256 UTF-16 code units and returns 12 Entries per page.
 The service allows 90 search requests per minute per IP address and limits
 each search statement to 1.2 seconds. On upgrade, apply migration 009 and
-grant the web role SELECT on `public_terms` as shown above.
+grant the web role SELECT on `public_terms` as shown above. With sign-in
+enabled, also grant SELECT on `active_terms`.
 
 The demo Entry in Jardim has a sign and a passage. Open either preview
 with FSW selected, or select SWU before pasting Unicode. Copy as SWU
@@ -70,7 +71,7 @@ GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, first_activity, refresh_cip
   access_token, access_expires_at, recent_auth_time, additional_sids) ON partner_sessions TO signpuddle;
 GRANT SELECT, INSERT, UPDATE (closing_at, grant_cache) ON partner_session_status TO signpuddle;
 GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON partner_ended_sessions TO signpuddle;
-GRANT SELECT ON collections, collection_grants, subdivisions, active_entries TO signpuddle;
+GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, active_terms TO signpuddle;
 GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region,
   public_level, registered_level, policy_revision, archived_at) ON collections TO signpuddle;
 GRANT INSERT, UPDATE, DELETE ON collection_grants TO signpuddle;
@@ -193,7 +194,7 @@ need database connection and schema usage. Keep the CLI credentials
 outside the service environment.
 
 ```sql
-GRANT SELECT ON collections, collection_grants, subdivisions, active_entries TO signpuddle;
+GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, active_terms TO signpuddle;
 GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region,
   public_level, registered_level, policy_revision, archived_at) ON collections TO signpuddle;
 GRANT INSERT, UPDATE, DELETE ON collection_grants TO signpuddle;

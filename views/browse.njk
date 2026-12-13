@@ -43,9 +43,6 @@
   {% endfor %}
   </section>
   {% if not missing %}
-  <nav>
-    {% if previous %}<a rel="prev" href="{{ previous }}">{{ t.previous }}</a>{% endif %}
-    {% if next %}<a rel="next" href="{{ next }}">{{ t.next }}</a>{% endif %}
-  </nav>
+  {% include "pagination.njk" %}
   {% endif %}
 {% endblock %}

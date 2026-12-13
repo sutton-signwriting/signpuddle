@@ -1,14 +1,14 @@
 import type { Pool } from 'pg';
-import type { wordQuery } from './browse-paths.js';
+import type { WordSearch } from './browse-paths.js';
 import { isUuid, readScope } from './collections.js';
 
 const pageSize = 12;
 type Result = { name: string; total: number; items: { id: string; terms: string[] }[] };
 
-export async function searchWords(db: Pool, cid: string, search: ReturnType<typeof wordQuery>, page: number, actor?: string) {
+export async function searchWords(db: Pool, cid: string, search: WordSearch, page: number, actor?: string) {
   if (!isUuid(cid)) return;
   const terms = actor
-    ? 'SELECT e.collection_id, t.* FROM readable e JOIN terms t ON t.entry_id=e.id'
+    ? 'SELECT t.* FROM active_terms t JOIN visible v ON v.id=t.collection_id'
     : 'SELECT * FROM public_terms';
   const literal = search.key.replace(/[!%_]/g, '!$&');
   const pattern = (search.mode === 'contains' ? '%' : '') + literal + '%';

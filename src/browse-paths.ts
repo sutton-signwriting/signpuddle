@@ -28,12 +28,13 @@ export function browseQuery(filters: Filters, page: number) {
   return params.size ? '?' + params : '';
 }
 
-const modes = ['exact', 'prefix', 'contains'];
+const modes = ['exact', 'prefix', 'contains'] as const;
+export type WordSearch = { key: string; mode: typeof modes[number] };
 
 export function wordQuery(params: Record<string, unknown>) {
   const q = typeof params.q === 'string' && params.q.length <= 256 ? params.q : '';
   const key = caseFold(q.normalize('NFC').replace(/^[\s\u0085]+|[\s\u0085]+$/gu, ''));
-  const mode = typeof params.mode === 'string' && modes.includes(params.mode) ? params.mode : 'exact';
+  const mode = modes.find(value => value === params.mode) ?? 'exact';
   const invalid = (params.mode !== undefined && params.mode !== mode)
     || (params.q !== undefined ? !key || q.includes('\0') : params.page !== undefined || params.mode !== undefined);
   function query(page: number) {
@@ -46,7 +47,7 @@ export function wordQuery(params: Record<string, unknown>) {
 }
 
 export function destination(value: unknown) {
-  if (typeof value !== 'string' || value.length > 2048 || /[\\#\s]/.test(value)) return;
+  if (typeof value !== 'string' || value.length > 2560 || /[\\#\s]/.test(value)) return;
   const [path, query] = value.split('?');
   const locale = locales.find(tag => path.startsWith('/' + tag + '/'));
   const route = locale ? path.slice(locale.length + 1) : path;
@@ -55,7 +56,8 @@ export function destination(value: unknown) {
     if (route === '/drafts' || (editor && isUuid(editor[1]) && (!editor[2] || isUuid(editor[2])))) return { locale, path };
   }
   const search = /^\/collections\/([^/]+)\/search$/.exec(route);
-  if (search && !isUuid(search[1])) return;
+  // Percent encoding can expand a 256-unit search term to 2304 bytes.
+  if (search ? !isUuid(search[1]) : value.length > 2048) return;
   if (!search && route !== '/') {
     const match = /^\/collections\/([^/]+)(?:\/entries\/([^/]+))?$/.exec(route);
     if (!match || !isUuid(match[1]) || (match[2] && !isUuid(match[2]))) return;

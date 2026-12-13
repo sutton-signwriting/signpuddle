@@ -83,7 +83,12 @@ test('Collection Grants scope private counts, filters, Entries, previews and ima
   }
   assert.match(await (await get('/en/?language=Libras', cookie)).text(), /Collections \(1\)[\s\S]+Entries \(1\)/);
   assert.match(await (await get(collection, cookie)).text(), /Flor/);
-  assert.match(await (await get(collection + '/search?q=Flor', cookie)).text(), />Flor</);
+  await owner.query('REVOKE SELECT ON terms FROM health_probe');
+  try {
+    assert.match(await (await get(collection + '/search?q=Flor', cookie)).text(), />Flor</);
+  } finally {
+    await owner.query('GRANT SELECT ON terms TO health_probe');
+  }
   assert.match(await (await get(entry, cookie)).text(), /A sample passage/);
   assert.equal((await get(entry + '/sign.svg', cookie)).status, 200);
   assert.equal((await post(entry + '/preview', cookie, {})).status, 422);

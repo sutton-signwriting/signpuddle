@@ -48,7 +48,9 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
     let canCreate = false;
     try {
       const continued = !cid && req.query.continued === '1';
-      principal = await sessions?.use(req, continued ? 'background' : undefined);
+      if (!res.locals.throttled || !prefix) {
+        principal = await sessions?.use(req, continued || res.locals.throttled ? 'background' : undefined);
+      }
       if (!cid && prefix && sessions && principal?.id) {
         try {
           canCreate = await sessions.canCreateAndRecover(principal);
@@ -69,6 +71,10 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
     }
     const context = { signedIn: !!principal?.id, canContinue: principal && !principal.id, ...uiContext(prefix ?? mapped ?? principal?.locale ?? fallback) };
     const { locale, t } = context;
+    if (res.locals.throttled) {
+      res.status(429).send(templates.render('error.njk', { ...context, message: t.tooManyRequests }));
+      return;
+    }
     if (res.locals.tooLarge) {
       res.status(413).send(templates.render('error.njk', { ...context, message: t.tooLarge }));
       return;
@@ -139,11 +145,9 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
   };
   const throttle = rateLimit({
     limit: 90, windowMs: 60_000,
-    handler: (req, res) => {
-      const context = uiContext(locales.find(tag => tag === req.params.locale) ?? 'en');
-      res.set('Cache-Control', 'no-store').status(429).send(templates.render('error.njk', {
-        ...context, message: context.t.tooManyRequests,
-      }));
+    handler: (_req, res, next) => {
+      res.locals.throttled = true;
+      next();
     },
   });
   routes.get(['/collections/:cid/search', '/:locale/collections/:cid/search'], throttle, (_req, res, next) => {

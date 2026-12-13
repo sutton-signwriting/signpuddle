@@ -114,3 +114,18 @@ test('a slow search reports the time limit and leaves later reads usable', async
   }
   assert.match(await (await fetch(path)).text(), />Flower</);
 });
+
+test('search throttling honors the locale prefix and browser preferences', async () => {
+  const headers = { 'x-forwarded-for': '192.0.2.19', 'accept-language': 'pt' };
+  const path = collection.slice(3) + '/search';
+  for (let i = 0; i < 90; i++) {
+    const response = await fetch(origin + '/en' + path + '?q=', { headers });
+    assert.equal(response.status, 422);
+    await response.text();
+  }
+  for (const [prefix, locale] of [['/pt-br', 'pt-BR'], ['', 'pt']]) {
+    const response = await fetch(origin + prefix + path, { headers, redirect: 'manual' });
+    assert.equal(response.status, 429);
+    assert.ok((await response.text()).includes('lang="' + locale + '"'));
+  }
+});
