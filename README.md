@@ -548,7 +548,13 @@ with country from the country attribute or ISO name suffix (fallback US)
 and language from the file (fallback ASL for 4, und otherwise). The first
 single FSW term supplies sign, passages supply signtext, and video text
 goes in detail. Missing dates use the other date or the Unix epoch.
-Invalid Entries including those without canonical FSW stop conversion.
+By default the converter skips invalid Entries and their attachments.
+The JSON summary includes `skippedEntries` and `skippedByReason`.
+Use `--report <path>` to save a JSON list of skipped Entries with each
+puddle number, original Entry ID, reason and message. The summary then
+includes `reportPath`. Use `--strict` to stop at the first invalid Entry
+and leave the previous snapshot intact.
+
 UI files need a supported locale (UI 1 defaults to en), a v1 key in
 `key` or the first term, and a message in text or the next term. Only
 reviewed messages (`reviewed="1"`) or exact approved translations are

@@ -248,3 +248,19 @@ test('freeze, reject an incomplete delta, burn in at 302 and roll back with a ne
   assert.deepEqual(after.entries.find(row => created.endsWith(row.id)).terms, ['Sunrise']);
   assert.equal((await run('--cutover', undefined, 2)).additionalEntries, 1);
 });
+
+test('alphabet seeding accepts only production and staging import sessions', async t => {
+  const copy = await rehearsal(t);
+  await copy.sql('-c', "CREATE ROLE signpuddle_test_import LOGIN PASSWORD 'synthetic'",
+    '-c', 'GRANT signpuddle_import TO signpuddle_test_import, signpuddle_test_web');
+  copy.source.exec('UPDATE collections SET public_level=1, registered_level=2 WHERE sgn=92');
+  await copy.run('--apply');
+  const seed = (url, sgn) => execFileSync(process.execPath, ['deploy/seed-alphabet.mjs'], {
+    env: { ...copy.env, DATABASE_URL: url }, input: JSON.stringify({ sgn, mappings: [['d', [9]]] }),
+    encoding: 'utf8', stdio: 'pipe',
+  });
+  assert.throws(() => seed(copy.url('web'), 91));
+  assert.equal((await copy.owner.query('SELECT * FROM alphabet_mappings')).rowCount, 0);
+  assert.deepEqual(JSON.parse(seed(copy.url('import'), 91)), { alphabetKeys: 1 });
+  assert.deepEqual(JSON.parse(seed(copy.env.DATABASE_URL, 92)), { alphabetKeys: 1 });
+});

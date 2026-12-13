@@ -1,3 +1,4 @@
+import { startDatabase } from '../support/service.js';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
@@ -60,7 +61,8 @@ test('snapshot selects only the requested Collection and preserves Entry fields 
   const before = await contents();
   const extra = join(dir, 'extra');
   assert.deepEqual(await convert('--sgn', '4', '--attachments-dir', extra),
-    { outputPath, collections: 1, entries: 1, terms: 2, attachments: 2, messages: 0, puddleuser: 0 });
+    { outputPath, collections: 1, entries: 1, terms: 2, attachments: 2, messages: 0, puddleuser: 0,
+      skippedEntries: 0, skippedByReason: {} });
   assert.deepEqual(await contents(), before);
   for (const root of [join(dir, 'media'), extra]) assert.deepEqual(await readFile(join(root, 'sgn4/9/9.png')), png);
   const db = openSnapshot(outputPath);
@@ -86,7 +88,8 @@ test('explicit grants are scoped and replaced on --all, which includes available
   first.close();
   assert.doesNotMatch((await readFile(outputPath)).toString(), /secret|synthetic@example/);
   assert.deepEqual(await convert('--all'),
-    { outputPath, collections: 2, entries: 2, terms: 2, attachments: 0, messages: 1, puddleuser: 0 });
+    { outputPath, collections: 2, entries: 2, terms: 2, attachments: 0, messages: 1, puddleuser: 0,
+      skippedEntries: 0, skippedByReason: {} });
   const db = openSnapshot(outputPath);
   t.after(() => db.close());
   assert.equal(readCollection(db, 5).entries[0].signtext, 'R520x520S10011490x490');
@@ -107,6 +110,66 @@ test('large CDATA streams across chunks and failed conversions preserve the last
   await assert.rejects(convert('--all', '--sgn', '4'));
   await symlink(data, join(dir, 'alias'));
   await assert.rejects(convert('--sgn', '4', '--out', join(dir, 'alias/new/file.db')));
+  await assert.rejects(convert('--all', '--report', join(dir, 'alias/new/report.json')), /Output overlaps input/);
+  await assert.rejects(convert('--all', '--report', outputPath), /Report overlaps snapshot/);
   assert.ok(!(await readdir(data)).includes('new'));
   assert.deepEqual(await readFile(outputPath), good);
+});
+
+test('snapshot reports invalid Entries and imports only valid Entries and their attachments', async t => {
+  const { convert, data, dir, outputPath, spml } = await fixture(t);
+  const sign = 'M520x520S10000490x490';
+  const bad = 'M520x520S10000900x490';
+  await writeFile(join(spml, 'sgn4.spml'), `<spml>
+    <entry id="9"><term>${sign}</term><term>ASL</term></entry>
+    <entry id="251"><term>word</term><term>M500x500</term></entry>
+    <entry id="252"><term>${sign}</term><text>${bad}</text></entry>
+    <entry id="253"><term>${bad}</term><term>${sign}</term></entry>
+    <entry id="254"><term>${sign}</term><text>${Array(200).fill(sign).join(' ')}</text></entry>
+    <entry id="255"><term>${sign}</term><detail>note</detail><video>${'v'.repeat(4000)}</video></entry>
+    <entry id="bilingue"><term>${sign}</term></entry>
+    <entry id="10"><text>${sign} ${sign}</text></entry></spml>`);
+  const media = join(data, 'sgn/4');
+  await mkdir(media, { recursive: true });
+  const ids = ['251', '252', '253', '254', '255', 'bilingue'];
+  for (const sid of ['9', ...ids]) await writeFile(join(media, sid + '.png'), sample('png'));
+  const reportPath = join(dir, 'report.json');
+  const byReason = { no_fsw: 1, invalid_signtext: 1, invalid_sign: 1, signtext_too_long: 1,
+    detail_too_long: 1, invalid_id: 1 };
+  const extra = join(dir, 'extra');
+  assert.deepEqual(await convert('--sgn', '4', '--report', reportPath, '--attachments-dir', extra),
+    { outputPath, collections: 1, entries: 2, terms: 1, attachments: 1, messages: 0, puddleuser: 0,
+      skippedEntries: 6, skippedByReason: byReason, reportPath });
+  const report = JSON.parse(await readFile(reportPath, 'utf8'));
+  assert.equal(report.skippedCount, 6);
+  assert.deepEqual(report.byReason, byReason);
+  assert.deepEqual(report.skipped.map(({ puddle, entryId, reason, message }) => {
+    assert.match(message, /\S/);
+    return [puddle, entryId, reason];
+  }), Object.keys(byReason).map((reason, i) => [4, ids[i], reason]));
+  for (const root of [join(dir, 'media'), extra]) assert.deepEqual(await readdir(join(root, 'sgn4')), ['9']);
+
+  const { ownerUrl } = await startDatabase(t);
+  const root = await mkdtemp(join(tmpdir(), 'import-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const env = { DATABASE_URL: ownerUrl, MEDIA_ROOT: root, PATH: process.env.PATH };
+  await exec(process.execPath, ['dist/migrate.js'], { env });
+  for (const mode of ['--dry-run', '--apply', '--reconcile']) {
+    const { stdout } = await exec(process.execPath, ['dist/signpuddle-import.js', mode, '--snapshot', outputPath], { env });
+    const result = JSON.parse(stdout);
+    const outcome = mode === '--reconcile' ? 'skipped' : 'accepted';
+    assert.equal(result.entries[outcome], 2);
+    assert.equal(result.attachments[outcome], 1);
+  }
+});
+
+test('strict conversion stops at the first invalid Entry and preserves the previous snapshot', async t => {
+  const { convert, spml, outputPath } = await fixture(t);
+  await convert('--sgn', '4');
+  const previous = await readFile(outputPath);
+  await writeFile(join(spml, 'sgn4.spml'), `<spml><entry id="7"><term>words only</term></entry>
+    <entry id="8"/></spml>`);
+  await assert.rejects(convert('--sgn', '4', '--strict'), { code: 1, stderr: /Invalid Entry sgn4\/7.*no_fsw/ });
+  assert.deepEqual(await readFile(outputPath), previous);
+  assert.deepEqual((await convert('--sgn', '4')).skippedByReason, { no_fsw: 2 });
 });

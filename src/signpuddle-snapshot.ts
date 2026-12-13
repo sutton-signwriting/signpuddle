@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { copyFile, lstat, mkdir, mkdtemp, readdir, realpath, rename, rm } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
@@ -8,7 +8,9 @@ import { locales, messages } from './catalogs/v1/index.js';
 import { collection, entry, readGrants } from './legacy-snapshot.js';
 import { formats } from './media-storage.js';
 import { validPlace } from './policy.js';
-import { canonical } from './signwriting.js';
+import { AdminError } from './administration.js';
+import { limits } from './drafts.js';
+import { InvalidField } from './publication.js';
 import { id, parseSpml, type RecordData } from './spml.js';
 
 const schema = `
@@ -34,53 +36,82 @@ function timestamp(value: string) {
   return iso.endsWith('Z') ? iso : new Date(iso).toISOString();
 }
 
+const reasons = {
+  invalid_id: 'Expected a positive 32-bit Entry ID',
+  no_fsw: 'No sign or passage with symbols',
+  invalid_sign: 'Invalid FSW sign',
+  invalid_signtext: 'Invalid FSW passage',
+  signtext_too_long: `Passage exceeds ${limits.signtext} characters`,
+  detail_too_long: `Combined detail and video exceed ${limits.detail} characters`,
+  invalid_entry: 'Invalid Entry fields or timestamps',
+};
+type Reason = keyof typeof reasons;
+type Skip = (puddle: number, entryId: string, reason: Reason) => void;
+
+// Keep FSW-shaped input in the sign fields so validation cannot silently
+// turn a malformed sign or passage into a spelling or prose.
 function fsw(value: string) {
   const candidate = value.trim().replace(/\s+/g, ' ');
-  if (!/^[ABLMRS]\d/.test(candidate) && !candidate.startsWith('AS')) return;
-  try { return canonical('signtext', candidate); }
-  catch { return; }
+  if (/^(?:[BLMR]\d{3}x\d{3}|A?S[0-9a-f]{5})/.test(candidate)) return candidate;
 }
 
-function writeEntries(db: DatabaseSync, sgn: number) {
+function writeEntries(db: DatabaseSync, sgn: number, skip: Skip) {
   const insert = db.prepare('INSERT INTO entries VALUES (?,?,?,?,?,?,?,?,?,?)');
   const term = db.prepare('INSERT INTO terms VALUES (?,?,?,?,?)');
   return ({ attributes, fields, terms }: RecordData) => {
-    const sid = id(attributes.id);
+    const reject = (reason: Reason) => skip(sgn, attributes.id ?? '', reason);
+    let sid;
+    try { sid = id(attributes.id); }
+    catch { return reject('invalid_id'); }
     let sign = null;
     let signtext = fields.get('signtext') ?? null;
     let text = fields.get('text') ?? null;
     const spoken = [];
     for (const item of terms) {
       const value = fsw(item.term);
+      if (value && /^[BLMR]\d{3}x\d{3}$/.test(value)) continue;
       if (!value) spoken.push({ ...item, ordinal: spoken.length + 1 });
       else if (!sign && !value.includes(' ') && !value.startsWith('S')) sign = value;
       else signtext = [signtext, value].filter(Boolean).join(' ');
     }
     const passage = text && fsw(text);
-    if (passage && !signtext) {
-      signtext = passage;
+    if (passage) {
+      signtext = signtext ? signtext + ' ' + passage : passage;
       text = null;
     }
-    const created = timestamp(attributes.cdt || attributes.mdt || '0');
-    const updated = attributes.mdt ? timestamp(attributes.mdt) : created;
+    if (!sign && !signtext) return reject('no_fsw');
+    if (signtext && signtext.length > limits.signtext) return reject('signtext_too_long');
+    let created, updated;
+    try {
+      created = timestamp(attributes.cdt || attributes.mdt || '0');
+      updated = attributes.mdt ? timestamp(attributes.mdt) : created;
+    } catch (error) {
+      if (error instanceof RangeError) return reject('invalid_entry');
+      throw error;
+    }
     const detail = [fields.get('detail'), fields.get('video')].filter(Boolean).join('\n') || null;
+    if (detail && detail.length > limits.detail) return reject('detail_too_long');
     const row = { sid, sign, signtext, text, source: fields.get('src') ?? null, detail,
       attribution: attributes.usr || null, created_at: created, updated_at: updated };
     try { entry(row, spoken); }
-    catch { throw Error(`Invalid Entry sgn${sgn}/${sid}`); }
+    catch (error) {
+      if (error instanceof InvalidField && error.field !== 'terms') return reject(`invalid_${error.field}`);
+      if (error instanceof AdminError) return reject('invalid_entry');
+      throw error;
+    }
     insert.run(sgn, sid, sign, signtext, text, row.source, detail, row.attribution, created, updated);
     for (const item of spoken) term.run(sgn, sid, item.ordinal, item.term, item.language);
   };
 }
 
-async function writeCollections(db: DatabaseSync, spml: string, files: string[], selection: number[]) {
+async function writeCollections(db: DatabaseSync, spml: string, files: string[], selection: number[], skip: Skip) {
   const catalog = new Map<number, RecordData>();
   if (files.includes('sgn.spml')) {
     await parseSpml(join(spml, 'sgn.spml'), 'sgn', undefined, record => catalog.set(id(record.attributes.id), record));
   }
   const insert = db.prepare('INSERT INTO collections VALUES (?,?,?,?,?,?,?,?,?,?)');
   for (const sgn of selection) {
-    const root = await parseSpml(join(spml, `sgn${sgn}.spml`), 'sgn', sgn, writeEntries(db, sgn));
+    const root = await parseSpml(join(spml, `sgn${sgn}.spml`), 'sgn', sgn, writeEntries(db, sgn, skip));
     const info = catalog.get(sgn);
     const attrs = { ...info?.attributes, ...root.attributes };
     const name = info?.terms[0]?.term || root.terms[0]?.term || 'sgn' + sgn;
@@ -193,7 +224,7 @@ async function run() {
   const { values } = parseArgs({ options: {
     'sp20-data': { type: 'string' }, out: { type: 'string' }, sgn: { type: 'string' },
     all: { type: 'boolean' }, ui: { type: 'string' }, 'attachments-dir': { type: 'string' },
-    'include-users': { type: 'boolean' },
+    'include-users': { type: 'boolean' }, strict: { type: 'boolean' }, report: { type: 'string' },
   } });
   if (!values['sp20-data'] || !values.out || !!values.all === (values.sgn !== undefined)) {
     throw Error('Expected --sp20-data, --out and either --sgn or --all');
@@ -217,6 +248,22 @@ async function run() {
   if (!selection.length) throw Error('No sign Collections found');
   const outputPath = resolve(values.out);
   const parent = await directory(dirname(outputPath), data);
+  let reportPath: string | undefined;
+  if (values.report !== undefined) {
+    const path = resolve(values.report);
+    reportPath = join(await directory(dirname(path), data), basename(path));
+    if (reportPath === join(parent, basename(outputPath))) throw Error('Report overlaps snapshot');
+  }
+  const skipped: { puddle: number; entryId: string; reason: Reason; message: string }[] = [];
+  const byReason: Record<string, number> = {};
+  let skippedCount = 0;
+  const skip: Skip = (puddle, entryId, reason) => {
+    const message = reasons[reason];
+    if (values.strict) throw Error(`Invalid Entry sgn${puddle}/${entryId} (${reason}) ${message}`);
+    skippedCount++;
+    byReason[reason] = (byReason[reason] ?? 0) + 1;
+    if (reportPath) skipped.push({ puddle, entryId, reason, message });
+  };
   const roots = new Set([join(parent, 'media')]);
   if (values['attachments-dir']) roots.add(resolve(values['attachments-dir']));
   const temp = await mkdtemp(join(parent, '.snapshot-'));
@@ -226,7 +273,7 @@ async function run() {
     const counts: Record<string, number> = {};
     try {
       db.exec('BEGIN;' + schema);
-      await writeCollections(db, spml, files, selection);
+      await writeCollections(db, spml, files, selection, skip);
       await writeMessages(db, spml, select('ui'));
       if (values['include-users']) await writeGrants(db, data, selection);
       await writeMedia(db, data, selection, roots);
@@ -235,8 +282,16 @@ async function run() {
         counts[table] = Number(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n);
       }
     } finally { db.close(); }
+    if (reportPath) {
+      const staging = await mkdtemp(join(dirname(reportPath), '.report-'));
+      try {
+        const report = join(staging, 'report.json');
+        await writeFile(report, JSON.stringify({ skippedCount, byReason, skipped }, null, 2) + '\n');
+        await rename(report, reportPath);
+      } finally { await rm(staging, { recursive: true, force: true }); }
+    }
     await rename(file, outputPath);
-    console.log(JSON.stringify({ outputPath, ...counts }));
+    console.log(JSON.stringify({ outputPath, ...counts, skippedEntries: skippedCount, skippedByReason: byReason, reportPath }));
   } finally { await rm(temp, { recursive: true, force: true }); }
 }
 

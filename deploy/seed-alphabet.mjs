@@ -15,7 +15,7 @@ try {
       JOIN migration_items m ON m.collection_id=c.id AND m.entity='collections' AND m.source='sp20'
         AND m.outcome='accepted' AND m.revision=c.policy_revision
       WHERE c.legacy_sgn=$1 AND c.published AND c.public_level=1 AND c.archived_at IS NULL
-        AND NOT c.policy_review AND session_user='signpuddle_import' FOR UPDATE OF c`, [sgn]);
+        AND NOT c.policy_review AND session_user IN ('signpuddle_import','signpuddle_test_import') FOR UPDATE OF c`, [sgn]);
     if (!collection) throw Error();
     const { id } = collection;
     if ((await db.query('SELECT FROM alphabet_mappings WHERE collection_id=$1 LIMIT 1', [id])).rowCount) throw Error();
