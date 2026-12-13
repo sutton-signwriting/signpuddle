@@ -254,3 +254,32 @@ test('search follows committed edits, reindexing, visibility changes and tombsto
   await owner.query('SELECT reindex_collection($1)', [cid]);
   assert.ok(!await lookup(current));
 });
+
+test('structural search preserves sequence separators and options across pages', async t => {
+  const sign = 'AS10011S00000L520x520S10000490x490';
+  const { rows } = await owner.query(`INSERT INTO entries(collection_id,sign)
+    SELECT $1,$2 FROM generate_series(1,13) RETURNING id`, [collection.split('/').pop(), sign]);
+  t.after(() => owner.query('DELETE FROM entries WHERE id=ANY($1)', [rows.map(row => row.id)]));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ javaScriptEnabled: false });
+  const response = await page.goto(origin + collection + '/search?type=sign&q=' + sign + '&mode=structural&sequence=1&locations=1');
+  assert.equal(response.status(), 200);
+  assert.equal(await page.locator('h2').innerText(), 'Entries (13)');
+  assert.equal(await page.locator('main li').count(), 12);
+  await page.locator('[rel=next]').click();
+  assert.equal(await page.locator('main li').count(), 1);
+  assert.equal(await page.getByLabel('Match').inputValue(), 'structural');
+  assert.ok(await page.getByLabel('Sequence').isChecked());
+  assert.ok(await page.getByLabel('Locations').isChecked());
+});
+
+test('a broad sign query asks for a narrower pattern without returning partial results', async t => {
+  const { rows } = await owner.query(`INSERT INTO entries(collection_id,signtext)
+    SELECT $1,trim(repeat('M550x550S10011490x490 ',64)) FROM generate_series(1,79) RETURNING id`,
+  [collection.split('/').pop()]);
+  t.after(() => owner.query('DELETE FROM entries WHERE id=ANY($1)', [rows.map(row => row.id)]));
+  const response = await fetch(origin + collection + '/search?type=query&q=QS10011');
+  assert.equal(response.status, 422);
+  assert.match(await response.text(), /more specific pattern/);
+});

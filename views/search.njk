@@ -42,7 +42,7 @@
     {% endif %}
     <button>{{ t.search }}</button>
   </form>
-  {% if search.key %}
+  {% if search.submitted %}
   <h2>{{ t.entries }} ({{ result.total }})</h2>
   {% if not result.items.length %}<p>{{ t.noMatches }}</p>{% endif %}
   <ul>

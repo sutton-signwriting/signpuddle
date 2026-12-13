@@ -122,7 +122,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
       result = cid ? await findCollection(db, cid, page, principal?.id) : await listCollections(db, filters, page, principal?.id);
     } catch (error) {
       if (search && (error instanceof BroadSearch || error instanceof Error && 'code' in error && error.code === '57014')) {
-        res.status(422).send(templates.render('error.njk', { ...context, message: t.broadSearch }));
+        const message = search.type === 'word' ? t.broadSearch : t.broadPattern;
+        res.status(422).send(templates.render('error.njk', { ...context, message }));
         return;
       }
       res.status(503).send(templates.render('error.njk', { ...context, message: t.unavailable }));

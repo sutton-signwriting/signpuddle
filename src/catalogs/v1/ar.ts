@@ -1,4 +1,5 @@
 export default {
+  broadPattern: 'البحث واسع جدًا. جرّب نمطًا أكثر تحديدًا.',
   signSearch: 'البحث بالإشارة',
   fswSign: 'إشارة FSW',
   structural: 'بنيوي',

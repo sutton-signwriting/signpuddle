@@ -1,4 +1,5 @@
 export default {
+  broadPattern: 'Pesquisa demasiado ampla. Experimente um padrão mais específico.',
   signSearch: 'Pesquisar por sinal',
   fswSign: 'Sinal FSW',
   structural: 'Estrutural',

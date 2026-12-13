@@ -45,7 +45,7 @@ export function searchQuery(params: Record<string, unknown>) {
     if (page > 1) values.set('page', String(page));
     return '?' + values;
   }
-  return { type: "word" as const, q, key, mode, modes, invalid, query };
+  return { type: 'word' as const, submitted: !!key, q, key, mode, modes, invalid, query };
 }
 
 export function destination(value: unknown) {
@@ -65,16 +65,16 @@ export function destination(value: unknown) {
     if (!match || !isUuid(match[1]) || (match[2] && !isUuid(match[2]))) return;
   }
   const params = new URLSearchParams(query);
-  const allowed = new Set<string>(search ? [...signParams, 'mode', 'page'] : [...fields, 'page']);
+  const allowed = new Set<string>(search ? [...signParams, 'page'] : [...fields, 'page']);
   for (const key of params.keys()) {
     if (!allowed.has(key) || params.getAll(key).length !== 1) return;
   }
   const { filters, page, invalid } = parseBrowseQuery(Object.fromEntries(params));
   if (invalid) return;
   if (search) {
-    const words = searchQuery(Object.fromEntries(params));
-    if (words.invalid) return;
-    return { locale, path: path + words.query(page) };
+    const parsed = searchQuery(Object.fromEntries(params));
+    if (parsed.invalid) return;
+    return { locale, path: path + parsed.query(page) };
   }
   return { locale, path: path + browseQuery(filters, page) };
 }

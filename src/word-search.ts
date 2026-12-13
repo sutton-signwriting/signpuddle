@@ -1,8 +1,8 @@
+import { pageSize, searchSnapshot } from './search-db.js';
 import type { Pool } from 'pg';
 import type { WordSearch } from './browse-paths.js';
 import { isUuid, readScope } from './collections.js';
 
-const pageSize = 12;
 type Result = { name: string; total: number; items: { id: string; terms: string[] }[] };
 
 export async function searchWords(db: Pool, cid: string, search: WordSearch, page: number, actor?: string) {
@@ -30,16 +30,8 @@ export async function searchWords(db: Pool, cid: string, search: WordSearch, pag
         SELECT id, terms FROM matches ORDER BY rank, id LIMIT $4 OFFSET $5
       ) item) AS items FROM visible WHERE id=$2
   `;
-  const client = await db.connect();
-  try {
-    await client.query("BEGIN READ ONLY; SET LOCAL statement_timeout = '1200ms'");
+  return searchSnapshot(db, async client => {
     const { rows: [result] } = await client.query<Result>(sql, values);
-    await client.query('COMMIT');
     if (result) return { ...result, hasNext: page * pageSize < result.total };
-  } catch (error) {
-    await client.query('ROLLBACK');
-    throw error;
-  } finally {
-    client.release();
-  }
+  });
 }

@@ -1,4 +1,5 @@
 export default {
+  broadPattern: 'Search too broad. Try a more specific pattern.',
   signSearch: 'Search by sign',
   fswSign: 'FSW sign',
   structural: 'Structural',
