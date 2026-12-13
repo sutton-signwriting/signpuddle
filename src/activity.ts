@@ -3,9 +3,12 @@ import { activityDestination } from './login.js';
 import { transaction } from './transaction.js';
 import type { Pool } from 'pg';
 
-type Registration = { issuer: string; site: string; token: string };
+type Report = { date: string; geographicCode: string; site: string; metric: 'new_signs'; count: number };
+type Registration = { issuer: string; site: string; token: string; access?: { id: string; secret: string } };
 
-export async function reportActivity(pool: Pool, { issuer, site, token }: Registration, now = new Date()) {
+export async function reportActivity(pool: Pool, registration: Registration, clock = () => new Date()) {
+  const { site } = registration;
+  const now = clock();
   const today = now.toISOString().slice(0, 10);
   const missingGeography = await transaction(pool, async db => {
     // Serialize rebuilds so an older snapshot cannot overwrite a correction.
@@ -26,7 +29,7 @@ export async function reportActivity(pool: Pool, { issuer, site, token }: Regist
     const { rows } = await db.query('SELECT count(*) FROM activity_events WHERE country IS NULL AND date<$1', [today]);
     return Number(rows[0].count);
   });
-  const { rows } = await pool.query(`SELECT to_char(date,'YYYY-MM-DD') AS date, geographic_code AS "geographicCode",
+  const { rows } = await pool.query<Omit<Report, 'count'>>(`SELECT to_char(date,'YYYY-MM-DD') AS date, geographic_code AS "geographicCode",
     site, metric FROM activity_reports
     WHERE site=$1 AND date<$2 AND (status='pending' OR next_attempt<=$3)
     ORDER BY date, geographic_code`, [site, today, now]);
@@ -41,9 +44,9 @@ export async function reportActivity(pool: Pool, { issuer, site, token }: Regist
         WHERE site=$1 AND date=$2 AND geographic_code=$3 AND metric=$4 AND (status='pending' OR next_attempt<=$5)`,
         [...values, now]);
       if (!current) return;
-      const status = await send(issuer, token, { ...key, count: current.count });
+      const status = await send(registration, { ...key, count: current.count });
       const delay = Math.min(1440, 2 ** current.attempts) * 60000;
-      const retry = status === 'retry' ? new Date(now.getTime() + delay) : null;
+      const retry = status === 'retry' ? new Date(clock().getTime() + delay) : null;
       await db.query(`UPDATE activity_reports SET status=$6, next_attempt=$7, attempts=attempts+1
         WHERE site=$1 AND date=$2 AND geographic_code=$3 AND metric=$4 AND generation=$5`,
         [...values, current.generation, status, retry]);
@@ -54,13 +57,19 @@ export async function reportActivity(pool: Pool, { issuer, site, token }: Regist
   return { missingGeography, failures: Object.fromEntries(failures.rows.map(row => [row.status, row.total])) };
 }
 
-async function send(issuer: string, token: string, report: object) {
-  const body = JSON.stringify(report);
+async function send({ issuer, token, access }: Registration, report: Report) {
+  const { date, geographicCode, site, metric, count } = report;
+  const body = JSON.stringify({ date, geographicCode, site, metric, count });
   if (Buffer.byteLength(body) > 4096) return 'request';
+  const headers = new Headers({ Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' });
+  if (access) {
+    headers.set('CF-Access-Client-Id', access.id);
+    headers.set('CF-Access-Client-Secret', access.secret);
+  }
   try {
     const response = await fetch(issuer + '/api/activity-telemetry', {
       method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000),
-      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      headers,
       body,
     });
     await response.body?.cancel();
@@ -81,5 +90,10 @@ export function activityRegistration(env: NodeJS.ProcessEnv) {
   const destination = activityDestination(env);
   const token = secretFile(env.ACTIVITY_TOKEN_FILE).replace(/\r?\n$/, '');
   if (!/^[0-9a-f]{64}$/.test(token) || token === env.OIDC_CLIENT_SECRET) throw Error('Invalid activity token');
-  return { ...destination, token };
+  const { CF_ACCESS_CLIENT_ID: id, CF_ACCESS_CLIENT_SECRET: secret } = env;
+  if (id === undefined && secret === undefined) return { ...destination, token };
+  if (destination.site !== 'test.signpuddle.org' || !id?.trim() || !secret?.trim()) {
+    throw Error('Invalid staging Access configuration');
+  }
+  return { ...destination, token, access: { id, secret } };
 }

@@ -5,7 +5,7 @@ try {
   const registration = activityRegistration(process.env);
   if (registration) {
     if (!process.env.DATABASE_URL) throw Error();
-    const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+    const pool = new Pool({ max: 1, connectionString: process.env.DATABASE_URL });
     try {
       const summary = await reportActivity(pool, registration);
       console.log(JSON.stringify(summary));

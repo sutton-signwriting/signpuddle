@@ -11,7 +11,7 @@ import { startDatabase } from '../support/service.js';
 let db, registration, respond;
 const requests = [];
 const totals = new Map();
-const run = (time = '2026-01-01') => reportActivity(db, registration, new Date(time));
+const run = (time = '2026-01-01') => reportActivity(db, registration, () => new Date(time));
 
 before(async t => {
   t.after(() => db?.end());
@@ -97,9 +97,9 @@ for (const [code, problem] of [[401, 'credentials'], [403, 'site'], [422, 'inval
     if (code === 403) config.site = 'wrong.test';
     if (code === 422) await db.query("UPDATE activity_events SET country='US'"); // Unknown to this receiver
     if (code === 415) respond = res => res.sendStatus(code);
-    const summary = await reportActivity(db, config, new Date('2026-01-01'));
+    const summary = await reportActivity(db, config, () => new Date('2026-01-01'));
     assert.deepEqual(summary.failures, { [problem]: 1 });
-    await reportActivity(db, config, new Date('2026-01-10'));
+    await reportActivity(db, config, () => new Date('2026-01-10'));
     assert.equal(requests.length, 1);
   });
 }
@@ -115,6 +115,10 @@ test('the timer requires an isolated registration and mode-600 service token, an
   assert.deepEqual(activityRegistration(env), {
     issuer: 'https://login-test.signwriting.org', site: 'test.signpuddle.org', token: registration.token,
   });
+  const gated = { ...env, CF_ACCESS_CLIENT_ID: 'synthetic-id', CF_ACCESS_CLIENT_SECRET: 'synthetic-access' };
+  assert.throws(() => activityRegistration({ ...gated, SIGNPUDDLE_ORIGIN: 'https://signpuddle.org' }));
+  assert.throws(() => activityRegistration({ ...gated, CF_ACCESS_CLIENT_ID: '' }));
+  assert.deepEqual(activityRegistration(gated).access, { id: 'synthetic-id', secret: 'synthetic-access' });
   assert.throws(() => activityRegistration({ ...env, OIDC_SITE: 'signpuddle.org' }));
   assert.throws(() => activityRegistration({ ...env, OIDC_ISSUER: 'https://login.signwriting.org' }));
   await chmod(path, 0o640);
@@ -122,4 +126,17 @@ test('the timer requires an isolated registration and mode-600 service token, an
   await chmod(path, 0o600);
   await writeFile(path, 'wrong');
   assert.throws(() => activityRegistration(env));
+});
+
+test('a slow batch backs off from the failure time', async () => {
+  let time = new Date('2026-01-01T00:00Z');
+  respond = res => {
+    time = new Date('2026-01-01T00:02Z');
+    res.sendStatus(503);
+  };
+  await reportActivity(db, registration, () => time);
+  await run('2026-01-01T00:02:59Z');
+  assert.equal(requests.length, 1);
+  await run('2026-01-01T00:03Z');
+  assert.equal(requests.length, 2);
 });

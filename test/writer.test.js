@@ -693,7 +693,7 @@ test('Login receives only completed UTC days of interactive new signs at creatio
   await owner.query("UPDATE collections SET country='US',region=NULL WHERE legacy_sgn=42");
   await owner.query("ALTER TABLE entries ALTER created_at SET DEFAULT '2020-01-02 00:00:00Z'");
   assert.equal((await post(create, cookie, { ...await form(create, cookie), action: 'publish', sign })).status, 303);
-  const run = date => reportActivity(db, registration, new Date(date));
+  const run = date => reportActivity(db, registration, () => new Date(date));
   await run('2020-01-02');
   const expected = (date, geographicCode) => ['Bearer ' + registration.token,
     { date, geographicCode, site: registration.site, metric: 'new_signs', count: 1 }];

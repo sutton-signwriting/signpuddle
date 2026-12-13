@@ -707,20 +707,25 @@ into a new, service-owned mode-600 file outside the checkout under umask 077.
 Give Login only the lowercase SHA-256 digest of the token text without the
 newline. Keep the token and authorization headers out of logs.
 
-Install both templates in [deploy/systemd](deploy/systemd/) under
-`/etc/systemd/system/`. The instance name is `signpuddle-test` for staging
-or `signpuddle` for production. Check the built app at `/srv/<instance>`,
-the account `svc-<instance>` and Node LTS on the service PATH. Set these
-variables in a protected `/etc/<instance>/activity.env` outside git.
+Install the templates and staging user override from [deploy/systemd](deploy/systemd/)
+under `/etc/systemd/system/`, preserving the drop-in directory. Verify
+`systemctl show signpuddle-activity@staging.service -p User` gives
+`svc-signpuddle-test` before enabling staging. Production uses `svc-signpuddle`.
+Check the built release under `/opt/signpuddle/<instance>` (staging or production)
+and Node LTS on the service PATH. Set these variables in the mode-600 file
+`/etc/signpuddle/<instance>/activity.env` outside git.
 
 - `DATABASE_URL` connects the reporting role to this instance's database.
 - `SIGNPUDDLE_ORIGIN` is https://test.signpuddle.org or https://signpuddle.org.
   The corresponding Login issuer and site are pinned as for OIDC.
 - `ACTIVITY_TOKEN_FILE` is the absolute path to the dedicated hex token file.
   No browser credentials or OIDC client secrets are needed.
+- For gated login-test only, set both `CF_ACCESS_CLIENT_ID` and
+  `CF_ACCESS_CLIENT_SECRET` to the staging Access service credentials.
+  Production rejects these settings. The sender never follows redirects.
 
 Run `systemctl daemon-reload` and enable the staging timer with
-`systemctl enable --now signpuddle-activity@signpuddle-test.timer`.
+`systemctl enable --now signpuddle-activity@staging.timer`.
 Use the production instance only after staging verification. The persistent
 timer runs every 15 minutes UTC, including midnight. Each run reconciles all
 completed days and retries due deliveries. For a manual run use
