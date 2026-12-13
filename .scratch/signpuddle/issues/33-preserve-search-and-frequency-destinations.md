@@ -30,3 +30,7 @@
 - `test/writer.test.js` checks SignMaker handoff to the sign search form. `test/bookmarks.test.js` exercises the unchanged Legacy Redirect handler.
 
 `npm run check:ticket -- d4a7ca6` passed typechecking and all 357 tests with no skips.
+
+After review, `test/bookmarks.test.js` and `test/login.test.js` verify that U+0085 remains valid for ordinary word matching and Legacy Redirects while sign-in excludes it from returns. `test/navigation.test.js` checks that exact sign links omit structural flags and reject them on sign-in returns.
+
+The final `npm run check:ticket -- d4a7ca6` passed typechecking and all 358 tests with no skips.

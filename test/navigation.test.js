@@ -102,7 +102,9 @@ test('invalid or unrelated search values cannot become sign-in returns', () => {
     'q=a&frequency=base&focus=sequence.G101', 'q=a&frequency=group&returnPage=0',
     'q=a&frequency=base&returnPage=2&returnPage=3', 'q=a&returnPage=2',
   ]) assert.equal(navigation.destination(search + '?' + query), undefined, query);
-  assert.equal(navigation.searchPage(cid, { q: 'a\rb' }).invalid, true);
+  assert.equal(navigation.destination(search + '?q=a%0Db'), undefined);
+  assert.equal(navigation.destination(search + '?type=sign&q=' + sign + '&mode=exact&variants=1'), undefined);
+  checkSearch({ type: 'sign', q: sign, mode: 'exact', variants: '1' }, '?type=sign&q=' + sign + '&mode=exact');
 });
 
 test('frequency paging and drilldown retain the original results page', () => {

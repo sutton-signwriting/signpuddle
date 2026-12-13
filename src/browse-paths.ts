@@ -23,7 +23,14 @@ export function resolveDestination(target: Destination, fallback: Locale) {
   return target.locale ? target.path : switchLocale(target, fallback);
 }
 
+function unsafeReturnValue(key: string, data: string) {
+  // A tab can separate words in search text. Other controls never belong in returns.
+  return /\p{Cc}/u.test(key === 'q' ? data.replaceAll('\t', '') : data);
+}
+
 export function signInLink(path: string) {
+  const query = new URLSearchParams(path.split('?')[1]);
+  for (const [key, data] of query) if (unsafeReturnValue(key, data)) return '/auth/sign-in';
   return '/auth/sign-in?returnTo=' + encodeURIComponent(path);
 }
 
@@ -88,10 +95,14 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
   const paging = parseBrowseQuery({ page: params.page });
   const state = frequencyQuery(params, search.submitted);
   const invalid = unexpected || paging.invalid || search.invalid || state.invalid;
-  const { level, focus, source } = state;
+  const { level, focus, returnPage } = state;
+  // Switching the form back to exact can still submit checked structural options.
+  const ignored = search.type === 'sign' && search.mode === 'exact' ? search.flags : [];
   const criteria = new URLSearchParams();
   if (!invalid) {
-    for (const key of allowed) if (typeof params[key] === 'string') criteria.set(key, params[key]);
+    for (const key of allowed) {
+      if (!ignored.includes(key) && typeof params[key] === 'string') criteria.set(key, params[key]);
+    }
     if (search.type === 'word' && search.submitted) criteria.set('mode', search.mode);
   }
   function link(page: number, view?: typeof level, selection?: string) {
@@ -100,20 +111,21 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
     if (page > 1) values.set('page', String(page));
     if (view) {
       values.set('frequency', view);
-      values.set('returnPage', String(level ? source : paging.page));
+      values.set('returnPage', String(level ? returnPage : paging.page));
       if (selection) values.set('focus', selection);
     }
     return base + '?' + values;
   }
-  const select = (part: string, key: string) => link(1, level, part + '.' + key);
+  const selection = (part: string, key: string) => part + '.' + key;
+  const select = (part: string, key: string) => link(1, level, selection(part, key));
   const crumbs = focus?.path.map(step => ({ ...step, href: select(focus.part, step.key) })) ?? [];
   const frequency = {
-    ...state, select, crumbs, back: link(source),
+    ...state, select, crumbs, back: link(returnPage),
     group: link(1, 'group'), base: link(1, 'base'), symbol: link(1, 'symbol'),
     clear: level && link(1, level), remove: crumbs.at(-2)?.href,
   };
-  const query = (page = paging.page) => link(page, level, focus && focus.part + '.' + focus.key);
-  return { ...search, frequency, query, invalid };
+  const query = (page = paging.page) => link(page, level, focus && selection(focus.part, focus.key));
+  return { ...search, frequency, query, invalid, ignored };
 }
 
 export function isTranslationTool(tool: unknown): tool is 'translate' | 'fingerspell' {
@@ -172,14 +184,12 @@ export function destination(value: unknown = '/'): Destination | undefined {
   }
   const params = new URLSearchParams(query);
   for (const [key, data] of params) {
-    // A tab can separate words in search text. Other controls never belong in returns.
-    const checked = search && key === 'q' ? data.replaceAll('\t', '') : data;
-    if (!allowed.delete(key) || /\p{Cc}/u.test(checked)) return;
+    if (!allowed.delete(key) || unsafeReturnValue(key, data)) return;
   }
   const values = Object.fromEntries(params);
   if (search) {
     const parsed = searchPage(search[1], values, locale);
-    if (parsed.invalid) return;
+    if (parsed.invalid || parsed.ignored.some(key => params.has(key))) return;
     return { locale, path: parsed.path() };
   }
   const browse = browsePage({ cid, eid, params: values });

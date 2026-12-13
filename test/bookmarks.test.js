@@ -107,6 +107,8 @@ test('only an unambiguous live public Entry resolves', async () => {
 
 test('search bookmarks preserve validated terms and reject conflicting filters', async () => {
   const get = path => fetch(base + '/sp20/search' + path, { redirect: 'manual' });
+  const spaced = await get('word.php?sgn=42&word=%C2%85Flor');
+  assert.equal(spaced.headers.get('location'), origin + collection + '/search?q=%C2%85Flor&mode=exact');
   const word = await get('word.php?sgn=42&word=Flor+%26+Sol&mode=prefix');
   assert.equal(word.headers.get('location'), origin + collection + '/search?q=Flor+%26+Sol&mode=prefix');
   for (const path of ['word.php?sgn=42&word=a&q=b', 'word.php?sgn=42&word=a&mode=bad',

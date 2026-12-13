@@ -33,12 +33,12 @@ function choiceLabel(level: Level, code: string) {
 
 export function frequencyQuery(params: Record<string, unknown>, submitted: boolean) {
   const level = levels.find(value => value === params.frequency);
-  const source = params.returnPage ?? '1';
+  const returnPage = params.returnPage ?? '1';
   const focus = parseFocus(params.focus);
   const invalid = !level ? frequencyParams.some(key => params[key] !== undefined)
-    : !submitted || typeof source !== 'string' || !/^[1-9]\d{0,7}$/.test(source) || (params.focus !== undefined && !focus);
+    : !submitted || typeof returnPage !== 'string' || !/^[1-9]\d{0,7}$/.test(returnPage) || (params.focus !== undefined && !focus);
   const choice = focus ? hierarchy.at(focus.path.length) : level;
-  return { level, focus, choice, invalid, source: Number(source) };
+  return { level, focus, choice, invalid, returnPage: Number(returnPage) };
 }
 
 export type Frequency = ReturnType<typeof frequencyQuery>;

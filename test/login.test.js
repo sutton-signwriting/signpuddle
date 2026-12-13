@@ -1025,3 +1025,13 @@ test('OIDC refuses inapplicable and duplicate search options without reflecting 
     assert.doesNotMatch(await response.text(), /private/);
   }
 });
+
+test('word matching trims Unicode whitespace while sign-in excludes control characters', async () => {
+  const path = collection + '/search?q=%C2%85Flor';
+  const page = await get(path);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, />Flor</);
+  assert.doesNotMatch(html, /href="\/auth\/sign-in\?returnTo=/);
+  assert.equal((await get('/auth/sign-in?returnTo=' + encodeURIComponent(path))).status, 400);
+});
