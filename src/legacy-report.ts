@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 import type { PoolClient } from 'pg';
 
 export function digest(data: unknown) {
@@ -14,6 +15,8 @@ function counts() {
 
 type Entity = 'collections' | 'entries' | 'grants' | 'terms' | 'attachments' | 'catalogs';
 export type Mode = 'apply' | 'dry-run' | 'reconcile';
+
+export type Run = { db: PoolClient; source: DatabaseSync; mode: Mode; report: Report };
 
 export class Report {
   collections = counts();
@@ -31,16 +34,29 @@ export class Report {
   rejected = 0;
   quarantine: { entity: string; row: number; reason: string }[] = [];
 
-  invalid(entity: Entity, reason = 'invalid') {
-    this[entity].source++;
-    this.reject(entity, reason);
+  invalid(entity: Entity, reason = 'invalid', count = 1) {
+    for (let i = 0; i < count; i++) {
+      this[entity].source++;
+      this.reject(entity, reason);
+    }
   }
 
-  reject(entity: Entity, reason: string) {
+  classify(entity: Entity, mode: Mode, conflict: boolean, same: boolean): 'accepted' | 'skipped' | 'rejected' {
+    this[entity].source++;
+    if (conflict || (!same && mode === 'reconcile')) {
+      this.reject(entity, conflict ? 'conflict' : 'difference');
+      return 'rejected';
+    }
+    const result = same ? 'skipped' : 'accepted';
+    this[entity][result]++;
+    return result;
+  }
+
+  private reject(entity: Entity, reason: string) {
     this[entity].rejected++;
     this.rejected++;
     if (reason === 'conflict') this.conflicts++;
-    if (this.quarantine.length < 100) this.quarantine.push({ entity, row: this[entity].source, reason });
+    this.quarantine.push({ entity, row: this[entity].source, reason });
   }
 }
 
@@ -48,50 +64,46 @@ type Checkpoint = { outcome: string; source_key: Buffer; digest: Buffer; revisio
 
 export class Replay {
   private previous = new Map<string, Checkpoint>();
-  constructor(readonly db: PoolClient, readonly mode: Mode, readonly report: Report) {}
+  constructor(readonly run: Run) {}
 
   async load(cid: string) {
-    const { rows } = await this.db.query<Checkpoint>(`
+    const { rows } = await this.run.db.query<Checkpoint>(`
       SELECT outcome,source_key,digest,revision FROM migration_items WHERE collection_id=$1 AND source='sp20'`, [cid]);
     for (const item of rows) this.previous.set(item.source_key.toString('hex'), item);
   }
 
-  get missing() { return this.previous.size; }
+  private untracked = 0;
+  get missing() { return this.previous.size + this.untracked; }
+
+  absent(entity: 'entries' | 'grants', id: unknown) {
+    // An omitted identity with a checkpoint already contributes to missing.
+    if (!this.previous.has(digest([entity, id]).toString('hex'))) this.untracked++;
+  }
 
   seen(entity: Entity, id: unknown) {
     this.previous.delete(digest([entity, id]).toString('hex'));
   }
 
   decide(entity: 'collections' | 'entries' | 'grants', id: unknown, data: unknown,
-    revision: number | undefined, current: unknown) {
+    target?: { revision: number; current: unknown; blocked: boolean; published?: boolean }) {
     const key = digest([entity, id]);
     const hash = digest(data);
     const previous = this.previous.get(key.toString('hex'));
     this.previous.delete(key.toString('hex'));
-    const totals = this.report[entity];
-    totals.source++;
-    if (previous?.outcome === 'zero' && revision === undefined) {
-      revision = previous.revision;
-      current = 0;
-    }
-    if (previous?.revision !== revision || (previous && !previous.digest.equals(digest(current)))) {
-      this.report.reject(entity, 'conflict');
-    } else if (previous?.digest.equals(hash)) {
-      totals.skipped++;
-      return { result: 'skipped' } as const;
-    } else if (this.mode === 'reconcile') {
-      this.report.reject(entity, 'difference');
-    } else {
-      totals.accepted++;
-      if (this.mode !== 'apply') return { result: 'accepted' } as const;
-      const save = async (cid: string, version: number) => {
-        await this.db.query(`INSERT INTO migration_items(collection_id,entity,source_key,digest,revision,outcome)
-          VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (source,collection_id,entity,source_key)
-          DO UPDATE SET digest=excluded.digest,revision=excluded.revision,outcome=excluded.outcome`,
-        [cid, entity, key, hash, version, entity === 'grants' && data === 0 ? 'zero' : 'accepted']);
-      };
-      return { result: 'accepted', save } as const;
-    }
-    return { result: 'rejected' } as const;
+    const { db, report, mode } = this.run;
+    // Level zero is checkpointed without creating a pending grant.
+    const zero = previous?.outcome === 'zero' && !target;
+    const conflict = !zero && (!!target?.blocked || previous?.revision !== target?.revision ||
+      (target?.published !== undefined && target.published !== (previous?.outcome !== 'partial')) ||
+      (!!previous && !previous.digest.equals(digest(target?.current))));
+    const result = report.classify(entity, mode, conflict, !!previous?.digest.equals(hash));
+    if (result !== 'accepted' || mode !== 'apply') return { result };
+    const save = async (cid: string, version: number) => {
+      await db.query(`INSERT INTO migration_items(collection_id,entity,source_key,digest,revision,outcome)
+        VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (source,collection_id,entity,source_key)
+        DO UPDATE SET digest=excluded.digest,revision=excluded.revision,outcome=excluded.outcome`,
+      [cid, entity, key, hash, version, entity === 'grants' && data === 0 ? 'zero' : 'accepted']);
+    };
+    return { result, save };
   }
 }

@@ -4,7 +4,7 @@ import { createReadStream } from 'node:fs';
 import { join } from 'node:path';
 import { AdminError } from './administration.js';
 import type { MediaStorage, Staged } from './media-storage.js';
-import type { Replay } from './legacy-report.js';
+import type { Run } from './legacy-report.js';
 import { string, type Row } from './legacy-snapshot.js';
 
 export type Storage = { directory: string; staging: MediaStorage; target?: MediaStorage };
@@ -31,7 +31,7 @@ async function stage(storage: Storage, path: string, row: Row) {
 export class Attachments {
   private files: File[] = [];
   private unchanged = new Set<string>();
-  constructor(private storage: Storage, private replay: Replay, private cid: string) {}
+  constructor(private storage: Storage, private run: Run, private cid: string) {}
 
   async validate(sgn: number, sid: number, rows: Row[], eid?: string) {
     const path = join(this.storage.directory, 'media', 'sgn' + sgn, String(sid));
@@ -40,14 +40,14 @@ export class Attachments {
       this.files.push(await stage(this.storage, path, row));
     }
     if (eid) {
-      const { rows: originals } = await this.replay.db.query(`SELECT legacy_attachment,sha256,filename,mime,size,object_key,state
+      const { rows: originals } = await this.run.db.query(`SELECT legacy_attachment,sha256,filename,mime,size,object_key,state
         FROM media WHERE entry_id=$1 AND legacy_attachment IS NOT NULL`, [eid]);
       for (const original of originals) {
         const file = this.files.find(f => f.attachment === original.legacy_attachment);
         if (!file || original.state !== 'ready') throw new AdminError(422);
         if (!file.sha256.equals(original.sha256) || file.filename !== original.filename ||
             file.size !== original.size || file.mime !== original.mime) {
-          if (this.replay.mode === 'reconcile') throw new AdminError(422);
+          if (this.run.mode === 'reconcile') throw new AdminError(422);
           continue;
         }
         if (!this.storage.target) throw Error();
@@ -60,7 +60,7 @@ export class Attachments {
         }
         if (!hash.digest().equals(file.sha256)) throw new AdminError(422);
         this.unchanged.add(file.attachment);
-        this.replay.report.verified++;
+        this.run.report.verified++;
       }
     }
     return this.files.map(({ key, sha256, ...metadata }) => ({ ...metadata, sha256: sha256.toString('hex') }));
@@ -70,7 +70,7 @@ export class Attachments {
     for (const file of this.files) {
       if (this.unchanged.has(file.attachment)) continue;
       await this.storage.staging.put(this.cid, file.key);
-      await this.replay.db.query(`INSERT INTO media(entry_id,legacy_attachment,object_key,filename,mime,size,sha256,position)
+      await this.run.db.query(`INSERT INTO media(entry_id,legacy_attachment,object_key,filename,mime,size,sha256,position)
         SELECT $1,$2,$3,$4,$5,$6,$7,coalesce(max(position),0)+1 FROM media WHERE entry_id=$1
         ON CONFLICT (entry_id,legacy_attachment) DO UPDATE SET
           id=gen_random_uuid(),object_key=excluded.object_key,filename=excluded.filename,mime=excluded.mime,

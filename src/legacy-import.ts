@@ -4,30 +4,33 @@ import { checkStorage, publishMedia, withdrawal } from './media-publication.js';
 import { Attachments, type Storage } from './legacy-media.js';
 import type { PoolClient, Pool } from 'pg';
 import { AdminError } from './administration.js';
-import { collection, entry, group, positive, readCollection, readGrants, type Row } from './legacy-snapshot.js';
-import { Report, Replay, type Mode } from './legacy-report.js';
+import { collection, entry, group, readCollection, readGrants, type Row } from './legacy-snapshot.js';
+import { Report, Replay, type Mode, type Run } from './legacy-report.js';
 
 async function importGrants(replay: Replay, cid: string, grants: Row[]) {
-  const { db, report } = replay;
+  const { db, report, mode } = replay.run;
   const current = new Map();
   if (cid) {
     const { rows } = await db.query(`SELECT username,revision,disposition,level FROM pending_grants
-      WHERE collection_id=$1 AND source='sp20' ${replay.mode === 'apply' ? 'FOR UPDATE' : ''}`, [cid]);
+      WHERE collection_id=$1 AND source='sp20' ${mode === 'apply' ? 'FOR UPDATE' : ''}`, [cid]);
     for (const row of rows) current.set(row.username, row);
   }
   let changed = false;
-  for (const [user, rows] of group(grants, 'user')) {
-    const { security, kind, bytes } = rows[0];
+  const mappings = group(grants, 'user');
+  for (const [user, grant] of current) {
+    if (grant.disposition === 'pending' && !mappings.has(user)) replay.absent('grants', user);
+  }
+  for (const [user, rows] of mappings) {
+    const { security } = rows[0];
     if (typeof user !== 'string' || !user.trim() || user.length > 256 || user.includes('\0') ||
-        Buffer.from(user).toString('hex').toUpperCase() !== bytes ||
-        rows.length !== 1 || kind !== 'integer' || typeof security !== 'number' || security < 0 || security > 5) {
-      for (const _ of rows) report.invalid('grants', rows.length > 1 ? 'duplicate' : 'invalid');
+        rows.length !== 1 || typeof security !== 'number' || security < 0 || security > 5) {
+      report.invalid('grants', rows.length > 1 ? 'duplicate' : 'invalid', rows.length);
       replay.seen('grants', user);
       continue;
     }
     const prior = current.get(user);
     const { save } = replay.decide('grants', user, security,
-      prior && prior.disposition !== 'pending' ? -1 : prior?.revision, prior?.level);
+      prior && { revision: prior.revision, current: prior.level, blocked: prior.disposition !== 'pending' });
     if (!save) continue;
     changed = true;
     if (security) {
@@ -43,53 +46,8 @@ async function importGrants(replay: Replay, cid: string, grants: Row[]) {
   return changed;
 }
 
-async function importCollection(db: PoolClient, source: DatabaseSync, sgn: number, mode: Mode, report: Report, grants: Row[], storage: Storage) {
-  const apply = mode === 'apply';
-  const rows = readCollection(source, sgn);
-  if (apply && rows.attachments.size) {
-    if (!storage.target) throw Error();
-    await checkStorage(db, storage.target);
-  }
-  if (rows.collections.length !== 1) {
-    for (const _ of rows.collections) report.invalid('collections', 'duplicate');
-    if (!rows.collections.length) report.invalid('collections', 'absent');
-    return;
-  }
-  let details;
-  try { details = collection(rows.collections[0]); }
-  catch (error) {
-    if (!(error instanceof AdminError)) throw error;
-    return report.invalid('collections');
-  }
-  if (details.review) report.policyReview++;
-  const start = report.rejected;
-  const replay = new Replay(db, mode, report);
-  await db.query(apply ? 'BEGIN' : 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-  if (apply) await db.query('SELECT pg_advisory_xact_lock(1720,$1)', [sgn]);
-  const { rows: [prior] } = await db.query(`SELECT id,policy_revision,published,archived_at,public_level,
-    json_build_object('name',name,'description',description,'kind',kind,'icon',icon,'language',language,
-      'country',country,'region',region,'public_level',public_level,'registered_level',registered_level,
-      'review',policy_review) AS current FROM collections
-    WHERE legacy_sgn=$1 ${apply ? 'FOR UPDATE' : ''}`, [sgn]);
-  let cid = prior?.id;
-  if (cid) await replay.load(cid);
-  const { save } = replay.decide('collections', sgn, details, prior?.archived_at ? -1 : prior?.policy_revision, prior?.current);
-  if (report.rejected > start && mode !== 'reconcile') {
-    await db.query('ROLLBACK');
-    return;
-  }
-  if (save) {
-    const args = [sgn, details.name, details.description, details.kind, details.icon,
-      details.language, details.country, details.region, details.public_level, details.registered_level, details.review];
-    const { rows: [item] } = await db.query(prior
-      ? `UPDATE collections SET name=$2,description=$3,kind=$4,icon=$5,language=$6,country=$7,region=$8,
-          public_level=$9,registered_level=$10,policy_review=$11,policy_revision=policy_revision+1
-          WHERE legacy_sgn=$1 RETURNING id,policy_revision`
-      : `INSERT INTO collections (legacy_sgn,name,description,kind,icon,language,country,region,public_level,registered_level,policy_review)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id,policy_revision`, args);
-    cid = item.id;
-    await save(cid, item.policy_revision);
-  }
+async function importEntries(replay: Replay, cid: string, sgn: number, rows: ReturnType<typeof readCollection>, storage: Storage) {
+  const { db, report, mode } = replay.run;
   const existing = new Map();
   if (cid) {
     const { rows } = await db.query(`SELECT e.id,legacy_sid,revision,deleted_at,
@@ -102,20 +60,20 @@ async function importCollection(db: PoolClient, source: DatabaseSync, sgn: numbe
         'attachments',ARRAY(SELECT json_build_object('attachment',legacy_attachment,'size',size,'filename',filename,
           'mime',mime,'sha256',encode(sha256,'hex')) FROM media WHERE entry_id=e.id AND legacy_attachment IS NOT NULL
           ORDER BY legacy_attachment COLLATE "C")) AS current
-      FROM entries e WHERE collection_id=$1 AND legacy_sid IS NOT NULL`, [cid]);
+      FROM entries e WHERE collection_id=$1 AND legacy_sid IS NOT NULL ${mode === 'apply' ? 'FOR UPDATE OF e' : ''}`, [cid]);
     for (const row of rows) existing.set(row.legacy_sid, row);
   }
-  let changed = !!save;
+  let changed = false;
   const bySid = group(rows.entries, 'sid');
-  for (const [sid, terms] of rows.terms) {
-    if (!bySid.has(sid)) for (const _ of terms) report.invalid('terms', 'orphan');
-  }
-  for (const [sid, files] of rows.attachments) {
-    if (!bySid.has(sid)) for (const _ of files) report.invalid('attachments', 'orphan');
+  for (const sid of existing.keys()) if (!bySid.has(sid)) replay.absent('entries', sid);
+  for (const entity of ['terms', 'attachments'] as const) {
+    for (const [sid, children] of rows[entity]) {
+      if (bySid.get(sid)?.length !== 1) report.invalid(entity, 'ambiguous-parent', children.length);
+    }
   }
   for (const row of rows.entries) {
     const files = rows.attachments.get(row.sid) ?? [];
-    const media = new Attachments(storage, replay, cid);
+    const media = new Attachments(storage, replay.run, cid);
     try {
       const terms = rows.terms.get(row.sid) ?? [];
       const duplicate = bySid.get(row.sid)!.length > 1;
@@ -127,7 +85,10 @@ async function importCollection(db: PoolClient, source: DatabaseSync, sgn: numbe
         attachments = await media.validate(sgn, Number(row.sid), files, before?.id);
       } catch (error) {
         if (!(error instanceof AdminError)) throw error;
-        for (const _ of files) report.invalid('attachments');
+        if (!duplicate) {
+          report.invalid('attachments', 'invalid', files.length);
+          report.invalid('terms', 'invalid', terms.length);
+        }
         replay.seen('entries', row.sid);
         report.invalid('entries', duplicate ? 'duplicate' : 'invalid');
         continue;
@@ -135,7 +96,7 @@ async function importCollection(db: PoolClient, source: DatabaseSync, sgn: numbe
       report.terms.source += terms.length;
       report.attachments.source += files.length;
       const { save: store, result } = replay.decide('entries', row.sid, { data, attachments },
-        before?.deleted_at ? -1 : before?.revision, before?.current);
+        before && { revision: before.revision, current: before.current, blocked: !!before.deleted_at });
       report.terms[result] += terms.length;
       report.attachments[result] += files.length;
       if (!store) continue;
@@ -157,6 +118,67 @@ async function importCollection(db: PoolClient, source: DatabaseSync, sgn: numbe
       await media.discard();
     }
   }
+  return changed;
+}
+
+async function importCollection(run: Run, sgn: number, grants: Row[], storage: Storage) {
+  const { db, source, mode, report } = run;
+  const apply = mode === 'apply';
+  const rows = readCollection(source, sgn);
+  if (apply && rows.attachments.size) {
+    if (!storage.target) throw Error();
+    await checkStorage(db, storage.target);
+  }
+  function rejectChildren() {
+    report.invalid('entries', 'parent', rows.entries.length);
+    report.invalid('grants', 'parent', grants.length);
+    for (const terms of rows.terms.values()) report.invalid('terms', 'parent', terms.length);
+    for (const files of rows.attachments.values()) report.invalid('attachments', 'parent', files.length);
+  }
+  if (rows.collections.length !== 1) {
+    report.invalid('collections', 'duplicate', rows.collections.length);
+    if (!rows.collections.length) report.missing++;
+    return rejectChildren();
+  }
+  let details;
+  try { details = collection(rows.collections[0]); }
+  catch (error) {
+    if (!(error instanceof AdminError)) throw error;
+    report.invalid('collections');
+    return rejectChildren();
+  }
+  if (details.review) report.policyReview++;
+  const start = report.rejected;
+  const replay = new Replay(run);
+  await db.query(apply ? 'BEGIN' : 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+  if (apply) await db.query('SELECT pg_advisory_xact_lock(1720,$1)', [sgn]);
+  const { rows: [prior] } = await db.query(`SELECT id,policy_revision,published,archived_at,public_level,
+    json_build_object('name',name,'description',description,'kind',kind,'icon',icon,'language',language,
+      'country',country,'region',region,'public_level',public_level,'registered_level',registered_level,
+      'review',policy_review) AS current FROM collections
+    WHERE legacy_sgn=$1 ${apply ? 'FOR UPDATE' : ''}`, [sgn]);
+  let cid = prior?.id;
+  if (cid) await replay.load(cid);
+  const { save } = replay.decide('collections', sgn, details, prior && {
+    revision: prior.policy_revision, current: prior.current, blocked: !!prior.archived_at, published: prior.published,
+  });
+  if (report.rejected > start && mode !== 'reconcile') {
+    await db.query('ROLLBACK');
+    return rejectChildren();
+  }
+  if (save) {
+    const args = [sgn, details.name, details.description, details.kind, details.icon,
+      details.language, details.country, details.region, details.public_level, details.registered_level, details.review];
+    const { rows: [item] } = await db.query(prior
+      ? `UPDATE collections SET name=$2,description=$3,kind=$4,icon=$5,language=$6,country=$7,region=$8,
+          public_level=$9,registered_level=$10,policy_review=$11,policy_revision=policy_revision+1
+          WHERE legacy_sgn=$1 RETURNING id,policy_revision`
+      : `INSERT INTO collections (legacy_sgn,name,description,kind,icon,language,country,region,public_level,registered_level,policy_review)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id,policy_revision`, args);
+    cid = item.id;
+    await save(cid, item.policy_revision);
+  }
+  let changed = await importEntries(replay, cid, sgn, rows, storage) || !!save;
   if (await importGrants(replay, cid, grants)) changed = true;
   report.missing += replay.missing;
   const complete = report.rejected === start && !replay.missing;
@@ -171,9 +193,13 @@ async function importCollection(db: PoolClient, source: DatabaseSync, sgn: numbe
     if (withdraw) await withdrawal(storage.target, async () => {})(cid, db);
     await db.query(`UPDATE collections SET published=$2,content_revision=content_revision+1,
       media_generation=CASE WHEN $3 THEN gen_random_uuid() ELSE media_generation END WHERE id=$1`, [cid, complete, !!withdraw]);
-    await db.query(`INSERT INTO audit_events(operator_name,collection_id,action,revision,new_policy)
-      SELECT session_user,id,'legacy-import',content_revision,
-        jsonb_build_object('public_level',public_level,'registered_level',registered_level) FROM collections WHERE id=$1`, [cid]);
+    await db.query(`UPDATE migration_items SET outcome=$2
+      WHERE collection_id=$1 AND entity='collections' AND source='sp20'`, [cid, complete ? 'accepted' : 'partial']);
+    const policy = ({ country, region, public_level, registered_level }: typeof details, published: boolean) =>
+      ({ country, region, public_level, registered_level, published });
+    await db.query(`INSERT INTO audit_events(operator_name,collection_id,action,revision,old_policy,new_policy)
+      SELECT session_user,id,'legacy-import',content_revision,$2,$3 FROM collections WHERE id=$1`,
+    [cid, prior ? policy(prior.current, prior.published) : null, policy(details, complete)]);
   }
   await db.query('COMMIT');
   if (apply && complete && rows.attachments.size) return cid as string;
@@ -181,28 +207,35 @@ async function importCollection(db: PoolClient, source: DatabaseSync, sgn: numbe
 
 export async function migrate(pool: Pool, db: PoolClient, source: DatabaseSync, selection: number | undefined, mode: Mode, storage: Storage) {
   const report = new Report();
+  const run = { db, report, mode, source };
   const grants = readGrants(source, selection);
-  const numbers = selection ? [selection] : source.prepare(`SELECT sgn FROM collections UNION SELECT sgn FROM entries
-    UNION SELECT sgn FROM terms UNION SELECT sgn FROM attachments ORDER BY sgn`).all().map(r => r.sgn);
-  for (const sgn of numbers) {
-    if (!positive(sgn)) report.invalid('collections');
-    else {
-      const tag = 'sgn' + sgn;
-      const cid = await importCollection(db, source, sgn, mode, report, grants.get(tag) ?? [], storage);
-      if (cid) await publishMedia(pool, storage.target!, cid);
-      grants.delete(tag);
-      const { rows: [total] } = await db.query(`SELECT count(*)::integer AS n FROM pending_grants g
-        JOIN collections c ON c.id=g.collection_id WHERE c.legacy_sgn=$1 AND g.source='sp20' AND disposition='pending'`, [sgn]);
-      report.pending += total.n;
+  const numbers = new Set<number>();
+  if (selection) numbers.add(selection);
+  else {
+    for (const table of ['collections', 'entries', 'terms', 'attachments'] as const) {
+      const valid = "typeof(sgn)='integer' AND sgn BETWEEN 1 AND 2147483647";
+      const invalid = source.prepare(`SELECT count(*) AS n FROM ${table} WHERE NOT (${valid})`).get();
+      report.invalid(table, 'invalid-sgn', Number(invalid!.n));
+      for (const row of source.prepare(`SELECT DISTINCT sgn FROM ${table} WHERE ${valid} ORDER BY sgn`).all()) {
+        numbers.add(Number(row.sgn));
+      }
     }
   }
-  for (const rows of grants.values()) for (const _ of rows) report.invalid('grants', 'orphan');
+  for (const sgn of numbers) {
+    const tag = 'sgn' + sgn;
+    const cid = await importCollection(run, sgn, grants.get(tag) ?? [], storage);
+    if (cid) await publishMedia(pool, storage.target!, cid);
+    grants.delete(tag);
+    const { rows: [total] } = await db.query(`SELECT count(*)::integer AS n FROM pending_grants g
+      JOIN collections c ON c.id=g.collection_id WHERE c.legacy_sgn=$1 AND g.source='sp20' AND disposition='pending'`, [sgn]);
+    report.pending += total.n;
+  }
+  for (const rows of grants.values()) report.invalid('grants', 'orphan', rows.length);
   if (!selection && mode === 'reconcile') {
     const { rows } = await db.query(`SELECT legacy_sgn FROM collections c WHERE EXISTS
       (SELECT FROM migration_items WHERE collection_id=c.id AND source='sp20' AND entity='collections')`);
-    const present = new Set(numbers);
-    for (const row of rows) if (!present.has(row.legacy_sgn)) report.missing++;
+    for (const row of rows) if (!numbers.has(row.legacy_sgn)) report.missing++;
   }
-  if (!selection) await importCatalogs(db, source, mode, report);
+  if (!selection) await importCatalogs(run);
   return report;
 }

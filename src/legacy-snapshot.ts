@@ -62,9 +62,10 @@ export function entry(row: Row, terms: Row[]) {
 export function openSnapshot(file: string) {
   const source = new DatabaseSync(pathToFileURL(file).href + '?immutable=1', { readOnly: true });
   source.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON');
+  const tables = source.prepare('PRAGMA main.table_list').all();
   for (const table of ['collections', 'entries', 'terms', 'puddleuser', 'attachments', 'messages']) {
-    if (!source.prepare("SELECT 1 FROM pragma_table_list WHERE schema='main' AND type='table' AND name=?").get(table) ||
-        source.prepare('SELECT 1 FROM pragma_table_xinfo(?) WHERE hidden<>0').get(table)) {
+    if (!tables.some(t => t.schema === 'main' && t.type === 'table' && t.name === table) ||
+        source.prepare(`PRAGMA main.table_xinfo(${table})`).all().some(column => column.hidden !== 0)) {
       source.close();
       throw Error();
     }
@@ -72,13 +73,42 @@ export function openSnapshot(file: string) {
   return source;
 }
 
+// node:sqlite truncates TEXT at NUL. Read text as bytes so malformed UTF-8
+// and embedded NUL never become a different identity or a valid FSW prefix.
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const integers = new Set(['sgn', 'sid', 'ordinal', 'ui', 'reviewed', 'security', 'public_level', 'registered_level']);
+
+function read(source: DatabaseSync, table: string, columns: string, suffix = '', param?: string | number): Row[] {
+  // Only fixed identifiers from the projections below enter this SQL.
+  const projection = columns.split(' ').map(name => integers.has(name)
+    ? `CASE WHEN typeof(${name})='integer' AND ${name} BETWEEN 0 AND 2147483647 THEN ${name} END AS ${name}`
+    : `CASE WHEN typeof(${name})='text' THEN CAST(${name} AS BLOB) WHEN ${name} IS NOT NULL THEN 0 END AS ${name}`);
+  const query = source.prepare(`SELECT ${projection.join(',')} FROM main.${table} ${suffix}`);
+  const rows = param === undefined ? query.all() : query.all(param);
+  for (const row of rows) {
+    for (const [key, value] of Object.entries(row)) {
+      if (!(value instanceof Uint8Array)) continue;
+      try {
+        const decoded = utf8.decode(value);
+        row[key] = decoded.includes('\0') ? 0 : decoded;
+      } catch { row[key] = 0; }
+    }
+  }
+  return rows;
+}
+
 export function readCollection(source: DatabaseSync, sgn: number) {
-  const rows = (sql: string): Row[] => source.prepare(sql + ' WHERE sgn=?').all(sgn);
-  const collections = rows('SELECT sgn,name,description,kind,icon,language,country,region,public_level,registered_level FROM collections');
-  const entries = rows('SELECT sid,sign,signtext,text,source,detail,attribution,created_at,updated_at FROM entries');
-  const terms = source.prepare('SELECT sid,ordinal,term,language FROM terms WHERE sgn=? ORDER BY ordinal').all(sgn);
-  const files = source.prepare('SELECT sid,attachment,filename,mime FROM attachments WHERE sgn=? ORDER BY attachment COLLATE BINARY').all(sgn);
+  const scope = "WHERE typeof(sgn)='integer' AND sgn=?";
+  const collections = read(source, 'collections',
+    'sgn name description kind icon language country region public_level registered_level', scope, sgn);
+  const entries = read(source, 'entries', 'sid sign signtext text source detail attribution created_at updated_at', scope, sgn);
+  const terms = read(source, 'terms', 'sid ordinal term language', scope + ' ORDER BY ordinal', sgn);
+  const files = read(source, 'attachments', 'sid attachment filename mime', scope + ' ORDER BY attachment COLLATE BINARY', sgn);
   return { collections, entries, terms: group(terms, 'sid'), attachments: group(files, 'sid') };
+}
+
+export function readCatalogs(source: DatabaseSync) {
+  return group(read(source, 'messages', 'ui locale key message reviewed'), 'ui');
 }
 
 export function group(rows: Row[], key: string) {
@@ -94,7 +124,7 @@ export function group(rows: Row[], key: string) {
 // The grant projection is the only security input. Match the tag literally,
 // including when the snapshot declares a case-insensitive column collation.
 export function readGrants(source: DatabaseSync, selection: number | undefined) {
-  const query = source.prepare(`SELECT puddle,user,security,typeof(security) AS kind,
-    hex(user) AS bytes FROM puddleuser ${selection ? 'WHERE puddle COLLATE BINARY=?' : ''}`);
-  return group(selection ? query.all('sgn' + selection) : query.all(), 'puddle');
+  const rows = read(source, 'puddleuser', 'puddle user security',
+    selection ? 'WHERE puddle COLLATE BINARY=?' : '', selection ? 'sgn' + selection : undefined);
+  return group(rows, 'puddle');
 }

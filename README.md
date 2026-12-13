@@ -466,7 +466,7 @@ by kind. Accepted counts describe validated changes before rollback.
 `rolledBack` counts discarded Collection updates. `pending` counts current
 pending grants, `verified` counts matching stored originals, and
 `policyReview` counts closed policies requiring review. Quarantine lists
-up to 100 safe references by kind, one-based processing order and reason.
+safe references by kind, one-based processing order and reason.
 Keep the original snapshot immutable and correct a separate export.
 Before cutover run full reconciliation and check missing, conflicts,
 rejections, pending totals, verified checksums and policy reviews.

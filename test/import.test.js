@@ -228,3 +228,56 @@ test('reconciliation detects missing Collections, term drift and altered pending
   source.exec("UPDATE entries SET text='Changed'; UPDATE puddleuser SET security=1");
   assert.equal((await run('--apply', 91, 2)).conflicts, 2);
 });
+
+test('embedded NULs cannot turn invalid records into valid identities, grants or FSW', async t => {
+  const { run, source } = await snapshot(t, 101);
+  source.exec(`INSERT INTO puddleuser VALUES ('sgn101'||char(0)||'extra','Secret',5),('sgn101','Secret'||char(0),3);
+    UPDATE entries SET sign=sign||char(0)||'extra'`);
+  const result = await run('--apply', undefined, 2);
+  assert.equal(result.grants.rejected, 2);
+  assert.equal(result.entries.rejected, 1);
+  assert.equal(result.pending, 0);
+});
+
+test('quarantine accounts for every dependent once, including oversized integers and late failures', async t => {
+  const { run, source } = await snapshot(t, 111, 112);
+  source.exec(`INSERT INTO entries SELECT * FROM entries WHERE sgn=111;
+    INSERT INTO attachments VALUES (111,9,'a','Secret.png','image/png');
+    DELETE FROM collections WHERE sgn=112;
+    INSERT INTO puddleuser VALUES ('sgn112','Secret B',1),('sgn111','Secret C',9223372036854775807);
+    INSERT INTO collections(sgn) VALUES(9223372036854775807);
+    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<105)
+      INSERT INTO terms SELECT 111,10,i,'Secret',NULL FROM n;`);
+  const result = await run('--apply', undefined, 2);
+  assert.equal(result.entries.rejected, 3);
+  assert.equal(result.terms.rejected, 109);
+  assert.equal(result.attachments.rejected, 1);
+  assert.equal(result.grants.rejected, 2);
+  assert.equal(result.quarantine.length, result.rejected);
+});
+
+test('unexpected pending access cannot pass reconciliation or be overwritten', async t => {
+  const { run } = await snapshot(t, 121);
+  await run('--apply');
+  await owner.query(`INSERT INTO pending_grants(collection_id,source,username,level)
+    SELECT id,'sp20','Secret additional',5 FROM collections`);
+  const report = await run('--reconcile', 121, 2);
+  assert.equal(report.pending, 1);
+  assert.equal(report.missing, 1);
+});
+
+test('audit policy changes and preserve local withdrawal on replay', async t => {
+  const { source, run } = await snapshot(t, 131);
+  await run('--apply');
+  source.exec("UPDATE collections SET region='BR-RJ',public_level=0,registered_level=0");
+  await run('--apply');
+  const { rows: [event] } = await owner.query('SELECT * FROM audit_events ORDER BY occurred_at DESC LIMIT 1');
+  assert.equal(event.operator_name, 'signpuddle_import');
+  assert.equal(event.old_policy?.region, 'BR-SP');
+  assert.equal(event.new_policy.region, 'BR-RJ');
+  assert.equal(event.old_policy.public_level, 1);
+  assert.equal(event.new_policy.public_level, 0);
+  await owner.query('UPDATE collections SET published=false');
+  assert.equal((await run('--resume', 131, 2)).conflicts, 1);
+  assert.equal((await owner.query('SELECT * FROM collections WHERE published')).rowCount, 0);
+});
