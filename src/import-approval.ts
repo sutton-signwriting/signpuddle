@@ -4,10 +4,20 @@ import type { Options } from './interchange.js';
 import type { Actor, SessionStore } from './session-store.js';
 import { writeCollection } from './write-auth.js';
 
-export type Batch = Pick<Options, 'mode'> & { status: string; id: string; actor_id: string; collection_id: string } & (
+type Status = 'queued' | 'running' | 'preview' | 'paused' | 'retryable' | 'succeeded' | 'failed' | 'expired';
+
+export type Batch = Pick<Options, 'mode'> & { status: Status; id: string; actor_id: string; collection_id: string } & (
   | { digest: null; revision: null; policy_revision: null; total: null }
   | { digest: string; revision: number; policy_revision: number; total: number }
 );
+
+export function reviewedRevisions(job: Batch & { digest: string }) {
+  return { revision: String(job.policy_revision), contentRevision: job.revision };
+}
+
+function accepted(job: Batch) {
+  return job.status === 'queued' || job.status === 'running' || job.status === 'succeeded';
+}
 
 export async function lockBatch(db: PoolClient, actor: Actor, cid: string, job: Batch) {
   const { rows: [live] } = await db.query<Batch>(`SELECT * FROM jobs
@@ -25,20 +35,17 @@ export async function approveImport(sessions: SessionStore, actor: Actor, job: B
         form.policy_revision !== String(job.policy_revision)))) {
     throw new AdminError(409);
   }
-  const accepted = ['queued', 'running', 'succeeded'];
-  // A receipt can outlive the reviewed revision, including the import's own content change.
-  const receipt = accepted.includes(job.status);
-  const expected = job.digest === null ? { validationRetry: true as const }
-    : receipt ? { revision: String(previous.policy_revision) }
-    : { revision: String(job.policy_revision), contentRevision: job.revision };
+  const expected = job.digest === null ? { validationRetry: true as const } : reviewedRevisions(job);
   await writeCollection(sessions, actor, {
     role: 'admin', previous, ...expected,
+    async readReceipt({ db, item }) {
+      if (!accepted(await lockBatch(db, actor, item.id, job))) throw new AdminError(409);
+    },
     async prepare({ db, item }) {
       const live = await lockBatch(db, actor, item.id, job);
-      if (accepted.includes(live.status)) return false;
-      if (receipt || (retry ? live.status !== 'retryable' : !['preview', 'paused'].includes(live.status))) {
-        throw new AdminError(409);
-      }
+      if (accepted(live)) return false;
+      const permitted = retry ? live.status === 'retryable' : live.status === 'preview' || live.status === 'paused';
+      if (!permitted || live.status !== job.status) throw new AdminError(409);
       return true;
     },
     async commit({ db, prepared: queue }) {

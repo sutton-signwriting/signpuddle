@@ -20,18 +20,24 @@ type Access =
 type DirectWrite<T> = Access & { prepare?: never; commit(ctx: Context): Promise<T> };
 type PreparedWrite<T, Prepared> = Access & {
   prepare(ctx: Context): Promise<Prepared>;
+  // A completed import advances its own revision. Only a read-only receipt
+  // may satisfy a replay on drift, without entering prepare or commit.
+  readReceipt?(ctx: Context): Promise<T>;
   // Acquire any additional resource lock before checking the session deadline.
   withLock?<R>(work: () => Promise<R>): Promise<R>;
   commit(ctx: Context & { prepared: Prepared }): Promise<T>;
 };
 
-function checkPolicy(previous: CollectionPolicySnapshot, item: CollectionPolicySnapshot,
-  authority: Authority, siteRole?: Exclude<Access['role'], 'recover'>, revision?: string, contentRevision?: number) {
-  if (previous.id !== item.id || (revision !== undefined && String(item.policy_revision) !== revision) ||
-      (contentRevision !== undefined && item.content_revision !== contentRevision) ||
-      item.policy_revision !== previous.policy_revision || item.require_site_grant !== previous.require_site_grant ||
-      item.country !== previous.country || item.region !== previous.region) throw new AdminError(409);
-  if (siteRole && item.require_site_grant && !covers(authority.grants, siteRole, item)) throw new AdminError(403);
+function hasDrift(previous: CollectionPolicySnapshot, item: CollectionPolicySnapshot,
+  revision?: string, contentRevision?: number) {
+  return previous.id !== item.id || (revision !== undefined && String(item.policy_revision) !== revision) ||
+    (contentRevision !== undefined && item.content_revision !== contentRevision) ||
+    item.policy_revision !== previous.policy_revision || item.require_site_grant !== previous.require_site_grant ||
+    item.country !== previous.country || item.region !== previous.region;
+}
+
+function requireSiteGrant(item: CollectionPolicySnapshot, authority: Authority, role: Exclude<Access['role'], 'recover'>) {
+  if (item.require_site_grant && !covers(authority.grants, role, item)) throw new AdminError(403);
 }
 
 async function lockCollection(db: PoolClient, actor: string, cid: string, role: Access['role'], target?: EntryTarget) {
@@ -62,7 +68,10 @@ export function preflightCollection<T>(sessions: SessionStore, actor: Actor, tar
   return sessions.write(actor, previous?.require_site_grant ? 'site' : 'ordinary', async (db, authority) => {
     if (target.owner !== actor.id) throw new AdminError(403);
     const item = await lockCollection(db, actor.id, target.cid, role, target);
-    if (previous) checkPolicy(previous, item, authority, role);
+    if (previous) {
+      if (hasDrift(previous, item)) throw new AdminError(409);
+      requireSiteGrant(item, authority, role);
+    }
     return { item, prepared: await prepare(db, target) };
   });
 }
@@ -88,10 +97,15 @@ export async function writeCollection<T, P>(sessions: SessionStore, actor: Actor
     const cid = target?.cid ?? previous?.id;
     if (!cid) throw new AdminError(404);
     const item = await lockCollection(db, actor.id, cid, role, target);
-    const siteRole = check === 'ordinary' || role === 'recover' || 'validationRetry' in write ? undefined : role;
-    if (previous) checkPolicy(previous, item, authority, siteRole, revision,
-      'contentRevision' in write ? write.contentRevision : undefined);
     const ctx = { db, item, authority };
+    const contentRevision = 'contentRevision' in write ? write.contentRevision : undefined;
+    if (previous && hasDrift(previous, item, revision, contentRevision)) {
+      if (contentRevision !== undefined && write.prepare && write.readReceipt) return write.readReceipt(ctx);
+      throw new AdminError(409);
+    }
+    if (check !== 'ordinary' && role !== 'recover' && !('validationRetry' in write)) {
+      requireSiteGrant(item, authority, role);
+    }
     if (!write.prepare) {
       await recheck();
       return write.commit(ctx);

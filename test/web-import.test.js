@@ -240,12 +240,61 @@ if (process.env.LONG_IMPORT) test('a long application keeps its lease while hold
   assert.equal((await owner.query("SELECT FROM terms WHERE term='Orchid'")).rowCount, 34);
 });
 
+if (process.env.LONG_IMPORT) test('late session closure after lease renewal pauses the rolled back batch', async t => {
+  const job = await approved();
+  await owner.query(`
+    CREATE FUNCTION close_importer() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+    BEGIN
+      IF OLD.status='queued' AND NEW.status='running' THEN
+        NEW.lease_until=clock_timestamp()+interval '8 seconds';
+      ELSIF NEW.status='succeeded' THEN
+        PERFORM pg_sleep(4);
+        UPDATE partner_session_status SET closing_at=clock_timestamp() WHERE session_id=NEW.session_id;
+      END IF;
+      RETURN NEW;
+    END $$;
+    CREATE TRIGGER close_importer BEFORE UPDATE ON jobs FOR EACH ROW EXECUTE FUNCTION close_importer();
+    CREATE FUNCTION delay_entry() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN PERFORM pg_sleep(5.5); RETURN NEW; END $$;
+    CREATE TRIGGER delay_entry BEFORE INSERT ON entries FOR EACH ROW EXECUTE FUNCTION delay_entry()`);
+  t.after(() => owner.query('DROP FUNCTION close_importer(), delay_entry() CASCADE'));
+  await work();
+  assert.match(await page(job), /approve to continue/);
+  assert.equal((await owner.query("SELECT FROM terms WHERE term='Orchid'")).rowCount, 0);
+  assert.equal((await owner.query("SELECT FROM audit_events WHERE action='entry-import'")).rowCount, 0);
+  assert.equal((await owner.query('SELECT content_revision FROM collections WHERE id=$1', [cid])).rows[0].content_revision, 1);
+});
+
 async function approved() {
   const job = (await upload()).headers.get('location');
   await work();
   assert.equal((await approve(job)).status, 303);
   return job;
 }
+
+test('a duplicate approval acknowledges the receipt if application finishes during UserInfo', async t => {
+  const job = (await upload()).headers.get('location');
+  await work();
+  const form = controls(await page(job));
+  const submit = () => post(job, new URLSearchParams(form));
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  t.after(() => resume.resolve());
+  provider.response.onUserInfo = async () => {
+    delete provider.response.onUserInfo;
+    entered.resolve();
+    await resume.promise;
+  };
+  const delayed = submit();
+  await entered.promise;
+  assert.equal((await submit()).status, 303);
+  await work();
+  assert.match(await page(job), /Import complete/);
+  resume.resolve();
+  assert.equal((await delayed).status, 303);
+  assert.deepEqual((await owner.query('SELECT status, attempts FROM jobs')).rows,
+    [{ status: 'succeeded', attempts: 1 }]);
+});
 
 test('a stale approval form cannot queue a preview after Collection content, policy or geography drift', async t => {
   const job = (await upload()).headers.get('location');

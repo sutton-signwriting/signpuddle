@@ -210,7 +210,7 @@ test('approval locks the Collection before the job and rejects job drift before 
     VALUES ('Elsewhere','dictionary','📘','ASL','US',true)`);
   for (const change of ["actor_id=(SELECT id FROM principals WHERE subject='other')",
     "collection_id=(SELECT id FROM collections WHERE name='Elsewhere')", "digest='other'", 'revision=2', 'policy_revision=2', 'total=2',
-    "status='failed'", "mode='update'", "kind='other'"]) {
+    "status='failed'", "status='paused'", "mode='update'", "kind='other'"]) {
     await assert.rejects(whileLocked('collections', approve,
       'SELECT id FROM jobs FOR UPDATE NOWAIT; UPDATE jobs SET ' + change), { status: 409 }, change);
     assert.deepEqual(sessions.events, []);
@@ -218,6 +218,12 @@ test('approval locks the Collection before the job and rejects job drift before 
       status='preview', mode='create', kind='import', actor_id=$2, collection_id=$3`, [job.digest, actor.id, cid]);
   }
 });
+
+async function assertUnpublishedImport() {
+  assert.equal((await db.query('SELECT FROM entries')).rowCount, 0);
+  assert.equal((await db.query('SELECT FROM audit_events')).rowCount, 0);
+  assert.equal((await loadPolicy(db, cid, actor.id)).content_revision, 1);
+}
 
 test('application takes the Collection lock before verifying the claimed job and rejects drift before recheck', async () => {
   const { approve } = await preview();
@@ -227,9 +233,7 @@ test('application takes the Collection lock before verifying the claimed job and
     'SELECT id FROM jobs FOR UPDATE NOWAIT; UPDATE jobs SET policy_revision=2');
   assert.deepEqual(sessions.events, []);
   assert.deepEqual((await db.query('SELECT status FROM jobs')).rows, [{ status: 'failed' }]);
-  assert.equal((await db.query('SELECT FROM entries')).rowCount, 0);
-  assert.equal((await db.query('SELECT FROM audit_events')).rowCount, 0);
-  assert.equal((await loadPolicy(db, cid, actor.id)).content_revision, 1);
+  await assertUnpublishedImport();
 });
 
 test('session expiry at application recheck pauses the locked job without publishing any Entry', async () => {
@@ -244,9 +248,7 @@ test('session expiry at application recheck pauses the locked job without publis
   assert.deepEqual(sessions.events, ['recheck']);
   assert.deepEqual((await db.query('SELECT status, progress, lease FROM jobs')).rows,
     [{ status: 'paused', progress: 0, lease: null }]);
-  assert.equal((await db.query('SELECT FROM entries')).rowCount, 0);
-  assert.equal((await db.query('SELECT FROM audit_events')).rowCount, 0);
-  assert.equal((await loadPolicy(db, cid, actor.id)).content_revision, 1);
+  await assertUnpublishedImport();
 });
 
 test('a superseded worker exits before recheck and leaves the successor lease untouched', async () => {
@@ -259,7 +261,7 @@ test('a superseded worker exits before recheck and leaves the successor lease un
   assert.deepEqual(sessions.events, []);
   assert.deepEqual((await db.query('SELECT status, lease, attempts, progress FROM jobs')).rows,
     [{ status: 'running', lease: successor, attempts: 2, progress: 1 }]);
-  assert.equal((await db.query('SELECT FROM entries')).rowCount, 0);
+  await assertUnpublishedImport();
 });
 
 function whileBlocked(options, change) {

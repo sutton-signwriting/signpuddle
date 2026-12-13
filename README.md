@@ -442,15 +442,18 @@ characters for their escaped lines. Keep CSV records and compact JSON Entries wi
 128 KiB of UTF-8 and JSON nesting within eight levels.
 
 PostgreSQL stores private chunks transactionally with the receipt. The worker
-renews a 30-second lease every five seconds and retries transient failures
-after five and ten seconds. After three attempts the admin can retry from
-the status page. Cleanup removes inputs and staged rows after 24 hours in a
-non-running, non-queued state. This expires pending approvals and preserves
-the receipt for replay. Successful batches append one `entry-import` audit
-event and advance the Collection content revision once.
+renews a 30-second lease every five seconds. During application the worker
+holds the job lock and renews between Entries on the same transaction.
+Progress for that phase becomes visible with the committed batch. The worker
+retries transient failures after five and ten seconds. After three attempts
+the admin can retry from the status page. Cleanup removes inputs and staged
+rows after 24 hours in a non-running, non-queued state. This expires pending
+approvals and preserves the receipt for replay. Successful batches append
+one `entry-import` audit event and advance the Collection content revision once.
 
-After building, run `LONG_IMPORT=1 node --test --test-name-pattern="killed worker" test/web-import.test.js`
-to rehearse a worker crash and a validation exceeding 100 seconds on synthetic data.
+After building, run `LONG_IMPORT=1 node --test test/web-import.test.js`
+to rehearse a worker crash, validation exceeding 100 seconds, application
+beyond the initial lease and session closure after renewal on synthetic data.
 
 ## Collection exports
 

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { interchange, RowError, type ImportEntry, type Options } from './interchange.js';
 import { transaction } from './transaction.js';
-import { lockBatch, type Batch } from './import-approval.js';
+import { lockBatch, reviewedRevisions, type Batch } from './import-approval.js';
 import { writeCollection } from './write-auth.js';
 import { AdminError, loadPolicy } from './administration.js';
 import { saveEntry } from './publication.js';
@@ -13,10 +13,11 @@ import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type Session
 
 type Job = Options & Batch & {
   session_id: string; input_digest: string;
-  attempts: number; lease: string; progress: number;
+  attempts: number; lease: string; progress: number; renewedUntil?: Date;
 };
 
-const owned = "id=$1 AND lease=$2 AND status='running' AND lease_until>clock_timestamp()";
+const claimed = "id=$1 AND lease=$2 AND status='running'";
+const owned = claimed + ' AND lease_until>clock_timestamp()';
 class LeaseLost extends Error {}
 
 // Retain the receipt and submission key even after removing the private input.
@@ -96,9 +97,10 @@ type ReviewedJob = Job & { digest: string };
 const heartbeatMs = 5000;
 
 async function renew(db: Pool | PoolClient, job: Job) {
-  const result = await db.query(`UPDATE jobs SET progress=$3, lease_until=clock_timestamp()+interval '30 seconds'
-    WHERE ${owned}`, [job.id, job.lease, job.progress]);
+  const result = await db.query<{ lease_until: Date }>(`UPDATE jobs SET progress=$3, lease_until=clock_timestamp()+interval '30 seconds'
+    WHERE ${owned} RETURNING lease_until`, [job.id, job.lease, job.progress]);
   if (!result.rowCount) throw new LeaseLost();
+  return result.rows[0].lease_until;
 }
 
 async function apply(pool: Pool, sessions: SessionStore, job: ReviewedJob, heartbeat: NodeJS.Timeout) {
@@ -106,7 +108,7 @@ async function apply(pool: Pool, sessions: SessionStore, job: ReviewedJob, heart
   const previous = await loadPolicy(pool, job.collection_id, actor.id);
   if (!previous) throw new AdminError(404);
   await writeCollection(sessions, actor, {
-    role: 'admin', previous, revision: String(job.policy_revision), contentRevision: job.revision,
+    role: 'admin', previous, ...reviewedRevisions(job),
     async prepare({ db, item }) {
       await lockBatch(db, actor, item.id, job);
       // The pool heartbeat would now block behind our own row lock.
@@ -132,7 +134,7 @@ async function applyRows(db: PoolClient, job: ReviewedJob) {
       await saveEntry(db, { cid: job.collection_id, eid: entry.id ?? null, owner: job.actor_id }, entry, entry.terms);
       job.progress++;
       if (performance.now() >= nextHeartbeat) {
-        await renew(db, job);
+        job.renewedUntil = await renew(db, job);
         nextHeartbeat = performance.now() + heartbeatMs;
       }
     }
@@ -176,10 +178,12 @@ export async function runImport(db: Pool, sessions: SessionStore) {
       let status = job.attempts >= 3 ? 'retryable' : 'queued';
       if (bad || error instanceof AdminError) status = 'failed';
       if (paused) status = 'paused';
+      // Rollback also undoes in-transaction renewals. Honor their database deadline
+      // only while the same lease still owns the running job.
       await db.query(`UPDATE jobs SET status=$3, error_row=$4, error_field=$5, lease=NULL, lease_until=NULL,
         available_at=clock_timestamp()+make_interval(secs=>attempts*5), updated_at=clock_timestamp()
-        WHERE ${owned}`, [job.id, job.lease, status,
-        bad ? error.row : null, bad ? error.field : null]);
+        WHERE ${claimed} AND greatest(lease_until, $6::timestamptz)>clock_timestamp()`,
+        [job.id, job.lease, status, bad ? error.row : null, bad ? error.field : null, job.renewedUntil]);
     }
   } finally {
     clearInterval(heartbeat);
