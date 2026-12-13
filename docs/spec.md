@@ -338,6 +338,78 @@ Write and verify a complete generation on the destination filesystem, then atomi
 
 For private Collections stream CSV/JSON on demand from an authorized snapshot with no-store. If generation risks the origin timeout, prepare asynchronously in private storage and reauthorize each download. Expire temporary results and reject changed policy or withdrawn access. No private static URL or public SignMaker feed. Keep large transfers within proxy limits using bounded parts where needed.
 
+## Static Export Publication and Recovery Refactor
+
+**Status:** ready-for-agent
+
+### Problem Statement
+
+Readers rely on stable download links while a Collection changes. A database commit can fail after a worker switches the live files. An operator needs to know which files are safe to restore and which discrepancies still block cutover. Today the worker, storage adapter and media workflows each know parts of the publication rules. If they disagree, recovery can discard a usable download or expose withdrawn content.
+
+### Solution
+
+Give one Static Export module responsibility for what constitutes a complete generation, when it can go live and how to withdraw or recover it. Operators can inspect a frozen installation without changing it, then run reconciliation separately to repair publication. Keep the existing [download formats and URLs](#exports).
+
+### User Stories
+
+1. As a reader, I want CSV and JSON built from the same Collection revision, so that I can compare the two formats.
+2. As a SignMaker user, I want a dictionary feed for each dictionary, so that I can look up signs by term.
+3. As a fingerspeller, I want an alphabet feed whenever a Collection has public mappings, so that I can use its preferred signs regardless of Collection kind.
+4. As a reader, I want the previous download available during a rebuild, so that an unfinished file never interrupts my work.
+5. As a manager, I want a superseded build to leave the live download alone, so that an older worker cannot replace newer work.
+6. As an operator, I want to recover the last committed generation after a failed switch transaction, so that readers can download it while a refresh waits.
+7. As an operator, I want cutover to report missing, stale, damaged or unexpected publications without changing them, so that I can inspect the original failure.
+8. As an operator, I want reconciliation to distinguish a lost link from damaged bytes, so that I rebuild only when necessary.
+9. As an administrator, I want restriction, archive and Entry deletion to withdraw public downloads before commit, so that old links cannot expose removed content.
+10. As an editor, I want a rolled-back attachment change to restore eligible media and downloads together, so that readers retain access to the unchanged Entry.
+11. As a private Collection member, I want downloads to remain behind authorization, so that recovery never publishes my Collection.
+
+### Implementation Decisions
+
+The Static Export module (`static-exports`) owns public generation, integrity checks, pointer conventions, publication, withdrawal, verification and reconciliation. Keep `DiskMedia` behind `MediaStorage` for storage operations, installation checks and exclusive access. The export worker retains the leased loop, heartbeat, progress, failure phase, retries and private download preparation and expiry. Media publication coordinates attachment changes with the module's withdrawal and restoration operations.
+
+**Generation and publication**
+
+- Build from one read-only, repeatable-read snapshot of a published, public, unarchived Collection at the requested revision. Always include `entries.csv` and `entries.json`. Include `dictionary.json` exactly for kind `dictionary` and independently include `alphabet.json` exactly when `public_alphabet` has a row for this Collection. Share these rules with cutover.
+- Keep the v1 `manifest.json` with Collection ID, revision, timestamp and each data file's byte length and SHA-256 digest. Use one integrity check (`complete()`) for recovery and verification. Require a real directory containing only the manifest and the listed data files. All must be regular files. Match the manifest to PostgreSQL and check every data file's allowed name, size and digest. Propagate permission and storage faults so they cannot trigger destructive repair.
+- Stage privately on the destination filesystem and verify written bytes before switching. Lock the Collection row before taking its storage lock. Recheck eligibility, revision, installation and current Worker Lease ownership before switching. Record success, generation and manifest in the transaction that performs the switch.
+- Under `MEDIA_ROOT`, install the immutable generation at `exports/generations/<cid>/<generation>`. Atomically rename a temporary symlink over `exports/live/<cid>` with the exact relative target `../generations/<cid>/<generation>`. nginx serves only the live projection. Retain the previous generation through database commit. Before pruning after commit, reacquire the storage lock and confirm the pointer still selects this publication.
+
+**Verification and recovery**
+
+The queued revision can advance while the saved generation and manifest still describe the previous successful build. Use the following distinct operations.
+
+| Operation | Contract |
+| --- | --- |
+| `verifyPublication` for `signpuddle-import --cutover` | With writers stopped, return `expected`, `verified` and `unexpected`. Count every eligible Collection as expected. Verify only a succeeded public job at the current revision with a matching v1 manifest, required files, exact live symlink and complete generation. Count extra live names as unexpected. Preserve the CLI's cutover gates. Never write to PostgreSQL or publication storage, repair, withdraw, prune or requeue. |
+| `reconcileExports` for media reconciliation | Inspect database and disk inventory under the existing installation checks and per-Collection lock order. For an eligible Collection, restore the complete generation recorded in PostgreSQL and prune orphans. Preserve a pending refresh even when the saved generation is older. Never adopt an uncommitted switch. Withdraw damaged files, clear invalid publication metadata and requeue the damaged public export. Remove public files for missing, private, unpublished or archived Collections without queuing a public build. Preserve existing temporary file cleanup. |
+
+**Withdrawal**
+
+Coordinate [media and publication](#media-and-publication) under the same locks. Clear the public generation and manifest in the write transaction and remove public access before commit. Fail closed if withdrawal fails.
+
+- For attachment replacement or removal, validate the pointer and retain the withdrawn generation until the transaction outcome is known. On rollback, reacquire the locks and restore only if the Collection is still public and active, the original attachment is eligible and PostgreSQL still selects that generation. Never overwrite a successor. On commit retire only the withdrawn generation.
+- For restriction, archive or Entry deletion, remove the live pointer and the Collection's generations irreversibly. Recovery must respect the current policy and committed publication record.
+
+### Testing Decisions
+
+Use one focused contract suite, `test/static-exports.test.js`, with synthetic Collections, disposable PostgreSQL and a temporary `MEDIA_ROOT`. Exercise public operations and observe actual files, symlink targets, reports and durable rows. Avoid assertions about helper calls or SQL text.
+
+- Cross dictionary and non-dictionary kinds with and without a public alphabet. Check exact file sets, manifest data and checksums. Observe a complete old generation during a rebuild and a complete replacement after the atomic switch.
+- Force a deferred commit failure after switching. Verify the old generation survives and reconciliation restores it while the newer revision remains queued.
+- Compare database rows, directory contents, link targets and file bytes before and after cutover on missing pointers, same-size corruption and unexpected live names. Then reconcile the same fixtures and verify restoration, withdrawal or requeue. Confirm hidden Collections stay withdrawn.
+- Exercise reversible withdrawal through rollback, concurrent restriction, superseding publication and successful commit. Check irreversible withdrawal removes both live access and retained generations.
+
+Keep all integration suites green, including the real worker and nginx checks in `test/exports.test.js`, CLI checks in `test/cutover.test.js` and media and rollback workflows in `test/media.test.js` and `test/write-auth.test.js`.
+
+### Out of Scope
+
+Leave [Collection Write Authorization](#collection-write-authorization-refactor), shared [Worker Lease](#background-worker-lease-management-refactor) logic and [Legacy Redirects](#legacy-redirects) unchanged. Preserve the database schema, interchange formats, private download policy and storage backend.
+
+### Further Notes
+
+Candidate 4 follows [ADR 0006 on media storage](adr/0006-entry-media-storage-adapter.md) and [ADR 0008 on asynchronous Static Exports](adr/0008-async-exports-and-activity-telemetry.md). The [local tickets](../.scratch/signpuddle/issues/) cover publication, operational recovery and coordinated withdrawal.
+
 ## Background Worker Lease Management Refactor
 
 **Status:** ready-for-agent
