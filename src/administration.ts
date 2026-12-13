@@ -64,7 +64,8 @@ export async function loadPolicy(db: Pool | PoolClient, cid: string, actor: stri
     ) END AS grants,
     CASE WHEN $3 AND a.level=$4 THEN ARRAY(
       SELECT json_build_object('key', character_key, 'ids', array_agg(entry_id ORDER BY ordinal))
-      FROM alphabet_mappings WHERE collection_id=c.id GROUP BY character_key ORDER BY character_key
+      FROM alphabet_mappings m JOIN active_entries e ON m.entry_id=e.id
+      WHERE m.collection_id=c.id AND e.sign IS NOT NULL GROUP BY character_key ORDER BY character_key
     ) END AS mappings
     FROM collections c JOIN collection_access($2) a USING (id)
     WHERE c.id=$1`, [cid, actor, includeGrants, levels.admin]);

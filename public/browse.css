@@ -86,3 +86,6 @@ dialog [role=alert] { color: #912f20; }
 .actions span { display: flex; gap: .4rem; align-items: center; }
 #passage li { border-bottom: 1px solid #cedce4; padding-block: .6rem; align-items: center; }
 #passage ol { padding: 0; }
+
+.translation { white-space: pre-wrap; word-spacing: 1rem; }
+.translation img { display: inline-block; vertical-align: middle; margin-inline: .2rem; }

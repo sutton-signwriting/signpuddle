@@ -5,7 +5,7 @@ import { searchSigns, BroadSearch } from './sign-search.js';
 import { rateLimit } from 'express-rate-limit';
 import { searchWords } from './word-search.js';
 import { levels } from './policy.js';
-import { parseBrowseQuery, browseQuery, searchQuery } from './browse-paths.js';
+import { isTool, isTranslationTool, parseBrowseQuery, browseQuery, searchQuery } from './browse-paths.js';
 import type { Challenge } from './auth.js';
 import { AuthorizationRequired, type SessionStore } from './session-store.js';
 import { render } from './render.js';
@@ -99,8 +99,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
     }
     const collection = cid ? 'collections/' + (isUuid(cid) ? cid : 'missing') : '';
     const tool = req.params.tool;
-    const translating = tool === 'translate' || tool === 'fingerspell';
-    if (tool && !translating && tool !== 'signmaker' && tool !== 'signtext') return next();
+    const translating = isTranslationTool(tool);
+    if (tool && !isTool(tool)) return next();
     const destination = collection + (tool ? '/tools/' + tool : search ? '/search' + search.query(page) : eid ? '/entries/' + (isUuid(eid) ? eid : 'missing') : query(page));
     const root = '/' + locale + '/' + collection;
     const switchTo = cid && locales.find(tag => tag === req.query.switch);

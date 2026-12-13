@@ -1,16 +1,16 @@
 import type { PoolClient } from 'pg';
 import { AdminError } from './administration.js';
-import { characters, key } from './alphabet.js';
+import { characters, normalizedLookupKey } from './alphabet.js';
 import { readScope } from './collections.js';
 import { canonical } from './signwriting.js';
 
 type Form = Record<string, string>;
 type Option = { id: string; sign: string; label: string };
 type Match = Option & { token: string; spelling: boolean };
-type Slot = { text: string; spelling: boolean; options: Option[]; selected?: Option };
+type Slot = { field: string; space: string; text: string; spelling: boolean; options: Option[]; selected?: Option };
 
 function phrases(words: string[]) {
-  const keys = words.map(key);
+  const keys = words.map(normalizedLookupKey);
   const candidates = new Set<string>();
   for (let start = 0; start < keys.length; start++) {
     for (let end = start + 1; end <= keys.length; end++) {
@@ -20,7 +20,7 @@ function phrases(words: string[]) {
   return [...candidates];
 }
 
-function match(words: string[], rows: Match[], spell: boolean, alphabet: string) {
+function match(words: string[], spaces: string[], rows: Match[], spell: boolean, alphabet: string) {
   const terms = new Map<string, Option[]>();
   const letters = new Map<string, Option[]>();
   for (const row of rows) {
@@ -31,14 +31,18 @@ function match(words: string[], rows: Match[], spell: boolean, alphabet: string)
   const slots: Slot[] = [];
   for (let start = 0; start < words.length;) {
     let end = spell ? start + 1 : words.length;
-    while (end > start + 1 && !terms.has(key(words.slice(start, end).join(' ')))) end--;
+    while (end > start + 1 && !terms.has(normalizedLookupKey(words.slice(start, end).join(' ')))) end--;
     const text = words.slice(start, end).join(' ');
-    const options = terms.get(key(text));
+    const space = spaces[start];
+    // Anchor selections to source words so spelling one does not shift later choices.
+    const field = 'choice' + start;
+    const options = terms.get(normalizedLookupKey(text));
     if (!options && (spell || alphabet)) {
-      for (const letter of characters(text)) {
-        slots.push({ text: letter, spelling: true, options: letters.get(key(letter)) ?? [] });
+      for (const [i, letter] of characters(text).entries()) {
+        slots.push({ field: field + '_' + i, space: i ? '' : space,
+          text: letter, spelling: true, options: letters.get(normalizedLookupKey(letter)) ?? [] });
       }
-    } else slots.push({ text, spelling: false, options: options ?? [] });
+    } else slots.push({ field, space, text, spelling: false, options: options ?? [] });
     start = end;
   }
   return slots;
@@ -70,9 +74,9 @@ export async function translation(db: PoolClient, cid: string, tool: string, for
 
   const { rows } = await db.query<Match>(`
     ${readScope(actor)}, candidates AS (
-      SELECT DISTINCT t.search_key AS token, t.entry_id, false AS spelling, 0 AS ordinal
+      SELECT DISTINCT phrase_key(t.search_key) AS token, t.entry_id, false AS spelling, 0 AS ordinal
       FROM ${actor ? 'active_terms' : 'public_terms'} t
-      WHERE t.collection_id=$2 AND t.search_key=ANY($3::text[])
+      WHERE t.collection_id=$2 AND phrase_key(t.search_key)=ANY($3::text[])
       UNION ALL
       SELECT character_key, entry_id, true, ordinal FROM ${mappings}
       WHERE collection_id=$4 AND character_key=ANY($5::text[])
@@ -80,22 +84,23 @@ export async function translation(db: PoolClient, cid: string, tool: string, for
     SELECT token, spelling, e.id, e.sign, left(array_to_string(e.terms, ' · '), 128) AS label
     FROM candidates c JOIN readable e ON c.entry_id=e.id WHERE e.sign IS NOT NULL
     ORDER BY spelling, token, ordinal, e.id LIMIT 1025`,
-    [actor, dictionary || null, spell ? [] : phrases(words), alphabet || null, characters(text).map(key)]);
+    [actor, dictionary || null, spell ? [] : phrases(words), alphabet || null, characters(text).map(normalizedLookupKey)]);
   if (rows.length > 1024) throw new AdminError(422);
-  const slots = match(words, rows, spell, alphabet);
+  const spaces = text.split(/[^\s\u0085]+/gu);
+  const slots = match(words, spaces, rows, spell, alphabet);
   if (slots.length > 64) throw new AdminError(422);
   const reviewing = form.action !== 'transfer' && form.action !== 'signtext';
   if (!reviewing && Object.keys(form).filter(k => k.startsWith('choice')).length !== slots.length) {
     throw new AdminError(409);
   }
-  for (const [i, slot] of slots.entries()) {
-    slot.selected = slot.options.find(o => o.id === form['choice' + i]);
+  for (const slot of slots) {
+    slot.selected = slot.options.find(o => o.id === form[slot.field]);
     if (!slot.selected && !reviewing) throw new AdminError(409);
     slot.selected ??= slot.options[0];
   }
   const complete = slots.every(s => s.selected);
   if (slots.reduce((count, slot) => count + slot.options.length, 0) > 1024) throw new AdminError(422);
-  return { ...state, slots, complete };
+  return { ...state, slots, complete, trailingSpace: spaces.at(-1) };
 }
 
 export function passage(result: Awaited<ReturnType<typeof translation>>) {

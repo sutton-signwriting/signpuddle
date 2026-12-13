@@ -29,19 +29,27 @@
   <button name="action" value="review">{{ t[tool] }}</button>
   {% if slots %}
   <p class="full">{{ t.correctTranslation }}</p>
+  <div class="full translation" dir="auto">
+    {%- for slot in slots -%}
+      {{ slot.space }}{% if slot.selected -%}
+        {% set path = "/" + locale + "/collections/" + (alphabet if slot.spelling else dictionary) + "/entries/" + slot.selected.id -%}
+        <a href="{{ path }}" target="_blank" rel="noopener"><img loading="lazy" src="{{ path }}/sign.svg" alt="{{ slot.text }} · {{ slot.selected.sign }}"></a>
+      {%- else -%}
+        <mark>{{ slot.text }}</mark>
+      {%- endif -%}
+    {%- endfor -%}
+    {{ trailingSpace -}}
+  </div>
   {% for slot in slots %}
     {% if slot.selected %}
     <section class="full">
       <label><bdi>{{ slot.text }}</bdi>
-        <select name="choice{{ loop.index0 }}">
+        <select name="{{ slot.field }}">
           {% for option in slot.options %}
           <option value="{{ option.id }}"{% if option.id == slot.selected.id %} selected{% endif %}>{{ loop.index }} · {{ option.label }} · {{ option.sign }}</option>
           {% endfor %}
         </select>
       </label>
-      <a href="/{{ locale }}/collections/{{ alphabet if slot.spelling else dictionary }}/entries/{{ slot.selected.id }}" target="_blank" rel="noopener">
-        <img loading="lazy" src="/{{ locale }}/collections/{{ alphabet if slot.spelling else dictionary }}/entries/{{ slot.selected.id }}/sign.svg" alt="{{ slot.text }} · {{ slot.selected.sign }}">
-      </a>
     </section>
     {% else %}
     <p class="full" role="alert"><bdi>{{ slot.text }}</bdi> · {{ t.unmapped if slot.spelling else t.unresolved }}</p>

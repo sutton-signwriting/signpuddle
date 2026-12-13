@@ -55,14 +55,22 @@ function originalSearch(params: Record<string, unknown>) {
   return { type: 'word' as const, submitted: !!key, q, key, mode, modes, invalid, query };
 }
 
+export function isTranslationTool(tool: unknown): tool is 'translate' | 'fingerspell' {
+  return tool === 'translate' || tool === 'fingerspell';
+}
+
+export function isTool(tool: unknown) {
+  return tool === 'signmaker' || tool === 'signtext' || isTranslationTool(tool);
+}
+
 export function destination(value: unknown) {
   if (typeof value !== 'string' || value.length > 2560 || /[\\#\s]/.test(value)) return;
   const [path, query] = value.split('?');
   const locale = locales.find(tag => path.startsWith('/' + tag + '/'));
   const route = locale ? path.slice(locale.length + 1) : path;
   if (locale && query === undefined) {
-    const tool = /^\/collections\/([^/]+)\/tools\/(?:signmaker|signtext|translate|fingerspell)$/.exec(route);
-    if (tool && isUuid(tool[1])) return { locale, path };
+    const tool = /^\/collections\/([^/]+)\/tools\/([^/]+)$/.exec(route);
+    if (tool && isUuid(tool[1]) && isTool(tool[2])) return { locale, path };
     const editor = /^\/collections\/([^/]+)\/entries\/(?:new|([^/]+)\/(?:edit|delete))$/.exec(route);
     if (route === '/drafts' || (editor && isUuid(editor[1]) && (!editor[2] || isUuid(editor[2])))) return { locale, path };
   }

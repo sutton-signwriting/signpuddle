@@ -27,3 +27,12 @@ Use synthetic fixtures only. Keep real legacy records, credentials and hashes ou
 - TypeScript, the focused admin suite and all 128 existing tests passed locally with Node 22 and disposable PostgreSQL 17.
 - Manual Chromium checks used synthetic Entries. A two-word phrase took precedence over its first word, a homonym offered ordered alternatives and selecting an alphabet replaced the unresolved word. Fingerspeller preserved repeated spaces in the input and flagged unmapped punctuation. SignText uses canonical single separators.
 - With JavaScript off and on, the selected passage survived draft save and reload. Withdrawing a chosen Entry prevented transfer, and archiving the source alphabet returned the missing Collection page. Anonymous SignText preview rendered the selected signs without write access.
+- Ran `npm run typecheck`, `node --test test/admin.test.js test/writer.test.js` after building, and `npm test`. All 41 focused tests passed. Staging, live Login and production database grants remain deployment checks.
+
+## Standards
+
+Review found three documentation or access issues and two simplifications. Both authenticated setups now include mapping privileges. Settings hide inactive signs. Verification commands and remaining live checks are recorded above. Tool validation now shares one allowlist and the normalization helper has a descriptive name.
+
+## Spec
+
+Review found three issues. Sign previews now keep input spacing, phrase matching handles repeated whitespace on both sides, and expanding one unknown word preserves later homonym choices. Chromium confirmed these fixes with JavaScript on and off. A separate manual check denied transfer after destination write access was revoked while the alphabet remained readable.

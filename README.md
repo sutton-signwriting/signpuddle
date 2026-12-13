@@ -120,6 +120,8 @@ GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, ac
 GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region,
   public_level, registered_level, policy_revision, archived_at) ON collections TO signpuddle;
 GRANT INSERT, UPDATE, DELETE ON collection_grants TO signpuddle;
+GRANT SELECT, INSERT, DELETE ON alphabet_mappings TO signpuddle;
+GRANT UPDATE (content_revision) ON collections TO signpuddle;
 GRANT INSERT ON audit_events TO signpuddle;
 ```
 
@@ -243,6 +245,8 @@ GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, ac
 GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region,
   public_level, registered_level, policy_revision, archived_at) ON collections TO signpuddle;
 GRANT INSERT, UPDATE, DELETE ON collection_grants TO signpuddle;
+GRANT SELECT, INSERT, DELETE ON alphabet_mappings TO signpuddle;
+GRANT UPDATE (content_revision) ON collections TO signpuddle;
 GRANT INSERT ON audit_events TO signpuddle;
 GRANT SELECT ON local_accounts, local_installation, principals TO signpuddle;
 GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, recent_auth_time) ON local_sessions TO signpuddle;
@@ -305,8 +309,7 @@ GRANT SELECT ON iswa_symbols, case_folds TO signpuddle;
 GRANT SELECT, INSERT (sign, signtext, text, source, detail, attribution, created_by, updated_by, collection_id),
   UPDATE (sign, signtext, text, source, detail, attribution,
   updated_by, updated_at, revision, deleted_at) ON entries TO signpuddle;
-GRANT SELECT, INSERT, DELETE ON terms, alphabet_mappings TO signpuddle;
-GRANT UPDATE (content_revision) ON collections TO signpuddle;
+GRANT SELECT, INSERT, DELETE ON terms TO signpuddle;
 GRANT SELECT, INSERT, UPDATE, DELETE ON drafts, draft_recoveries TO signpuddle;
 ```
 

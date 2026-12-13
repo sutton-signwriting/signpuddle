@@ -8,7 +8,7 @@ export function characters(text: string) {
   return Array.from(segmenter.segment(text), part => part.segment);
 }
 
-export function key(text: string) {
+export function normalizedLookupKey(text: string) {
   return caseFold(text.normalize('NFC'));
 }
 
@@ -17,10 +17,11 @@ export async function replaceMapping(db: PoolClient, cid: string, character: str
       /[\s\p{Cc}]/u.test(character) || entries === undefined) return;
   const ids = entries.toLowerCase().split(/\s+/).filter(Boolean);
   if (ids.length > 64 || !ids.every(isUuid) || new Set(ids).size !== ids.length) return;
-  const valid = await db.query(`SELECT id FROM entries WHERE collection_id=$1 AND id=ANY($2::uuid[])
-    AND sign IS NOT NULL AND deleted_at IS NULL ORDER BY id FOR UPDATE`, [cid, ids]);
+  // The caller holds the Collection lock shared by all Entry mutations.
+  const valid = await db.query(`SELECT id FROM active_entries WHERE collection_id=$1 AND id=ANY($2::uuid[])
+    AND sign IS NOT NULL`, [cid, ids]);
   if (valid.rowCount !== ids.length) return;
-  const normalized = key(character);
+  const normalized = normalizedLookupKey(character);
   const { rows } = await db.query(`DELETE FROM alphabet_mappings WHERE collection_id=$1 AND character_key=$2
     RETURNING ordinal, entry_id`, [cid, normalized]);
   await db.query(`INSERT INTO alphabet_mappings (collection_id, character_key, ordinal, entry_id)
