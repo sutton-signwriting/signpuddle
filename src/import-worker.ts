@@ -10,15 +10,14 @@ import { configureLogin, localOrigin } from './login.js';
 import { LocalSessions } from './local-sessions.js';
 import { Sessions } from './sessions.js';
 import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type SessionStore } from './session-store.js';
+import { workerLease, LeaseLost, heartbeatMs, type Claim } from './worker-lease.js';
 
-type Job = Options & Batch & {
+const imports = workerLease({ table: 'jobs', filter: "kind='import'", onClaim: 'updated_at=clock_timestamp()' });
+
+type Job = Claim & Options & Batch & {
   session_id: string; input_digest: string;
-  attempts: number; lease: string; progress: number; renewedUntil?: Date;
+  renewedUntil?: Date;
 };
-
-const claimed = "id=$1 AND lease=$2 AND status='running'";
-const owned = claimed + ' AND lease_until>clock_timestamp()';
-class LeaseLost extends Error {}
 
 // Retain the receipt and submission key even after removing the private input.
 async function cleanup(db: Pool) {
@@ -31,18 +30,6 @@ async function cleanup(db: Pool) {
     staged AS (DELETE FROM import_rows WHERE job_id IN (SELECT id FROM due))
     UPDATE jobs SET cleaned_at=now(), status=CASE WHEN status IN ('succeeded','failed') THEN status ELSE 'expired' END
     WHERE id IN (SELECT id FROM due)`);
-}
-
-async function claim(db: Pool) {
-  const { rows: [job] } = await db.query<Job>(`
-    WITH candidate AS (
-      SELECT id FROM jobs WHERE kind='import' AND
-        ((status='queued' AND available_at<=now()) OR (status='running' AND lease_until<=now()))
-      ORDER BY available_at LIMIT 1 FOR UPDATE SKIP LOCKED
-    ) UPDATE jobs j SET status='running', attempts=attempts+1, progress=0,
-      lease=gen_random_uuid(), lease_until=now()+interval '30 seconds', updated_at=now()
-      FROM candidate c WHERE j.id=c.id RETURNING j.*`);
-  return job;
 }
 
 async function* chunks(db: PoolClient, job: Job) {
@@ -86,24 +73,14 @@ async function validate(db: PoolClient, job: Job) {
     if (batch.length >= 200) await stage(db, job, batch);
   }
   if (batch.length) await stage(db, job, batch);
-  const saved = await db.query(`UPDATE jobs SET status='preview', digest=$3, total=$4, progress=$4,
-    revision=$5, policy_revision=$6, updated_at=clock_timestamp(), lease=NULL, lease_until=NULL
-    WHERE ${owned}`, [job.id, job.lease, hash.digest('hex'), job.progress, item.content_revision, item.policy_revision]);
-  if (!saved.rowCount) throw new LeaseLost();
+  await imports.complete(db, job, `status='preview', digest=$3, total=$4, progress=$4,
+    revision=$5, policy_revision=$6, updated_at=clock_timestamp()`,
+    [hash.digest('hex'), job.progress, item.content_revision, item.policy_revision]);
 }
 
 type ReviewedJob = Job & { digest: string };
 
-const heartbeatMs = 5000;
-
-async function renew(db: Pool | PoolClient, job: Job) {
-  const result = await db.query<{ lease_until: Date }>(`UPDATE jobs SET progress=$3, lease_until=clock_timestamp()+interval '30 seconds'
-    WHERE ${owned} RETURNING lease_until`, [job.id, job.lease, job.progress]);
-  if (!result.rowCount) throw new LeaseLost();
-  return result.rows[0].lease_until;
-}
-
-async function apply(pool: Pool, sessions: SessionStore, job: ReviewedJob, heartbeat: NodeJS.Timeout) {
+async function apply(pool: Pool, sessions: SessionStore, job: ReviewedJob, stopHeartbeat: () => void) {
   const actor = { id: job.actor_id, sessionId: job.session_id };
   const previous = await loadPolicy(pool, job.collection_id, actor.id);
   if (!previous) throw new AdminError(404);
@@ -112,8 +89,8 @@ async function apply(pool: Pool, sessions: SessionStore, job: ReviewedJob, heart
     async prepare({ db, item }) {
       await lockBatch(db, actor, item.id, job);
       // The pool heartbeat would now block behind our own row lock.
-      clearInterval(heartbeat);
-      const lease = await db.query(`SELECT FROM jobs WHERE ${owned} AND session_id=$3`,
+      stopHeartbeat();
+      const lease = await db.query(`SELECT FROM jobs WHERE ${imports.owned} AND session_id=$3`,
         [job.id, job.lease, actor.sessionId]);
       if (!lease.rowCount) throw new LeaseLost();
     },
@@ -134,7 +111,7 @@ async function applyRows(db: PoolClient, job: ReviewedJob) {
       await saveEntry(db, { cid: job.collection_id, eid: entry.id ?? null, owner: job.actor_id }, entry, entry.terms);
       job.progress++;
       if (performance.now() >= nextHeartbeat) {
-        job.renewedUntil = await renew(db, job);
+        job.renewedUntil = await imports.renew(db, job);
         nextHeartbeat = performance.now() + heartbeatMs;
       }
     }
@@ -144,9 +121,7 @@ async function applyRows(db: PoolClient, job: ReviewedJob) {
   await db.query(`INSERT INTO audit_events (actor_id,collection_id,action,revision,new_policy,correlation_id)
     VALUES ($1,$2,'entry-import',$3,$4,$5)`,
     [job.actor_id, job.collection_id, job.revision + 1, { mode: job.mode, count: job.total, digest: job.digest }, job.id]);
-  const result = await db.query(`UPDATE jobs SET status='succeeded', progress=total,
-    updated_at=clock_timestamp(), lease=NULL, lease_until=NULL WHERE ${owned}`, [job.id, job.lease]);
-  if (!result.rowCount) throw new LeaseLost();
+  await imports.complete(db, job, "status='succeeded', progress=total, updated_at=clock_timestamp()");
 }
 
 export function importWorker(db: Pool, env: NodeJS.ProcessEnv) {
@@ -159,34 +134,37 @@ export function importWorker(db: Pool, env: NodeJS.ProcessEnv) {
 
 export async function runImport(db: Pool, sessions: SessionStore) {
   await cleanup(db);
-  const job = await claim(db);
+  const job = await imports.claim<Job>(db);
   if (!job) return false;
-  if (job.attempts > 3) {
-    await db.query(`UPDATE jobs SET status='retryable', lease=NULL, lease_until=NULL, updated_at=now()
-      WHERE ${owned}`, [job.id, job.lease]);
-    return true;
-  }
-  const heartbeat = setInterval(() => renew(db, job).catch(() => {}), heartbeatMs);
   try {
-    if (job.digest !== null) await apply(db, sessions, job, heartbeat);
-    else await transaction(db, client => validate(client, job));
-  } catch (error) {
-    if (!(error instanceof LeaseLost)) {
-      const bad = error instanceof RowError;
-      const paused = error instanceof AuthorizationRequired || error instanceof ConfirmationRequired ||
-        error instanceof SessionEnded || (error instanceof AdminError && error.status !== 409);
-      let status = job.attempts >= 3 ? 'retryable' : 'queued';
-      if (bad || error instanceof AdminError) status = 'failed';
-      if (paused) status = 'paused';
-      // Rollback also undoes in-transaction renewals. Honor their database deadline
-      // only while the same lease still owns the running job.
-      await db.query(`UPDATE jobs SET status=$3, error_row=$4, error_field=$5, lease=NULL, lease_until=NULL,
-        available_at=clock_timestamp()+make_interval(secs=>attempts*5), updated_at=clock_timestamp()
-        WHERE ${claimed} AND greatest(lease_until, $6::timestamptz)>clock_timestamp()`,
-        [job.id, job.lease, status, bad ? error.row : null, bad ? error.field : null, job.renewedUntil]);
+    if (job.exhausted) {
+      await imports.fail(db, job, { status: 'retryable', updates: 'updated_at=clock_timestamp()' });
+    } else {
+      await processImport(db, sessions, job);
     }
-  } finally {
-    clearInterval(heartbeat);
+  } catch (error) {
+    if (!(error instanceof LeaseLost)) throw error;
   }
   return true;
+}
+
+async function processImport(db: Pool, sessions: SessionStore, job: Job) {
+  const stopHeartbeat = imports.heartbeat(db, job);
+  try {
+    if (job.digest !== null) await apply(db, sessions, job, stopHeartbeat);
+    else await transaction(db, client => validate(client, job));
+  } catch (error) {
+    if (error instanceof LeaseLost) throw error;
+    const bad = error instanceof RowError;
+    const paused = error instanceof AuthorizationRequired || error instanceof ConfirmationRequired ||
+      error instanceof SessionEnded || (error instanceof AdminError && error.status !== 409);
+    await imports.fail(db, job, {
+      status: paused ? 'paused' : bad || error instanceof AdminError ? 'failed' : imports.retryStatus(job, 'retryable'),
+      renewedUntil: job.renewedUntil,
+      updates: 'error_row=$5, error_field=$6, updated_at=clock_timestamp()',
+      values: [bad ? error.row : null, bad ? error.field : null],
+    });
+  } finally {
+    stopHeartbeat();
+  }
 }

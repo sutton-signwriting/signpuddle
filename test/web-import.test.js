@@ -242,6 +242,8 @@ if (process.env.LONG_IMPORT) test('a long application keeps its lease while hold
 
 if (process.env.LONG_IMPORT) test('late session closure after lease renewal pauses the rolled back batch', async t => {
   const job = await approved();
+  const entries = async () => (await owner.query('SELECT id FROM entries WHERE collection_id=$1 ORDER BY id', [cid])).rows;
+  const before = await entries();
   await owner.query(`
     CREATE FUNCTION close_importer() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
     BEGIN
@@ -260,6 +262,7 @@ if (process.env.LONG_IMPORT) test('late session closure after lease renewal paus
   t.after(() => owner.query('DROP FUNCTION close_importer(), delay_entry() CASCADE'));
   await work();
   assert.match(await page(job), /approve to continue/);
+  assert.deepEqual(await entries(), before);
   assert.equal((await owner.query("SELECT FROM terms WHERE term='Orchid'")).rowCount, 0);
   assert.equal((await owner.query("SELECT FROM audit_events WHERE action='entry-import'")).rowCount, 0);
   assert.equal((await owner.query('SELECT content_revision FROM collections WHERE id=$1', [cid])).rows[0].content_revision, 1);
@@ -411,6 +414,18 @@ test('retry before preview needs recent admin access but only the reviewed batch
   }
   provider.response.profile.site_grants = [grant];
   assert.equal((await submit()).status, 303);
+});
+
+test('an abandoned third application offers manual retry without starting attempt four', async () => {
+  const job = await approved();
+  await owner.query(`UPDATE jobs SET status='running', attempts=3, lease=gen_random_uuid(),
+    lease_until=clock_timestamp()-interval '1 minute', updated_at=clock_timestamp()-interval '1 hour'`);
+  await work();
+  assert.deepEqual((await owner.query(`SELECT status, attempts, lease, lease_until,
+    updated_at>created_at AS refreshed FROM jobs`)).rows,
+    [{ status: 'retryable', attempts: 3, lease: null, lease_until: null, refreshed: true }]);
+  assert.doesNotMatch(await page(collection), /Orchid/);
+  assert.equal(controls(await page(job)).action, 'retry');
 });
 
 test('a transient failure permits bounded retries and manual retry after exhaustion', async t => {
