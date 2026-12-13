@@ -1,4 +1,4 @@
-import { toolFor, searchForm, protectedPages, signInLink } from './browse-paths.js';
+import { toolFor, searchForm, pageContext, signInLink } from './browse-paths.js';
 import { passage, translation } from './translation.js';
 import { Router, urlencoded } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -40,9 +40,8 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
     throttle(req, res, next);
   }, async (req, res) => {
     const locale = res.locals.locale;
-    const links = protectedPages(locale);
-    const context = { ...uiContext(locale), links };
-    const { t } = context;
+    const context = pageContext(locale, true);
+    const { links, t } = context;
     const cid = req.params.cid as string | undefined;
     const eid = (req.params.eid as string | undefined) ?? null;
     const deleting = req.path.endsWith('/delete');
@@ -104,7 +103,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
       const owner = actor.id;
       if (!cid) {
         const drafts = await listDrafts(db, owner);
-        return res.send(templates.render('drafts.njk', { ...context, signedIn: true, drafts }));
+        return res.send(templates.render('drafts.njk', { ...context, drafts }));
       }
       const target = { owner, cid, eid };
       const collection = links.collection(cid);
@@ -113,7 +112,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         const { item, prepared: { entry } } = await preflightCollection(sessions, actor, target, 'manage', prepareTarget);
         if (!post) {
           return res.send(templates.render('delete.njk', {
-            ...context, signedIn: true, path, csrf, cancel, entry, item, recent: actor.recent,
+            ...context, path, csrf, cancel, entry, item, recent: actor.recent,
           }));
         }
         if (!actor.recent) throw new ConfirmationRequired();
@@ -175,7 +174,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         }
       }
       res.status(invalid ? 422 : 200).send(templates.render('writer.njk', {
-        ...context, ...editor, searchForm, root: collection, path, limits, csrf, signedIn: true, cancel, eid, images, preview, transfer, invalid,
+        ...context, ...editor, searchForm, root: collection, path, limits, csrf, cancel, eid, images, preview, transfer, invalid,
       }));
     } catch (error) {
       if (actor && error instanceof ConfirmationRequired) return start(res, path, 'step-up', actor.sessionId);

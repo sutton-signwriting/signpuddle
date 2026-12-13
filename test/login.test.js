@@ -1057,9 +1057,13 @@ test('OIDC session challenges ignore posted pages and consume invalid workflow r
   }), cookie);
   const flow = await confirm();
   await changeReturn(flow, collection + '/imports');
-  for (const response of [await flow.finish(), await flow.finish()]) {
-    assert.equal(response.status, 400);
-    assert.equal(location(response), null);
-  }
+  const rejected = await flow.finish();
+  assert.equal(rejected.status, 400);
+  assert.equal(location(rejected), null);
+  const pending = await owner.query(
+    "SELECT FROM auth_transactions WHERE state_digest=sha256(convert_to($1, 'UTF8'))",
+    [flow.callback.searchParams.get('state')]);
+  assert.equal(pending.rowCount, 0);
+  assert.equal((await flow.finish()).status, 400);
   assert.equal(location(await (await confirm()).finish()), '/auth/session');
 });

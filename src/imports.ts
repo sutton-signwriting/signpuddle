@@ -1,4 +1,4 @@
-import { protectedPages, signInLink } from './browse-paths.js';
+import { pageContext, signInLink } from './browse-paths.js';
 import { randomUUID } from 'node:crypto';
 import { Router, urlencoded } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -37,10 +37,9 @@ export function imports(db: Pool, login: { origin: string; issuer?: string }, se
     next();
   }, async (req, res) => {
     const locale = res.locals.locale;
-    const context = uiContext(locale);
-    const { t } = context;
+    const context = pageContext(locale, true);
+    const { links, t } = context;
     const { cid, id } = req.params as { cid: string; id?: string };
-    const links = protectedPages(locale);
     const valid = isUuid(cid) && (!id || isUuid(id));
     const path = links.imports(cid, id);
     const write = req.method === 'POST';
@@ -72,7 +71,7 @@ export function imports(db: Pool, login: { origin: string; issuer?: string }, se
       sessionId = actor.sessionId;
       const item = await loadPolicy(db, cid, actor.id);
       if (item?.level !== levels.admin) return fail(!id && item?.level ? 403 : 404);
-      const view = { ...context, signedIn: true, item, csrf, path, links };
+      const view = { ...context, item, csrf, path };
       if (write && !id) {
         const location = links.imports(cid, await enqueue(db, sessions, req, item, actor, csrf));
         return res.status(202).location(location).send(templates.render('imports.njk', { ...view, location }));

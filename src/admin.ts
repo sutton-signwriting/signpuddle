@@ -1,4 +1,4 @@
-import { localized, protectedPages } from './browse-paths.js';
+import { localized, pageContext } from './browse-paths.js';
 import { Router, urlencoded } from 'express';
 import nunjucks from 'nunjucks';
 import type { Pool } from 'pg';
@@ -37,12 +37,13 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
     const cid = req.params.cid as string | undefined;
     const recover = req.path.endsWith('/recover');
     const settings = !!cid && !recover;
-    const links = protectedPages(locale);
-    const path = !cid ? links.newCollection : recover ? links.recover(cid) : links.admin(cid);
-    const context = uiContext(locale);
-    const { t } = context;
-    const csrf = sessions.csrfToken(req);
+    const context = pageContext(locale, true);
+    const { links, t } = context;
     const write = req.method === 'POST';
+    const selection = !cid && !write ? req.query.recover : undefined;
+    const recoveryPath = typeof selection === 'string' && isUuid(selection) ? links.recover(selection) : undefined;
+    const path = !cid ? recoveryPath ?? links.newCollection : recover ? links.recover(cid) : links.admin(cid);
+    const csrf = sessions.csrfToken(req);
     const fail = (status: number, lastAdmin = false) => {
       const messages: Record<number, string> = {
         401: t.signInRequired, 403: t.forbidden, 404: t.missing,
@@ -66,11 +67,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
     if (!actor.id) return write ? start(res, path, 'continue', actor.sessionId) : fail(401);
     try {
       if (!settings && (!write || !actor.recent) && !await sessions.canCreateAndRecover(actor)) return fail(cid ? 404 : 403);
-      if (!write && !cid && req.query.recover !== undefined) {
-        const id = req.query.recover;
-        if (typeof id !== 'string' || !isUuid(id)) return fail(422);
-        return res.redirect(links.recover(id));
-      }
+      if (selection !== undefined) return recoveryPath ? res.redirect(recoveryPath) : fail(422);
       const previous = cid ? await loadPolicy(db, cid, actor.id, settings && !write && actor.recent) : undefined;
       // Even a missing target must pass through the same fresh global check
       // as a hidden one, including during a UserInfo outage.
@@ -83,7 +80,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
             ON x.collection_id=a.id WHERE a.level>=$2 AND a.id=$3 AND x.actor_id IS NULL`,
             [actor.id, levels.manage, cid])).rows[0];
         res.send(templates.render('admin.njk', {
-          ...context, links, signedIn: true, csrf, recent: actor.recent, roles, levels, kinds, icons,
+          ...context, csrf, recent: actor.recent, roles, levels, kinds, icons,
           item: settings ? previous : {}, path, settings,
           recover, cid, build, revision: previous && previous.policy_revision,
         }));

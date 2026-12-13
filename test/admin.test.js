@@ -503,3 +503,17 @@ test('recovery and administration resume at the selected form without replaying 
   assert.match(page, /Private garden/);
   assert.doesNotMatch(page, /New signs/);
 });
+
+test('silent authorization preserves the selected Collection for recovery and rechecks the grant', async () => {
+  provider.response.profile.site_grants = [globalAdmin];
+  const { cookie } = await signIn();
+  provider.response.invalidToken = true;
+  const start = await get(create + '?recover=' + hidden.split('/').at(-1) + '&token=private', cookie);
+  assert.equal(new URL(location(start)).searchParams.get('prompt'), 'none');
+  provider.response.invalidToken = false;
+  const resumed = await finish(start, cookie);
+  assert.equal(location(resumed), hidden + '/recover?continued=1');
+  provider.response.profile.site_grants = [];
+  assert.equal((await get(location(resumed), cookie)).status, 404);
+  assert.equal((await get(hidden, cookie)).status, 404);
+});

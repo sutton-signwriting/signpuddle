@@ -10,7 +10,7 @@ import { searchWords } from './word-search.js';
 import { levels } from './policy.js';
 import {
   tools, toolPage, toolLink, signText, browsePage, supportedLocale, localized, switchLocale,
-  signInLink, searchPage, searchForm, newEntryForm, protectedPages,
+  signInLink, searchPage, searchForm, newEntryForm, pageContext,
 } from './browse-paths.js';
 import type { Challenge } from './auth.js';
 import { AuthorizationRequired, type SessionStore } from './session-store.js';
@@ -87,8 +87,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     }
     const uiLocale = prefix ?? mapped ?? principal?.locale ?? fallback;
     const context = {
-      ...uiContext(uiLocale), links: protectedPages(uiLocale), searchForm, newEntryForm, tools, toolLink, home: localized(uiLocale, '/'),
-      signedIn: !!principal?.id, canContinue: principal && !principal.id,
+      ...pageContext(uiLocale, !!principal?.id), searchForm, newEntryForm, tools, toolLink,
+      canContinue: principal && !principal.id,
     };
     const { locale, t } = context;
     if (res.locals.throttled) {
@@ -116,7 +116,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     const pageTool = toolPage(root, req.params.tool, req.query.entry);
     if (req.params.tool && !pageTool) return next();
     const translating = pageTool?.tool.kind === 'translation';
-    const entryUrl = (id: string, collection = cid) => localized(locale, browsePage({ cid: collection, eid: id }).path());
+    const entryUrl = (id: string, collection = cid) => collection && context.links.entry(collection, id);
     const destination = search?.path() ?? pageTool?.path ?? localized(locale, browse.path());
     const switchTo = cid && locales.find(tag => tag === req.query.switch);
     if (!prefix || switchTo) {

@@ -3,7 +3,7 @@ import { frequencyParams, frequencyQuery } from './frequency.js';
 import { signParams, signQuery } from './sign-search.js';
 import { wordQuery } from './word-search.js';
 import { fields, isUuid, type Filters } from './collections.js';
-import { locales, type Locale } from './catalogs/v1/index.js';
+import { locales, uiContext, type Locale } from './catalogs/v1/index.js';
 
 type Destination = { locale: Locale | undefined; path: string };
 
@@ -104,6 +104,10 @@ export function protectedPages(locale: Locale) {
       return { upload, file };
     },
   };
+}
+
+export function pageContext(locale: Locale, signedIn: boolean) {
+  return { ...uiContext(locale), signedIn, links: protectedPages(locale), home: localized(locale, '/') };
 }
 
 function protectedReturn(locale: Locale, path: string, intent: Intent) {

@@ -32,3 +32,7 @@
 - `test/web-import.test.js` checks list and job sign-in links, rejects a malformed job link and checks that the resumed job still needs approval before Entries appear. `test/local.test.js` completes the password challenge and separate approval in Chromium with JavaScript disabled.
 
 `npm run check:ticket -- f1e10b9` passed typechecking and all 375 standard tests with no skips. All three optional long import cases passed in the earlier extended run. That run identified two test isolation issues. The media test now checks its own session and the signed-out import link test uses a synthetic job ID independent of any prior session.
+
+After review, `test/admin.test.js` exercises an interrupted recovery selection, checks the localized recovery page with one continuation marker and verifies that a revoked grant still blocks access. `test/login.test.js` verifies that rejection consumes the bound transaction before a replay. Browse and protected views now share the layout context and Entry links.
+
+The final `npm run check:ticket -- f1e10b9` passed typechecking and all 376 standard tests with no skips.
