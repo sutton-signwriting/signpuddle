@@ -6,6 +6,8 @@
 
 **Status:** resolved
 
+**Model used:** `gpt-6.3-astra` (reasoning effort: high, `-p astra` — security-critical local-account authentication, Argon2id, and session invalidation)
+
 **Model tier recommendation:** astra-high
 
 **Spec:** [Standalone mode](../../../docs/spec.md#standalone-mode)
