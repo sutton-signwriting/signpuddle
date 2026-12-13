@@ -1,3 +1,4 @@
+import { bookmarks } from './bookmarks.js';
 import { privateExports } from './private-exports.js';
 import { imports } from './imports.js';
 import { publishMedia, withdrawal } from './media-publication.js';
@@ -40,6 +41,7 @@ export function createApp(db: Pool, env: NodeJS.ProcessEnv, additional: Withdraw
   const sizes = Object.fromEntries(inventory.map(row => [row.symkey, [row.width, row.height]]));
   app.get('/assets/symbols.json', (_req, res) => res.json(sizes));
   const auth = configureAuthentication(db, env);
+  if (auth) app.use(bookmarks(db, auth.registration.origin, !!env.MEDIA_ROOT, env.LEGACY_REDIRECT_STATUS));
   const media = env.MEDIA_ROOT ? new DiskMedia(env.MEDIA_ROOT) : undefined;
   const withdraw = withdrawal(media, additional);
   const publishCollectionMedia = async (cid: string) => {

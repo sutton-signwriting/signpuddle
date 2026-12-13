@@ -65,8 +65,12 @@ export function isDisplayTool(tool: unknown) {
   return tool === displayTools.sign || tool === displayTools.signtext;
 }
 
+export function isEntryTool(tool: unknown) {
+  return isDisplayTool(tool) || tool === 'signmaker' || tool === 'signtext';
+}
+
 export function isTool(tool: unknown) {
-  return isDisplayTool(tool) || tool === 'signmaker' || tool === 'signtext' || isTranslationTool(tool);
+  return isEntryTool(tool) || isTranslationTool(tool);
 }
 
 export function destination(value: unknown) {
@@ -79,7 +83,7 @@ export function destination(value: unknown) {
     if (tool && isUuid(tool[1]) && isTool(tool[2])) {
       if (query === undefined) return { locale, path };
       const entry = /^\?entry=([^?]+)$/.exec(value.slice(path.length));
-      if (isDisplayTool(tool[2]) && entry && isUuid(entry[1])) return { locale, path: value };
+      if (isEntryTool(tool[2]) && entry && isUuid(entry[1])) return { locale, path: value };
       return;
     }
     if (query === undefined) {

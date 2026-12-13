@@ -1,4 +1,5 @@
 export default {
+  missingBookmark: "هذا الرابط غير متاح. تصفح المجموعات أو سجل الدخول للمتابعة.",
   verifiedFiles: 'الملفات التي تم التحقق منها',
   exportStatus: { queued: 'في الانتظار', running: 'قيد المعالجة', succeeded: 'جاهز', failed: 'فشل' },
   exportFailure: { build: 'تعذر إنشاء الملفات.', switch: 'تعذر نشر الملفات.', lease: 'انتهت مهلة المعالجة.' },

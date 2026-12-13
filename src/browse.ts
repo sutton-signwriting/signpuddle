@@ -7,7 +7,7 @@ import { searchSigns, BroadSearch } from './sign-search.js';
 import { rateLimit } from 'express-rate-limit';
 import { searchWords } from './word-search.js';
 import { levels } from './policy.js';
-import { displayTools, isDisplayTool, isTool, isTranslationTool, parseBrowseQuery, browseQuery, searchQuery } from './browse-paths.js';
+import { displayTools, isDisplayTool, isEntryTool, isTool, isTranslationTool, parseBrowseQuery, browseQuery, searchQuery } from './browse-paths.js';
 import type { Challenge } from './auth.js';
 import { AuthorizationRequired, type SessionStore } from './session-store.js';
 import { render, renderDisplay } from './render.js';
@@ -111,7 +111,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     const tool = req.params.tool;
     const translating = isTranslationTool(tool);
     if (tool && !isTool(tool)) return next();
-    const entryQuery = isDisplayTool(tool) && typeof req.query.entry === 'string' && isUuid(req.query.entry)
+    const entryQuery = isEntryTool(tool) && typeof req.query.entry === 'string' && isUuid(req.query.entry)
       ? '?entry=' + req.query.entry : '';
     const destination = collection + (tool ? '/tools/' + tool + entryQuery : search ? '/search' + search.query(page) : eid ? '/entries/' + (isUuid(eid) ? eid : 'missing') : query(page));
     const root = '/' + locale + '/' + collection;
@@ -130,13 +130,16 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     try {
       if (cid && tool) {
         const [item] = (await findCollection(db, cid, 1, principal?.id)).items;
+        const entryId = isEntryTool(tool) ? req.query.entry : undefined;
+        const source = item && typeof entryId === 'string' ? await findEntry(db, cid, entryId, principal?.id) : undefined;
+        if (entryId !== undefined && !source) {
+          return res.status(404).send(templates.render('error.njk', { ...context, message: t.noEntry }));
+        }
         if (isDisplayTool(tool)) {
           const columns = tool === displayTools.signtext;
           const field = columns ? 'signtext' : 'sign';
           res.set('Cache-Control', 'private, no-store');
-          const eid = req.query.entry;
-          const source = item && typeof eid === 'string' ? await findEntry(db, cid, eid, principal?.id) : undefined;
-          if (!item || (eid !== undefined && !source?.[field])) {
+          if (!item || (source && !source[field])) {
             return res.status(404).send(templates.render('error.njk', { ...context, message: t.noEntry }));
           }
           const body = req.method === 'POST' ? req.body ?? {} : {};
@@ -182,7 +185,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         const image = result && !result.invalid ? await render(field, result.fsw, 'svg') : null;
         res.status(status).send(templates.render('tool.njk', {
           ...context, downloads: field === 'sign' && await downloads(item?.id), displayTools, item, root, destination: translating ? collection + '/tools/signtext' : destination,
-          field, result, image: image?.toString('base64'),
+          field, source, result, image: image?.toString('base64'),
           signIn: item && signIn, switches: switches(!item),
         }));
         return;

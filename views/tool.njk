@@ -6,6 +6,7 @@
 {% else %}
 <a href="{{ root }}">{{ item.name }}</a>
 <h1>{{ title }}</h1>
+{% if source %}<a href="{{ root }}/entries/{{ source.id }}">{{ t.entry }}</a>{% endif %}
 {% if downloads.dictionary or downloads.alphabet %}
 <article id="signmaker-feeds" data-collection="{{ item.id }}" hidden>
   {% for feed in ['dictionary','alphabet'] %}{% if downloads[feed] %}
@@ -21,7 +22,7 @@
   <form method="post" action="/{{ locale }}/{{ destination }}">
     <input type="hidden" name="encoding" value="FSW">
     <label class="full">{{ t[field] }} (FSW)
-      <textarea data-compose="{{ field }}" name="value" dir="ltr" maxlength="4096" required>{% if result %}{{ result.fsw or result.value }}{% endif %}</textarea>
+      <textarea data-compose="{{ field }}" name="value" dir="ltr" maxlength="4096" required>{% if result %}{{ result.fsw or result.value }}{% elif source %}{{ source[field] or "" }}{% endif %}</textarea>
     </label>
     <button>{{ t.preview }}</button>
   </form>

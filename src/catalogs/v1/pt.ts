@@ -1,4 +1,5 @@
 export default {
+  missingBookmark: "Este link não está disponível. Explore as coleções ou entre para continuar.",
   verifiedFiles: 'Arquivos verificados',
   exportStatus: { queued: 'Na fila', running: 'Processando', succeeded: 'Pronto', failed: 'Falhou' },
   exportFailure: { build: 'Não foi possível criar os arquivos.', switch: 'Não foi possível publicar os arquivos.', lease: 'O tempo de processamento acabou.' },

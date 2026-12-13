@@ -640,3 +640,38 @@ Run `npm run build && node --test test/legacy-claims.test.js` for the synthetic
 contract. Before activation, agree on transport, key rotation, retries and
 backfill with Login, verify against a Login-owned test source, and record
 end-to-end staging proof for all three claim paths under ticket 24.
+
+## Legacy bookmarks on signbank.org
+
+Apply migration 017 and use the configured web service with its normal
+Collection, Entry, `legacy_ui` and `public_exports` read grants. The
+resolver uses the validated HTTPS `SIGNPUDDLE_ORIGIN` from the login
+configuration. Set up `MEDIA_ROOT` and the public export server before
+routing downloads. Verify the import reconciliation and replacement
+download consumers first. Keep the old job path available for rollback.
+
+Define the upstream in nginx's http block using the production service's
+loopback port, for example
+
+```nginx
+upstream signpuddle_bookmarks { server 127.0.0.1:3000; }
+```
+
+Include [bookmarks.conf](deploy/nginx/bookmarks.conf) inside the
+signbank.org server before generic PHP locations. Check for conflicting
+prefix locations and rewrites. Run `nginx -t` and rehearse on an isolated
+host with synthetic links before activating the include. Disable query
+logging at any outer proxy. Remove the include and restore the previous
+routing to roll back.
+
+The default `LEGACY_REDIRECT_STATUS=302` sends no-store. Only set
+`LEGACY_REDIRECT_STATUS=301` and restart after successful burn-in and
+recorded cutover approval. Keep permanent destinations working even
+after rollback because browsers may cache them.
+
+Search bookmarks accept one of `word`, `search` or `q` on `searchword.php`
+with optional `mode=exact|prefix|contains`, or `query` or `q` on
+`searchquery.php` for FSW queries. Both require `sgn`. Omitting the term
+opens the corresponding search form. Verify these parameter names against
+the read-only PHP forms before cutover. Unknown parameters, repeated keys
+and ambiguous Entry numbers lead to a localized recovery page.

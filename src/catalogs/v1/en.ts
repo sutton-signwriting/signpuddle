@@ -1,4 +1,5 @@
 export default {
+  missingBookmark: "This bookmark is unavailable. Browse Collections or sign in to continue.",
   verifiedFiles: 'Files verified',
   exportStatus: { queued: 'Queued', running: 'Processing', succeeded: 'Ready', failed: 'Failed' },
   exportFailure: { build: 'Could not build the files.', switch: 'Could not publish the files.', lease: 'The worker timed out.' },

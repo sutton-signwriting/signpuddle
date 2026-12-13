@@ -1,0 +1,186 @@
+import { grantWebAccess } from '../support/login.js';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { before, test } from 'node:test';
+import { Pool } from 'pg';
+import { createApp } from '../dist/app.js';
+import { docker, startDatabase } from '../support/service.js';
+
+const origin = 'https://puddle.example';
+const cid = '00000000-0000-4000-8000-000000000001';
+const eid = '10000000-0000-4000-8000-000000000001';
+const collection = '/en/collections/' + cid;
+let owner, db, base, root;
+
+async function listen(t, server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  return 'http://127.0.0.1:' + server.address().port;
+}
+
+function app(status) {
+  return createApp(db, { AUTH_MODE: 'local', SIGNPUDDLE_ORIGIN: origin,
+    MEDIA_ROOT: root, LEGACY_REDIRECT_STATUS: status });
+}
+
+before(async t => {
+  root = await mkdtemp(join(tmpdir(), 'bookmarks-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { ownerUrl, webUrl } = await startDatabase(t);
+  execFileSync(process.execPath, ['dist/migrate.js'], { env: { DATABASE_URL: ownerUrl } });
+  owner = new Pool({ connectionString: ownerUrl });
+  db = new Pool({ connectionString: webUrl });
+  for (const pool of [db, owner]) pool.on('error', () => {});
+  await grantWebAccess(owner);
+  t.after(() => Promise.all([owner.end(), db.end()]));
+  await owner.query(await readFile('db/demo.sql', 'utf8'));
+  await owner.query('GRANT SELECT ON legacy_ui TO health_probe');
+  await owner.query("INSERT INTO alphabet_mappings VALUES ($1,'f',1,$2)", [cid, eid]);
+  const { exportWorker } = await import('../dist/export-worker.js');
+  const work = exportWorker(db, root);
+  assert.equal(await work(), true);
+  assert.equal(await work(), true);
+  base = await listen(t, createServer(app()));
+});
+
+test('a legacy UI selects the localized browse page on the configured origin', async () => {
+  const response = await fetch(base + '/sp20/?ui=7', { redirect: 'manual' });
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), origin + '/pt-BR/');
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+});
+
+test('only an unambiguous live public Entry resolves', async () => {
+  const get = path => fetch(base + '/sp20/' + path, { redirect: 'manual' });
+  const entry = origin + collection + '/entries/' + eid;
+  assert.equal((await get('doc.php?sid=1')).headers.get('location'), entry);
+  await owner.query(`INSERT INTO entries(collection_id, legacy_sid, sign)
+    SELECT id,1,'AS10011L520x520S10000490x490' FROM collections WHERE legacy_sgn=44`);
+  try {
+    assert.equal((await get('canvas.php?sgn=42&sid=1')).headers.get('location'), entry);
+    let missing;
+    for (const path of ['doc.php?sid=999', 'doc.php?sid=1', 'canvas.php?sgn=44&sid=1',
+      'doc.php?sgn=43&sid=1', 'canvas.php?sgn=42', '?sgn=44', '?sgn=45', '?sgn=46',
+      '?sgn=42&sgn=42', '?ui=7&ui=7', '?sgn=0', '?sgn=042', '?sgn=2147483648', '?ui=-2',
+      '?sgn=42&action=delete', 'save.php?sgn=42', 'index.php?url=https://example.org']) {
+      const response = await get(path);
+      assert.equal(response.status, 404, path);
+      const html = await response.text();
+      missing ??= html;
+      assert.equal(html, missing);
+    }
+    assert.ok(missing.includes(origin + '/auth/sign-in') && missing.includes(origin + '/en/'));
+    assert.match(await (await get('?ui=7&sgn=44')).text(), /lang="pt-BR"/);
+  } finally {
+    await owner.query('DELETE FROM entries WHERE id<>$1', [eid]);
+  }
+});
+
+test('search bookmarks preserve validated terms and reject conflicting filters', async () => {
+  const get = path => fetch(base + '/sp20/search' + path, { redirect: 'manual' });
+  const word = await get('word.php?sgn=42&word=Flor+%26+Sol&mode=prefix');
+  assert.equal(word.headers.get('location'), origin + collection + '/search?q=Flor+%26+Sol&mode=prefix');
+  for (const path of ['word.php?sgn=42&word=a&q=b', 'word.php?sgn=42&word=a&mode=bad',
+    'word.php?sgn=42&word=%FF', 'query.php?sgn=42&query=bad', 'word.php?sgn=42&sid=1',
+    'word.php?word=Flor', 'word.php?sgn=42&q=one&q=two']) {
+    assert.equal((await get(path)).status, 404, path);
+  }
+});
+
+test('a tool bookmark opens the selected Entry in the public preview form', async () => {
+  for (const [tool, value] of [['signmaker', 'AS10011L520x520S10000490x490'], ['signtext', 'L520x520S10000490x490 R520x520S10011490x490 S38700463x496']]) {
+    const response = await fetch(base + '/sp20/' + tool + '.php?sid=1', { redirect: 'manual' });
+    const path = collection + '/tools/' + tool + '?entry=' + eid;
+    assert.equal(response.headers.get('location'), origin + path);
+    const html = await (await fetch(base + path)).text();
+    assert.ok(html.includes('>' + value + '</textarea>'));
+    assert.ok(html.includes('/pt-BR/' + path.slice(4)));
+    assert.equal((await fetch(base + path.replace(cid, cid.slice(0,-1) + '2'))).status, 404);
+  }
+});
+
+test('only published feeds redirect', async () => {
+  const feed = name => fetch(base + '/sp20/' + name + '.php?sgn=42', { redirect: 'manual' });
+  assert.equal((await fetch(base + '/sp20/dictionary.php?sgn=43', { redirect: 'manual' })).status, 404);
+  for (const name of ['dictionary', 'alphabet']) {
+    assert.equal((await feed(name)).headers.get('location'), origin + '/exports/' + cid + '/' + name + '.json');
+  }
+});
+
+async function proxy(t, upstream) {
+  const reservation = createServer();
+  const address = await listen(t, reservation);
+  reservation.close();
+  const conf = join(root, new URL(address).port + '.conf');
+  await writeFile(conf, `upstream signpuddle_bookmarks { server ${new URL(upstream).host}; }
+    server {
+      listen ${new URL(address).host};
+      include /etc/nginx/puddle/bookmarks.conf;
+      include /etc/nginx/puddle/exports.conf;
+      location / { return 418; }
+    }`);
+  const id = await docker('run', '-d', '--network=host',
+    '-v', conf + ':/etc/nginx/conf.d/default.conf:ro',
+    '-v', join(process.cwd(), 'deploy/nginx') + ':/etc/nginx/puddle:ro',
+    '-v', join(root, 'exports') + ':/var/lib/signpuddle/exports:ro', 'nginx:1.28-alpine');
+  t.after(() => docker('rm', '-f', id));
+  await docker('exec', id, 'nginx', '-t');
+  return address;
+}
+
+for (const status of [302, 301]) test('nginx bookmark matrix with ' + status, async t => {
+  const upstream = await listen(t, createServer(app(String(status))));
+  const edge = await proxy(t, upstream);
+  const entry = collection + '/entries/' + eid;
+  const links = [
+    ['', '/en/'], ['index.php?sgn=42&ui=999', collection],
+    ['canvas.php?ui=7&sgn=42&sid=1', '/pt-BR' + entry.slice(3)], ['doc.php?sid=1', entry],
+    ['searchword.php?sgn=42&search=Flor', collection + '/search?q=Flor&mode=exact'],
+    ['searchquery.php?sgn=42&query=QS100uu', collection + '/search?type=query&q=QS100uu'],
+    ['signmaker.php?sgn=42', collection + '/tools/signmaker'],
+    ['signtext.php?sgn=42&sid=1', collection + '/tools/signtext?entry=' + eid],
+    ['dictionary.php?sgn=42', '/exports/' + cid + '/dictionary.json'],
+    ['alphabet.php?sgn=42', '/exports/' + cid + '/alphabet.json'],
+  ];
+  for (const prefix of ['sp20', 'signpuddle2.0', 'SignPuddle2.0', 'signpuddle1.6', 'SignPuddle1.6']) {
+    for (const [link, path] of links) {
+      for (const method of ['GET', 'HEAD']) {
+        const response = await fetch(edge + '/' + prefix + '/' + link, {
+          method, redirect: 'manual', headers: { 'X-Forwarded-Host': 'foreign.example' },
+        });
+        assert.equal(response.status, status, link);
+        assert.equal(response.headers.get('location'), origin + path);
+        if (status === 302) assert.equal(response.headers.get('cache-control'), 'no-store');
+        if (method === 'HEAD') assert.equal(await response.text(), '');
+      }
+      const target = await fetch((path.startsWith('/exports/') ? edge : upstream) + path, { redirect: 'manual' });
+      assert.equal(target.status, 200, path);
+      await target.text();
+    }
+  }
+  for (const path of ['/sp20', '/Sp20/', '/signPuddle2.0/', '/sp20x/', '/other/']) {
+    assert.equal((await fetch(edge + path)).status, 418);
+  }
+  const collision = await owner.query(`INSERT INTO entries(collection_id, legacy_sid, sign)
+    SELECT id,1,'AS10011L520x520S10000490x490' FROM collections WHERE legacy_sgn=43 RETURNING id`);
+  try {
+    const get = query => fetch(edge + '/sp20/doc.php?' + query, { redirect: 'manual' });
+    assert.equal((await get('sid=1')).status, 404);
+    assert.equal((await get('sid=1&sgn=42')).status, status);
+    await owner.query('UPDATE entries SET deleted_at=now() WHERE id=$1', [collision.rows[0].id]);
+    assert.equal((await get('sid=1')).status, 404);
+    assert.equal((await get('sid=1&sgn=43')).status, 404);
+  } finally {
+    await owner.query('DELETE FROM entries WHERE id=$1', [collision.rows[0].id]);
+  }
+  assert.equal((await fetch(edge + '/sp20/', { method: 'POST' })).status, 405);
+  for (const path of ['?sgn=44', 'doc.php?sid=1&sid=1', 'Canvas.php?sid=1', 'delete.php?sid=1']) {
+    assert.equal((await fetch(edge + '/sp20/' + path)).status, 404);
+  }
+});
