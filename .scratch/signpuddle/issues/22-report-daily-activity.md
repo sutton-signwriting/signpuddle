@@ -6,6 +6,8 @@
 
 **Status:** resolved
 
+**Model used:** `gpt-6.3-astra` (reasoning effort: medium, default profile)
+
 **Model tier recommendation:** default
 
 **Spec:** [Activity Telemetry](../../../docs/spec.md#activity-telemetry)
