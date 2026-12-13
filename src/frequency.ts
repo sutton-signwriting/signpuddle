@@ -31,28 +31,14 @@ function choiceLabel(level: Level, code: string) {
   return level === 'fill' || level === 'rotation' ? code.slice(-1) : code;
 }
 
-export function frequencyQuery(params: Record<string, unknown>, original: (page: number) => string, submitted: boolean) {
+export function frequencyQuery(params: Record<string, unknown>, submitted: boolean) {
   const level = levels.find(value => value === params.frequency);
   const source = params.returnPage ?? '1';
   const focus = parseFocus(params.focus);
   const invalid = !level ? frequencyParams.some(key => params[key] !== undefined)
     : !submitted || typeof source !== 'string' || !/^[1-9]\d{0,7}$/.test(source) || (params.focus !== undefined && !focus);
-  function link(view: Level, selection?: string, page = 1) {
-    const values = new URLSearchParams(original(page));
-    values.set('frequency', view);
-    values.set('returnPage', String(level ? source : params.page ?? 1));
-    if (selection) values.set('focus', selection);
-    return '?' + values;
-  }
   const choice = focus ? hierarchy.at(focus.path.length) : level;
-  const select = (part: string, key: string) => link(level ?? 'base', part + '.' + key);
-  const crumbs = focus?.path.map(step => ({ ...step, href: select(focus.part, step.key) })) ?? [];
-  return {
-    level, focus, choice, select, crumbs, invalid, back: original(Number(source)),
-    group: link('group'), base: link('base'), symbol: link('symbol'),
-    clear: level && link(level), remove: crumbs.at(-2)?.href,
-    query: level ? (page: number) => link(level, focus && focus.part + '.' + focus.key, page) : original,
-  };
+  return { level, focus, choice, invalid, source: Number(source) };
 }
 
 export type Frequency = ReturnType<typeof frequencyQuery>;
@@ -98,7 +84,7 @@ export async function frequencyPage(client: PoolClient, matches: string, values:
     FROM visible WHERE id=$2`, values);
   if (!result) return;
   const counts = result.counts.map(row => ({
-    ...row, href: frequency.select(row.part, row.code),
+    ...row,
     label: choice && choiceLabel(choice, row.code),
   }));
   return { ...result, counts, hasNext: page * pageSize < result.total };

@@ -78,7 +78,7 @@ test('literal matches agree with a reference scan across modes and pages', async
       assert.doesNotMatch(await page.locator('main').innerText(), /unrelated|outside|deleted/);
       actual.push(...await links.evaluateAll(nodes => nodes.map(a => a.pathname.split('/').pop())));
       const next = page.locator('[rel=next]');
-      url = await next.count() ? collection + '/search' + await next.getAttribute('href') : null;
+      url = await next.count() ? await next.getAttribute('href') : null;
       assert.ok(actual.length <= expected.length);
     } while (url);
     assert.deepEqual(actual, expected);
@@ -273,6 +273,7 @@ test('structural search preserves sequence separators and options across pages',
   assert.ok(await page.getByLabel('Sequence').isChecked());
   assert.ok(await page.getByLabel('Locations').isChecked());
   const original = page.url();
+  assert.equal(original, origin + collection + '/search?type=sign&q=' + sign + '&mode=structural&sequence=1&locations=1&page=2');
   await page.getByRole('link', { name: 'Symbol frequency' }).click();
   const counts = () => page.locator('tbody tr').allInnerTexts();
   assert.deepEqual(await counts(), ['Spatial\tS100\t13\t13', 'Sequence\tS100\t13\t13']);
@@ -280,6 +281,12 @@ test('structural search preserves sequence separators and options across pages',
   await page.locator('tbody tr').first().getByRole('link').click();
   await page.locator('[rel=next]').click();
   assert.equal(await page.locator('main li').count(), 1);
+  await page.locator('[hreflang="pt-BR"]').click();
+  assert.equal(page.url(), original.replace('/en/', '/pt-BR/') + '&frequency=base&returnPage=2&focus=spatial.S100');
+  assert.equal(await page.locator('[name=q]').inputValue(), sign);
+  assert.equal(await page.locator('[name=mode]').inputValue(), 'structural');
+  assert.ok(await page.locator('[name=sequence]').isChecked());
+  await page.locator('[hreflang="en"]').click();
   await page.getByRole('link', { name: 'Back to search results' }).click();
   assert.equal(page.url(), original);
   await owner.query("UPDATE entries SET sign='M550x550S10011490x490' WHERE id=$1", [rows[0].id]);
@@ -375,4 +382,15 @@ test('complete symbol pages preserve symbol options and narrow by part', async t
   assert.match(await page.locator('main li').innerText(), /Flower/);
   await page.getByRole('link', { name: 'Back to search results' }).click();
   assert.equal(page.url(), original);
+});
+
+test('unprefixed searches redirect to canonical forms and results in the negotiated locale', async () => {
+  const path = collection.slice(3) + '/search';
+  for (const suffix of ['', '?type=sign', '?type=symbol', '?type=query', '?q=A%2B%26&mode=exact&page=2']) {
+    const response = await fetch(origin + path + suffix + (suffix ? '&' : '?') + 'token=private', {
+      redirect: 'manual', headers: { 'accept-language': 'pt-BR', 'x-forwarded-for': '192.0.2.48' },
+    });
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get('location'), '/pt-BR' + path + suffix);
+  }
 });

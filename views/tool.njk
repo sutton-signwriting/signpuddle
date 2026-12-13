@@ -38,7 +38,7 @@
         <button>{{ t[tool] }}</button>
       </form>
       {% if field == "sign" %}
-      <form method="post" action="{{ root }}/search?type=sign">
+      <form method="post" action="{{ searchForm(root, 'sign') }}">
         <input type="hidden" name="value" value="{{ result.fsw }}">
         <button>{{ t.signSearch }}</button>
       </form>

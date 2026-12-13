@@ -5,7 +5,7 @@
   {% else %}
   <a href="{{ root }}"><bdi>{{ result.name }}</bdi></a>
   <h1>{{ t[search.type + "Search"] }}</h1>
-  <form method="get">
+  <form method="get" action="{{ searchForm(root) }}">
     {% if search.type == "symbol" %}
     <input type="hidden" name="type" value="symbol">
     <label>{{ t.base }} <input name="q" dir="ltr" value="{{ search.q }}" placeholder="100" required maxlength="4"></label>

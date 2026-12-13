@@ -1,8 +1,20 @@
 import { frequencyPage, type Frequency } from './frequency.js';
 import { pageSize, searchSnapshot } from './search-db.js';
 import type { Pool } from 'pg';
-import type { WordSearch } from './browse-paths.js';
+import { caseFold } from 'unicode-case-folding';
 import { isUuid, readScope } from './collections.js';
+
+const modes = ['exact', 'prefix', 'contains'] as const;
+type WordSearch = { key: string; mode: typeof modes[number] };
+
+export function wordQuery(params: Record<string, unknown>) {
+  const q = typeof params.q === 'string' && params.q.length <= 256 ? params.q : '';
+  const key = caseFold(q.normalize('NFC').replace(/^[\s\u0085]+|[\s\u0085]+$/gu, ''));
+  const mode = modes.find(value => value === params.mode) ?? 'exact';
+  const invalid = (params.mode !== undefined && params.mode !== mode)
+    || (params.q !== undefined ? !key || /\p{Cc}/u.test(q.replaceAll('\t', '')) : params.page !== undefined || params.mode !== undefined);
+  return { type: 'word' as const, submitted: !!key, q, key, mode, modes, invalid };
+}
 
 type Result = { name: string; total: number; items: { id: string; terms: string[] }[] };
 

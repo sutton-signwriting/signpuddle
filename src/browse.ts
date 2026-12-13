@@ -8,7 +8,7 @@ import { searchSigns, BroadSearch } from './sign-search.js';
 import { rateLimit } from 'express-rate-limit';
 import { searchWords } from './word-search.js';
 import { levels } from './policy.js';
-import { displayTools, isDisplayTool, isEntryTool, isTool, isTranslationTool, browsePage, supportedLocale, localized, switchLocale, signInLink, searchQuery } from './browse-paths.js';
+import { displayTools, isDisplayTool, isEntryTool, isTool, isTranslationTool, browsePage, supportedLocale, localized, switchLocale, signInLink, searchPage, searchForm } from './browse-paths.js';
 import type { Challenge } from './auth.js';
 import { AuthorizationRequired, type SessionStore } from './session-store.js';
 import { render, renderDisplay } from './render.js';
@@ -84,7 +84,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     }
     const uiLocale = prefix ?? mapped ?? principal?.locale ?? fallback;
     const context = {
-      ...uiContext(uiLocale), home: localized(uiLocale, '/'),
+      ...uiContext(uiLocale), searchForm, home: localized(uiLocale, '/'),
       signedIn: !!principal?.id, canContinue: principal && !principal.id,
     };
     const { locale, t } = context;
@@ -98,7 +98,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     }
     const transfer = res.locals.search && req.method === 'POST'
       ? preview({ field: 'sign', encoding: 'FSW', value: req.body?.value }) : null;
-    const search = res.locals.search ? searchQuery(transfer ? { type: 'sign' } : req.query) : null;
+    const search = res.locals.search && cid ? searchPage(cid, transfer ? { type: 'sign' } : req.query, locale) : null;
     if (transfer && search) {
       if (transfer.invalid) search.invalid = true;
       else search.q = transfer.fsw;
@@ -115,13 +115,13 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     const entryQuery = isEntryTool(tool) && typeof req.query.entry === 'string' && isUuid(req.query.entry)
       ? '?entry=' + req.query.entry : '';
     const route = tool ? browse.root + '/tools/' + tool + entryQuery
-      : search ? browse.root + '/search' + search.query(page) : browse.path();
+      : browse.path();
     const entryUrl = (id: string) => localized(locale, browsePage({ cid, eid: id }).path());
     const root = localized(locale, browse.root);
-    const destination = localized(locale, route);
+    const destination = search ? search.path() : localized(locale, route);
     const switchTo = cid && locales.find(tag => tag === req.query.switch);
     if (!prefix || switchTo) {
-      res.vary('Accept-Language').redirect(localized(switchTo || locale, route));
+      res.vary('Accept-Language').redirect(switchTo ? switchLocale({ locale, path: destination }, switchTo) : destination);
       return;
     }
     const signIn = sessions && !principal?.id ? signInLink(destination) : null;
@@ -200,8 +200,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
           : await searchSigns(db, cid, search, page, principal?.id);
         res.status(result ? 200 : 404).send(templates.render('search.njk', {
           ...context, search, result, root, entryUrl, signIn: result && signIn, switches: switches(!result),
-          previous: page > 1 ? search.query(page - 1) : null,
-          next: result?.hasNext ? search.query(page + 1) : null,
+          previous: page > 1 ? search.path(page - 1) : null,
+          next: result?.hasNext ? search.path(page + 1) : null,
         }));
         return;
       }

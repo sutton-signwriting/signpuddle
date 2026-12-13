@@ -20,7 +20,7 @@
   <p dir="ltr"><code></code></p>
   <p role="alert"></p>
   <div class="actions"><button data-accept>{{ t.accept }}</button><button data-cancel>{{ t.cancel }}</button>
-    <form method="post" action="{{ root }}/search?type=sign" target="_blank" rel="noopener">
+    <form method="post" action="{{ searchForm(root, 'sign') }}" target="_blank" rel="noopener">
       <input type="hidden" name="value">
       <button>{{ t.signSearch }}</button>
     </form>

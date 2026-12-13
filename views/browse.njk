@@ -54,10 +54,9 @@
     <a href="{{ item.url }}/tools/fingerspell">{{ t.fingerspell }}</a>
     <a href="{{ item.url }}/tools/columnmaker">{{ t.columnmaker }}</a>
     <a href="{{ item.url }}/tools/customize">{{ t.customize }}</a></p>
-  <p><a href="{{ item.url }}/search">{{ t.wordSearch }}</a>
-    <a href="{{ item.url }}/search?type=symbol">{{ t.symbolSearch }}</a>
-    <a href="{{ item.url }}/search?type=sign">{{ t.signSearch }}</a>
-    <a href="{{ item.url }}/search?type=query">{{ t.querySearch }}</a></p>
+  <p>{% for type in ['word', 'symbol', 'sign', 'query'] %}
+    <a href="{{ searchForm(item.url, type) }}">{{ t[type + 'Search'] }}</a>
+  {% endfor %}</p>
   <h2>{{ t.entries }} ({{ item.entry_count }})</h2>
   <ul>
     {% for row in item.entries %}

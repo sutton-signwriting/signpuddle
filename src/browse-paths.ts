@@ -1,6 +1,6 @@
 import { frequencyParams, frequencyQuery } from './frequency.js';
 import { signParams, signQuery } from './sign-search.js';
-import { caseFold } from 'unicode-case-folding';
+import { wordQuery } from './word-search.js';
 import { fields, isUuid, type Filters } from './collections.js';
 import { locales, type Locale } from './catalogs/v1/index.js';
 
@@ -70,29 +70,50 @@ function browseQuery(filters: Filters, page: number) {
   return params.size ? '?' + params : '';
 }
 
-const modes = ['exact', 'prefix', 'contains'] as const;
-export type WordSearch = { key: string; mode: typeof modes[number] };
-
-export function searchQuery(params: Record<string, unknown>) {
-  const search = originalSearch(params);
-  const frequency = frequencyQuery(params, search.query, search.submitted);
-  return { ...search, frequency, query: frequency.query, invalid: search.invalid || frequency.invalid };
+export function searchForm(root: string, type: 'word' | 'sign' | 'symbol' | 'query' = 'word') {
+  return root + '/search' + (type === 'word' ? '' : '?type=' + type);
 }
 
-function originalSearch(params: Record<string, unknown>) {
-  if (params.type !== undefined) return signQuery(params);
-  const q = typeof params.q === 'string' && params.q.length <= 256 ? params.q : '';
-  const key = caseFold(q.normalize('NFC').replace(/^[\s\u0085]+|[\s\u0085]+$/gu, ''));
-  const mode = modes.find(value => value === params.mode) ?? 'exact';
-  const invalid = (params.mode !== undefined && params.mode !== mode)
-    || (params.q !== undefined ? !key || q.includes('\0') : params.page !== undefined || params.mode !== undefined);
-  function query(page: number) {
-    if (!q) return '';
-    const values = new URLSearchParams({ q, mode });
-    if (page > 1) values.set('page', String(page));
-    return '?' + values;
+export function searchPage(cid: string, params: Record<string, unknown>, locale?: Locale) {
+  const { root } = browsePage({ cid });
+  const base = searchForm(locale ? localized(locale, root) : root);
+  const search = searchQuery(params, base);
+  return { ...search, path: search.query };
+}
+
+export function searchQuery(params: Record<string, unknown>, base = '') {
+  const search = params.type === undefined ? wordQuery(params) : signQuery(params);
+  const allowed = search.type === 'word' ? ['q', 'mode'] : search.allowed;
+  const unexpected = signParams.some(key => params[key] !== undefined && !allowed.includes(key));
+  const paging = parseBrowseQuery({ page: params.page });
+  const state = frequencyQuery(params, search.submitted);
+  const invalid = unexpected || paging.invalid || search.invalid || state.invalid;
+  const { level, focus, source } = state;
+  const criteria = new URLSearchParams();
+  if (!invalid) {
+    for (const key of allowed) if (typeof params[key] === 'string') criteria.set(key, params[key]);
+    if (search.type === 'word' && search.submitted) criteria.set('mode', search.mode);
   }
-  return { type: 'word' as const, submitted: !!key, q, key, mode, modes, invalid, query };
+  function link(page: number, view?: typeof level, selection?: string) {
+    if (!criteria.size) return base;
+    const values = new URLSearchParams(criteria);
+    if (page > 1) values.set('page', String(page));
+    if (view) {
+      values.set('frequency', view);
+      values.set('returnPage', String(level ? source : paging.page));
+      if (selection) values.set('focus', selection);
+    }
+    return base + '?' + values;
+  }
+  const select = (part: string, key: string) => link(1, level, part + '.' + key);
+  const crumbs = focus?.path.map(step => ({ ...step, href: select(focus.part, step.key) })) ?? [];
+  const frequency = {
+    ...state, select, crumbs, back: link(source),
+    group: link(1, 'group'), base: link(1, 'base'), symbol: link(1, 'symbol'),
+    clear: level && link(1, level), remove: crumbs.at(-2)?.href,
+  };
+  const query = (page = paging.page) => link(page, level, focus && focus.part + '.' + focus.key);
+  return { ...search, frequency, query, invalid };
 }
 
 export function isTranslationTool(tool: unknown): tool is 'translate' | 'fingerspell' {
@@ -145,6 +166,10 @@ export function destination(value: unknown = '/'): Destination | undefined {
 
   const allowed = new Set<string>(search ? [...signParams, ...frequencyParams, 'page']
     : browseKeys(cid, eid));
+  // URLSearchParams silently replaces malformed UTF-8 and accepts stray percent signs.
+  if (query) {
+    try { decodeURIComponent(query); } catch { return; }
+  }
   const params = new URLSearchParams(query);
   for (const [key, data] of params) {
     // A tab can separate words in search text. Other controls never belong in returns.
@@ -152,13 +177,13 @@ export function destination(value: unknown = '/'): Destination | undefined {
     if (!allowed.delete(key) || /\p{Cc}/u.test(checked)) return;
   }
   const values = Object.fromEntries(params);
+  if (search) {
+    const parsed = searchPage(search[1], values, locale);
+    if (parsed.invalid) return;
+    return { locale, path: parsed.path() };
+  }
   const browse = browsePage({ cid, eid, params: values });
   if (browse.invalid) return;
-  if (search) {
-    const parsed = searchQuery(values);
-    if (parsed.invalid) return;
-    return { locale, path: path + parsed.query(browse.page) };
-  }
   const target = { locale: undefined, path: browse.path() };
   return locale ? { locale, path: switchLocale(target, locale) } : target;
 }

@@ -1,4 +1,4 @@
-import { isTranslationTool } from './browse-paths.js';
+import { isTranslationTool, searchForm } from './browse-paths.js';
 import { passage, translation } from './translation.js';
 import { Router, urlencoded } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -173,7 +173,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         }
       }
       res.status(invalid ? 422 : 200).send(templates.render('writer.njk', {
-        ...context, ...editor, root: collection, path, limits, csrf, signedIn: true, cancel, eid, images, preview, transfer, invalid,
+        ...context, ...editor, searchForm, root: collection, path, limits, csrf, signedIn: true, cancel, eid, images, preview, transfer, invalid,
       }));
     } catch (error) {
       if (actor && error instanceof ConfirmationRequired) return start(res, path, 'step-up', actor.sessionId);

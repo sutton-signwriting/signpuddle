@@ -514,3 +514,27 @@ test('an unprefixed local return uses the browser language at sign-in', async ()
   assert.equal(result.status, 303);
   assert.equal(result.headers.get('location'), '/pt-BR/?country=BR');
 });
+
+test('local sign-in restores a full Unicode search and its frequency focus without JavaScript', async t => {
+  assert.equal(cli(['create', 'SearchReader'], password), 0);
+  const { rows: [{ id }] } = await owner.query(`INSERT INTO collections
+    (name,kind,icon,language,country,public_level,published)
+    VALUES ('Search','dictionary','📘','Libras','BR',1,true) RETURNING id`);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
+  page.setDefaultTimeout(3000);
+  const results = '/en/collections/' + id + '/search?q=' + '%E6%9C%A8'.repeat(256) + '&mode=contains&page=2';
+  const path = results.replace('page=2', 'page=3&frequency=group&returnPage=2&focus=sequence.S10011');
+  await page.goto(origin + path + '&token=private');
+  await page.locator('a[href^="/auth/sign-in"]').click();
+  assert.equal(await page.locator('[name=returnTo]').inputValue(), path);
+  await page.fill('[name=username]', 'SearchReader');
+  await page.fill('[name=password]', password);
+  await page.locator('form button').click();
+  assert.equal(page.url(), origin + path);
+  assert.equal(await page.getByLabel('Word').inputValue(), '木'.repeat(256));
+  assert.equal(await page.getByLabel('Match').inputValue(), 'contains');
+  await page.getByRole('link', { name: 'Back to search results' }).click();
+  assert.equal(page.url(), origin + results);
+});

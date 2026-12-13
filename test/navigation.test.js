@@ -55,3 +55,80 @@ test('browse rejects backslashes before linking and encoded tabs stay in search 
   assert.deepEqual(navigation.destination(path), { locale: 'pt', path });
   assert.equal(navigation.destination(collection + '/search?q=a%0D%0Ab'), undefined);
 });
+
+const search = collection + '/search';
+
+function checkSearch(params, suffix) {
+  const page = navigation.searchPage(cid, params);
+  assert.equal(page.invalid, false);
+  const path = search + suffix;
+  assert.equal(page.path(), path);
+  const target = navigation.destination(path);
+  assert.deepEqual(target, { locale: undefined, path });
+  const localized = navigation.resolveDestination(target, 'pt-BR');
+  assert.equal(localized, '/pt-BR' + path);
+  const link = new URL(navigation.signInLink(localized), 'https://example.org');
+  const restored = navigation.destination(link.searchParams.get('returnTo'));
+  assert.equal(navigation.resolveDestination(restored, 'en'), localized);
+  assert.equal(navigation.switchLocale(restored, 'ar'), '/ar' + path);
+  return page;
+}
+
+test('word destinations retain original Unicode and literal punctuation through sign-in', () => {
+  checkSearch({ q: '木'.repeat(256), mode: 'contains', page: '2', token: 'private' },
+    '?q=' + '%E6%9C%A8'.repeat(256) + '&mode=contains&page=2');
+  checkSearch({ q: ' A\u0301 +&=?#%/\\', mode: 'prefix' }, '?q=+A%CC%81+%2B%26%3D%3F%23%25%2F%5C&mode=prefix');
+  checkSearch({ q: 'Straße' }, '?q=Stra%C3%9Fe&mode=exact');
+});
+
+const sign = 'AS10011S00000L520x520S10000490x490';
+test('empty forms and submitted searches preserve only options for the selected mode', () => {
+  checkSearch({}, '');
+  for (const type of ['symbol', 'sign', 'query']) checkSearch({ type }, '?type=' + type);
+  checkSearch({ type: 'symbol', q: '100', fill: '1', rotation: '1', part: 'sequence', page: '2' },
+    '?type=symbol&q=100&fill=1&rotation=1&part=sequence&page=2');
+  checkSearch({ type: 'sign', q: sign, mode: 'exact' }, '?type=sign&q=' + sign + '&mode=exact');
+  checkSearch({ type: 'sign', q: sign, mode: 'structural', sequence: '1', variants: '1', locations: '1' },
+    '?type=sign&q=' + sign + '&mode=structural&sequence=1&variants=1&locations=1');
+  checkSearch({ type: 'query', q: 'QS100uu490x490V5' }, '?type=query&q=QS100uu490x490V5');
+});
+
+test('invalid or unrelated search values cannot become sign-in returns', () => {
+  for (const query of [
+    'q=a&fill=1', 'sequence=1', 'q=a&mode=structural', 'q=a&q=b', 'q=a&token=private',
+    'q=' + 'a'.repeat(257), 'q=%xx', 'q=%C0%80', 'type=symbol&q=100&mode=exact',
+    'type=sign&q=' + sign + '&variants=0', 'type=sign&q=' + sign + '&mode=contains',
+    'type=query&q=QS100uuJUNK', 'type=query&q=QS100uu&part=any', 'type=sign&page=2',
+    'q=a&frequency=base&focus=sequence.G101', 'q=a&frequency=group&returnPage=0',
+    'q=a&frequency=base&returnPage=2&returnPage=3', 'q=a&returnPage=2',
+  ]) assert.equal(navigation.destination(search + '?' + query), undefined, query);
+  assert.equal(navigation.searchPage(cid, { q: 'a\rb' }).invalid, true);
+});
+
+test('frequency paging and drilldown retain the original results page', () => {
+  const original = '?q=Flo&mode=prefix';
+  const view = '&frequency=group&returnPage=2';
+  const start = checkSearch({ q: 'Flo', mode: 'prefix', page: '2' }, original + '&page=2');
+  assert.equal(start.frequency.group, search + original + view);
+  for (const part of ['spatial', 'sequence']) {
+    const focus = part + '.S10011';
+    const report = checkSearch({ q: 'Flo', mode: 'prefix', frequency: 'group', returnPage: '2', page: '3', focus },
+      original + '&page=3' + view + '&focus=' + focus);
+    const links = report.frequency;
+    const clear = search + original + view;
+    assert.equal(report.path(1), clear + '&focus=' + focus);
+    assert.deepEqual(links.crumbs.map(step => step.href),
+      ['G100', 'S100', 'S1001', 'S10011'].map(key => clear + '&focus=' + part + '.' + key));
+    assert.equal(links.remove, clear + '&focus=' + part + '.S1001');
+    assert.equal(links.clear, clear);
+    assert.equal(links.back, search + original + '&page=2');
+  }
+});
+
+test('invalid submissions cannot supply values to generated search links', () => {
+  const page = navigation.searchPage(cid, { q: 'private', frequency: 'base', returnPage: 'bad' });
+  assert.equal(page.invalid, true);
+  assert.equal(page.path(), search);
+  assert.equal(page.frequency.back, search);
+  assert.equal(page.frequency.group, search);
+});

@@ -70,16 +70,9 @@ export function signQuery(params: Record<string, unknown>) {
   const submitted = params.q !== undefined;
   const pattern = submitted ? parsers[type](q, params) : undefined;
   const allowed = submitted ? ['type', 'q', ...optionNames[type]] : ['type'];
-  const invalid = params.type !== type || (submitted ? !pattern : params.page !== undefined) ||
-    signParams.some(key => params[key] !== undefined && !allowed.includes(key));
-  function query(page: number) {
-    const values = new URLSearchParams();
-    for (const key of allowed) if (typeof params[key] === 'string') values.set(key, params[key]);
-    if (page > 1) values.set('page', String(page));
-    return '?' + values;
-  }
+  const invalid = params.type !== type || (submitted ? !pattern : params.page !== undefined);
   return {
-    type, q, submitted, invalid, query, pattern, flags, fills, rotations, parts,
+    type, q, submitted, invalid, allowed, pattern, flags, fills, rotations, parts,
     mode: params.mode ?? 'exact', sequence: !!params.sequence, variants: !!params.variants, locations: !!params.locations,
     fill: params.fill ?? '', rotation: params.rotation ?? '', part: params.part ?? 'spatial',
   };

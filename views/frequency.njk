@@ -25,7 +25,7 @@
   <thead><tr><th>{{ t.part }}</th><th>{{ t[freq.choice] }}</th><th>{{ t.occurrences }}</th><th>{{ t.entries }}</th></tr></thead>
   <tbody>
   {% for row in result.counts %}
-    <tr><td>{{ t[row.part] }}</td><td dir="ltr"><a href="{{ row.href }}" aria-label="{{ t[row.part] }} {{ t[freq.choice] }} {{ row.label }}">{{ row.label }}</a></td><td>{{ row.occurrences }}</td><td>{{ row.entries }}</td></tr>
+    <tr><td>{{ t[row.part] }}</td><td dir="ltr"><a href="{{ freq.select(row.part, row.code) }}" aria-label="{{ t[row.part] }} {{ t[freq.choice] }} {{ row.label }}">{{ row.label }}</a></td><td>{{ row.occurrences }}</td><td>{{ row.entries }}</td></tr>
   {% endfor %}
   </tbody>
 </table>

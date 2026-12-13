@@ -997,3 +997,31 @@ test('the OIDC callback rechecks the stored ordinary return before redirecting',
   assert.equal(response.status, 400);
   assert.equal(location(response), null);
 });
+
+test('OIDC restores symbol options and the page behind a frequency drilldown', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
+  page.setDefaultTimeout(3000);
+  const url = origin + collection + '/search?type=symbol&q=100&fill=1&rotation=1&part=sequence&page=2';
+  await page.goto(url);
+  await page.locator('main a[href*="frequency=base"]').click();
+  await page.locator('tbody a[href*="focus=sequence.S100"]').click();
+  await page.locator('a[href^="/auth/sign-in"]').click();
+  assert.equal(page.url(), url.replace('&page=2', '&frequency=base&returnPage=2&focus=sequence.S100'));
+  for (const [name, value] of Object.entries({ q: '100', fill: '1', rotation: '1', part: 'sequence' })) {
+    assert.equal(await page.locator('[name=' + name + ']').inputValue(), value);
+  }
+  await page.locator('main a[href$="page=2"]').click();
+  assert.equal(page.url(), url);
+});
+
+test('OIDC refuses inapplicable and duplicate search options without reflecting input', async () => {
+  for (const suffix of ['&fill=1', '&q=b', '&frequency=group&returnPage=0']) {
+    const target = collection + '/search?q=private' + suffix;
+    const response = await get('/auth/sign-in?returnTo=' + encodeURIComponent(target));
+    assert.equal(response.status, 400);
+    assert.equal(location(response), null);
+    assert.doesNotMatch(await response.text(), /private/);
+  }
+});
