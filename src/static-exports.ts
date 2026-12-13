@@ -1,0 +1,208 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { chmod, lstat, mkdir, readdir, readFile, readlink, rename, rm, symlink } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { Pool, PoolClient } from 'pg';
+import { entries, mappings } from './export-data.js';
+import { verify, write, type FileInfo } from './export-file.js';
+import { exportPaths, generationDirectory, liveDirectory } from './export-paths.js';
+import { isUuid } from './collections.js';
+import { checkStorage } from './media-publication.js';
+import { DiskMedia, type MediaStorage } from './media-storage.js';
+import { transaction } from './transaction.js';
+
+type Publication = {
+  cid: string;
+  revision: number;
+  generation: string;
+  signal: AbortSignal;
+  progress(): void;
+  switching(): void;
+  complete(db: PoolClient, manifest: Manifest): Promise<void>;
+};
+type Manifest = {
+  version: number; collection: string; revision: number; timestamp: string;
+  files: Record<string, FileInfo>;
+};
+
+const sources = {
+  'entries.csv': (db: PoolClient, cid: string) => entries(db, cid, 'csv'),
+  'entries.json': (db: PoolClient, cid: string) => entries(db, cid, 'json'),
+  'dictionary.json': (db: PoolClient, cid: string, language: string) => mappings(db, cid, language, 'dictionary'),
+  'alphabet.json': (db: PoolClient, cid: string, language: string) => mappings(db, cid, language, 'alphabet'),
+};
+
+type Collection = { kind: string; alphabet: boolean };
+
+function requiredFiles(item: Collection) {
+  const names: (keyof typeof sources)[] = ['entries.csv', 'entries.json'];
+  if (item.kind === 'dictionary') names.push('dictionary.json');
+  if (item.alphabet) names.push('alphabet.json');
+  return names;
+}
+
+async function build(pool: Pool, dir: string, job: Publication) {
+  const { cid, signal } = job;
+  return transaction(pool, async db => {
+    await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const { rows: [item] } = await db.query(`SELECT kind, language,
+      EXISTS(SELECT FROM public_alphabet WHERE collection_id=$1) AS alphabet FROM collections
+      WHERE id=$1 AND content_revision=$2 AND published AND public_level=1 AND archived_at IS NULL`, [cid, job.revision]);
+    if (!item) return;
+    const files: Record<string, FileInfo> = {};
+    for (const name of requiredFiles(item)) {
+      const source = sources[name](db, cid, item.language);
+      files[name] = await write(join(dir, name), source, signal);
+      job.progress();
+    }
+    const manifest = { version: 1, collection: cid, revision: job.revision, timestamp: new Date().toISOString(), files };
+    await write(join(dir, 'manifest.json'), [JSON.stringify(manifest) + '\n'], signal);
+    return manifest;
+  });
+}
+
+export async function publish({ pool, store, root }: { pool: Pool; store: MediaStorage; root: string }, job: Publication) {
+  const { cid, generation, signal } = job;
+  const stage = join(root, 'export-stage', generation);
+  const paths = exportPaths(root, cid);
+  await mkdir(stage, { recursive: true, mode: 0o700 });
+  try {
+    const manifest = await build(pool, stage, job);
+    signal.throwIfAborted();
+    if (!manifest) return;
+    job.switching();
+    const switched = await transaction(pool, async db => {
+      const current = await db.query(`SELECT id FROM collections WHERE id=$1 AND content_revision=$2
+        AND published AND public_level=1 AND archived_at IS NULL FOR UPDATE`, [cid, job.revision]);
+      signal.throwIfAborted();
+      if (!current.rowCount) return;
+      return store.exclusive(cid, async () => {
+        await checkStorage(db, store);
+        if (!await complete(stage, cid, manifest)) throw Error('Incomplete staged export');
+        await mkdir(paths.live, { recursive: true });
+        await mkdir(paths.generations, { recursive: true });
+        await chmod(stage, 0o755);
+        signal.throwIfAborted();
+        await job.complete(db, manifest);
+        await rename(stage, paths.directory(generation));
+        await switchPointer(paths, generation);
+        return true;
+      });
+    });
+    if (!switched) return;
+    // Keep the previous generation until PostgreSQL confirms the switch.
+    // A newer publisher may already own the pointer by the time we relock.
+    await store.exclusive(cid, async () => {
+      if (await readlink(paths.pointer) === paths.target(generation)) {
+        await prune(paths.generations, generation);
+      }
+    }).catch(() => {}); // Reconciliation also retires orphan generations.
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
+}
+
+async function switchPointer(paths: ReturnType<typeof exportPaths>, generation: string) {
+  const pointer = join(paths.live, '.' + randomUUID());
+  await symlink(paths.target(generation), pointer);
+  try { await rename(pointer, paths.pointer); }
+  finally { await rm(pointer, { force: true }); }
+}
+
+async function prune(dir: string, generation: string) {
+  for (const old of await readdir(dir)) {
+    if (isUuid(old) && old !== generation) await rm(join(dir, old), { recursive: true, force: true });
+  }
+}
+
+export async function inventory(path: string) {
+  try { return await readdir(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+async function complete(dir: string, cid: string, manifest: Manifest, collection?: Collection) {
+  if (manifest?.version !== 1 || manifest.collection !== cid || !Number.isInteger(manifest.revision) ||
+      manifest.revision < 1 || typeof manifest.timestamp !== 'string' || !Number.isFinite(Date.parse(manifest.timestamp)) ||
+      !manifest.files?.['entries.csv'] || !manifest.files['entries.json']) return false;
+  const listed = Object.keys(manifest.files);
+  // A saved revision may predate a change of kind or alphabet.
+  if (collection && !isDeepStrictEqual(listed.sort(), requiredFiles(collection).sort())) return false;
+  try {
+    if (!(await lstat(dir)).isDirectory()) return false;
+    const names = await readdir(dir);
+    if (names.length !== listed.length + 1) return false;
+    const path = join(dir, 'manifest.json');
+    if (!(await lstat(path)).isFile()) return false;
+    const disk = JSON.parse(await readFile(path, 'utf8'));
+    if (!isDeepStrictEqual(disk, manifest)) return false;
+    for (const [name, info] of Object.entries(manifest.files)) {
+      if (!Object.hasOwn(sources, name)) return false;
+      if (!info || !await verify(join(dir, name), info)) return false;
+    }
+    return true;
+  } catch (error) {
+    // Missing or corrupt files can be rebuilt. A storage fault or permission
+    // failure must stop the operation before it withdraws a valid generation.
+    const code = (error as NodeJS.ErrnoException).code;
+    if (error instanceof SyntaxError || code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
+// Offline, with writers stopped. Unlike reconciliation, never repair or requeue.
+export async function verifyPublication(db: PoolClient, root: string) {
+  const live = liveDirectory(root);
+  const pointers = new Set(await inventory(live));
+  const { rows } = await db.query(`SELECT c.id, c.kind, c.content_revision, x.status,
+      x.revision, x.generation, x.manifest,
+      EXISTS(SELECT FROM public_alphabet WHERE collection_id=c.id) AS alphabet
+    FROM collections c LEFT JOIN exports x ON x.collection_id=c.id AND x.actor_id IS NULL
+    WHERE c.published AND c.public_level=1 AND c.archived_at IS NULL`);
+  let verified = 0;
+  for (const item of rows) {
+    const { id, content_revision, generation, manifest } = item;
+    if (!pointers.delete(id) || item.status !== 'succeeded' || item.revision !== content_revision ||
+        !generation || manifest?.revision !== content_revision) continue;
+    const paths = exportPaths(root, id);
+    if ((await lstat(paths.pointer)).isSymbolicLink() && await readlink(paths.pointer) === paths.target(generation) &&
+        await complete(paths.directory(generation), id, manifest, item)) verified++;
+  }
+  return { expected: rows.length, verified, unexpected: pointers.size };
+}
+
+// Run after a restart or restore and periodically alongside media reconciliation.
+export async function reconcilePublicExports(pool: Pool, root: string) {
+  const store = new DiskMedia(root);
+  await checkStorage(pool, store);
+  const live = liveDirectory(root);
+  const generations = generationDirectory(root);
+  const ids = new Set([...await inventory(live), ...await inventory(generations)].filter(isUuid));
+  const { rows } = await pool.query('SELECT id FROM public_collections');
+  for (const item of rows) ids.add(item.id);
+  for (const cid of ids) {
+    await transaction(pool, async db => {
+      const { rows: [item] } = await db.query(`SELECT published AND public_level=1 AND archived_at IS NULL AS visible
+        FROM collections WHERE id=$1 FOR UPDATE`, [cid]);
+      await store.exclusive(cid, async () => {
+        await checkStorage(db, store);
+        if (!item?.visible) return store.withdrawExports(cid);
+        const { rows: [saved] } = await db.query(`SELECT generation, manifest FROM exports
+          WHERE collection_id=$1 AND actor_id IS NULL`, [cid]);
+        const paths = exportPaths(root, cid);
+        if (saved?.generation && await complete(paths.directory(saved.generation), cid, saved.manifest)) {
+          await mkdir(live, { recursive: true });
+          await switchPointer(paths, saved.generation);
+          await prune(paths.generations, saved.generation);
+        } else {
+          await store.withdrawExports(cid);
+          if (saved?.manifest) await db.query(`UPDATE exports SET status='queued', available_at=now(), attempts=0,
+            generation=NULL, manifest=NULL, progress=0, failure=NULL, lease=NULL, lease_until=NULL
+            WHERE collection_id=$1 AND actor_id IS NULL`, [cid]);
+        }
+      });
+    });
+  }
+}

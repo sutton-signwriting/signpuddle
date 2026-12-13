@@ -1,3 +1,4 @@
+import { exportPaths } from './export-paths.js';
 import { once } from 'node:events';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -210,8 +211,8 @@ export class DiskMedia implements MediaStorage {
   }
 
   async withdrawExports(cid: string, reversible = false) {
-    const live = join(this.root, 'exports/live', uuid(cid));
-    const generations = join(this.root, 'exports/generations', cid);
+    const paths = exportPaths(this.root, uuid(cid));
+    const { pointer: live, generations } = paths;
     // nginx serves only the live pointer. Keep its immutable generation
     // until the session adapter has confirmed the transaction.
     if (reversible) {
@@ -220,12 +221,12 @@ export class DiskMedia implements MediaStorage {
       });
       if (target) {
         const generation = uuid(target.split('/').at(-1)!);
-        if (target !== '../generations/' + cid + '/' + generation) throw Error('Invalid export pointer');
+        if (target !== paths.target(generation)) throw Error('Invalid export pointer');
         await rm(live);
         return {
           generation,
           restore: () => symlink(target, live),
-          retire: () => rm(join(generations, generation), { recursive: true, force: true }),
+          retire: () => rm(paths.directory(generation), { recursive: true, force: true }),
         };
       }
     }
