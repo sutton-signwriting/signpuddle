@@ -7,12 +7,12 @@ import { join } from 'node:path';
 import { before, beforeEach, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool } from 'pg';
-import { exportWorker } from '../dist/export-worker.js';
+import { exportWorker, reconcileExports } from '../dist/export-worker.js';
 import { grantWebAccess } from '../support/login.js';
 import { startDatabase } from '../support/service.js';
 
 const cid = '00000000-0000-4000-8000-000000000001';
-let owner, root, live, work;
+let owner, db, root, live, work;
 
 before(async t => {
   root = await mkdtemp(join(tmpdir(), 'static-exports-'));
@@ -21,7 +21,7 @@ before(async t => {
   const { ownerUrl, webUrl } = await startDatabase(t);
   execFileSync(process.execPath, ['dist/migrate.js'], { env: { DATABASE_URL: ownerUrl } });
   owner = new Pool({ connectionString: ownerUrl });
-  const db = new Pool({ connectionString: webUrl });
+  db = new Pool({ connectionString: webUrl });
   db.on('error', () => {});
   owner.on('error', () => {});
   t.after(() => Promise.all([owner.end(), db.end()]));
@@ -37,6 +37,11 @@ beforeEach(async () => {
 
 async function publication() {
   return (await owner.query('SELECT * FROM exports WHERE collection_id=$1 AND actor_id IS NULL', [cid])).rows[0];
+}
+
+async function assertLive(previous) {
+  assert.equal(await readlink(live), '../generations/' + cid + '/' + previous.generation);
+  assert.deepEqual(JSON.parse(await readFile(join(live, 'manifest.json'))), previous.manifest);
 }
 
 async function interruptRefresh(intervene) {
@@ -73,8 +78,7 @@ test('same-size damage to a staged file while waiting to switch preserves the co
   assert.equal(result.status, 'queued');
   assert.equal(result.generation, previous.generation);
   assert.deepEqual(result.manifest, previous.manifest);
-  assert.equal(await readlink(live), '../generations/' + cid + '/' + previous.generation);
-  assert.deepEqual(JSON.parse(await readFile(join(live, 'manifest.json'))), previous.manifest);
+  await assertLive(previous);
 });
 
 for (const [kind, alphabet, feeds] of [
@@ -116,8 +120,7 @@ test('a replaced lease cannot overwrite the successor or the previous publicatio
     return result.rows[0];
   });
   assert.deepEqual(await publication(), successor);
-  assert.equal(await readlink(live), '../generations/' + cid + '/' + previous.generation);
-  assert.deepEqual(JSON.parse(await readFile(join(live, 'manifest.json'))), previous.manifest);
+  await assertLive(previous);
 });
 
 test('every live lookup during refresh resolves to a complete old or new publication', async () => {
@@ -159,6 +162,52 @@ test('a feed build failure leaves the saved publication readable and queues a re
   assert.equal(result.status, 'queued');
   assert.equal(result.generation, previous.generation);
   assert.deepEqual(result.manifest, previous.manifest);
-  assert.equal(await readlink(live), '../generations/' + cid + '/' + previous.generation);
-  assert.deepEqual(JSON.parse(await readFile(join(live, 'manifest.json'))), previous.manifest);
+  await assertLive(previous);
+});
+
+async function changeManifest(change) {
+  const { manifest } = await publication();
+  await change(manifest);
+  await writeFile(join(live, 'manifest.json'), JSON.stringify(manifest));
+  await owner.query('UPDATE exports SET manifest=$2 WHERE collection_id=$1', [cid, manifest]);
+}
+
+async function omitFile(manifest, name) {
+  delete manifest.files[name];
+  await rm(join(live, name));
+}
+
+for (const [fault, change] of [
+  ['missing dictionary', manifest => omitFile(manifest, 'dictionary.json')],
+  ['missing Entry file', manifest => omitFile(manifest, 'entries.csv')],
+  ['wrong version', manifest => { manifest.version = 2; }],
+  ['wrong Collection', manifest => { manifest.collection = cid.slice(0, -1) + '2'; }],
+  ['invalid revision', manifest => { manifest.revision = 0; }],
+  ['future revision', manifest => { manifest.revision = 2; }],
+  ['invalid timestamp', manifest => { manifest.timestamp = 'invalid'; }],
+]) {
+  test('recovery rejects matching manifests with ' + fault, async () => {
+    await work();
+    await changeManifest(change);
+    await reconcileExports(db, root);
+    await assert.rejects(readlink(live), { code: 'ENOENT' });
+    const result = await publication();
+    assert.equal(result.status, 'queued');
+    assert.equal(result.manifest, null);
+    assert.equal(result.generation, null);
+  });
+}
+
+test('a queued change of kind preserves the older generation with its original feeds', async () => {
+  await work();
+  const previous = await publication();
+  await owner.query("UPDATE collections SET kind='literature', content_revision=2 WHERE id=$1", [cid]);
+  await rm(live);
+  await reconcileExports(db, root);
+  await assertLive(previous);
+  assert.ok((await readdir(live)).includes('dictionary.json'));
+  const result = await publication();
+  assert.equal(result.status, 'queued');
+  assert.equal(result.revision, 2);
+  assert.equal(result.generation, previous.generation);
 });

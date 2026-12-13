@@ -86,7 +86,7 @@ async function processExport(context: ExportContext, job: Job) {
       cid: job.collection_id, revision: job.revision, generation: job.lease, signal: heartbeat.signal,
       progress: () => { job.progress++; },
       switching: () => { job.phase = 'switch'; },
-      complete: (db, manifest) => queue.complete(db, job, "status='succeeded', generation=lease",
+      recordSuccess: (db, manifest) => queue.complete(db, job, "status='succeeded', generation=lease",
         { manifest, progress: job.progress }),
     });
   } catch (error) {

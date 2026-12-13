@@ -29,3 +29,7 @@
 - `test/exports.test.js` checks both Entry formats, SignMaker mappings, nginx isolation, stale revisions, lease expiry, installation checks, private downloads and recovery after a deferred commit failure. `test/cutover.test.js` checks the CLI against current and damaged publications. `test/media.test.js` and `test/worker-lease.test.js` cover withdrawal and shared lease behavior.
 
 `npm run check:ticket -- 0d4f831` passed typechecking and all 384 tests with no skips.
+
+After review, `test/static-exports.test.js` checks withdrawal and requeue when matching database and disk manifests omit a required file or contain invalid metadata. It also checks restoration of an older dictionary while a new literature revision remains queued.
+
+The final `npm run check:ticket -- 0d4f831` passed typechecking and all 392 tests with no skips.

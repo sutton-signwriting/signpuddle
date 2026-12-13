@@ -18,7 +18,7 @@ type Publication = {
   signal: AbortSignal;
   progress(): void;
   switching(): void;
-  complete(db: PoolClient, manifest: Manifest): Promise<void>;
+  recordSuccess(db: PoolClient, manifest: Manifest): Promise<void>;
 };
 type Manifest = {
   version: number; collection: string; revision: number; timestamp: string;
@@ -34,8 +34,10 @@ const sources = {
 
 type Collection = { kind: string; alphabet: boolean };
 
+const entryFiles = ['entries.csv', 'entries.json'] as const;
+
 function requiredFiles(item: Collection) {
-  const names: (keyof typeof sources)[] = ['entries.csv', 'entries.json'];
+  const names: (keyof typeof sources)[] = [...entryFiles];
   if (item.kind === 'dictionary') names.push('dictionary.json');
   if (item.alphabet) names.push('alphabet.json');
   return names;
@@ -83,7 +85,7 @@ export async function publish({ pool, store, root }: { pool: Pool; store: MediaS
         await mkdir(paths.generations, { recursive: true });
         await chmod(stage, 0o755);
         signal.throwIfAborted();
-        await job.complete(db, manifest);
+        await job.recordSuccess(db, manifest);
         await rename(stage, paths.directory(generation));
         await switchPointer(paths, generation);
         return true;
@@ -126,7 +128,7 @@ export async function inventory(path: string) {
 async function complete(dir: string, cid: string, manifest: Manifest, collection?: Collection) {
   if (manifest?.version !== 1 || manifest.collection !== cid || !Number.isInteger(manifest.revision) ||
       manifest.revision < 1 || typeof manifest.timestamp !== 'string' || !Number.isFinite(Date.parse(manifest.timestamp)) ||
-      !manifest.files?.['entries.csv'] || !manifest.files['entries.json']) return false;
+      entryFiles.some(name => !manifest.files?.[name])) return false;
   const listed = Object.keys(manifest.files);
   // A saved revision may predate a change of kind or alphabet.
   if (collection && !isDeepStrictEqual(listed.sort(), requiredFiles(collection).sort())) return false;
@@ -184,7 +186,9 @@ export async function reconcilePublicExports(pool: Pool, root: string) {
   for (const item of rows) ids.add(item.id);
   for (const cid of ids) {
     await transaction(pool, async db => {
-      const { rows: [item] } = await db.query(`SELECT published AND public_level=1 AND archived_at IS NULL AS visible
+      const { rows: [item] } = await db.query(`SELECT kind, content_revision,
+        EXISTS(SELECT FROM public_alphabet WHERE collection_id=$1) AS alphabet,
+        published AND public_level=1 AND archived_at IS NULL AS visible
         FROM collections WHERE id=$1 FOR UPDATE`, [cid]);
       await store.exclusive(cid, async () => {
         await checkStorage(db, store);
@@ -192,7 +196,10 @@ export async function reconcilePublicExports(pool: Pool, root: string) {
         const { rows: [saved] } = await db.query(`SELECT generation, manifest FROM exports
           WHERE collection_id=$1 AND actor_id IS NULL`, [cid]);
         const paths = exportPaths(root, cid);
-        if (saved?.generation && await complete(paths.directory(saved.generation), cid, saved.manifest)) {
+        const revision = saved?.manifest?.revision;
+        const current = revision === item.content_revision ? item : undefined;
+        if (saved?.generation && revision <= item.content_revision &&
+            await complete(paths.directory(saved.generation), cid, saved.manifest, current)) {
           await mkdir(live, { recursive: true });
           await switchPointer(paths, saved.generation);
           await prune(paths.generations, saved.generation);
