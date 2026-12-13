@@ -111,7 +111,7 @@ export function requireLevel(item: CollectionPolicySnapshot, minimum: number) {
   if (item.level < minimum) throw new AdminError(item.level ? 403 : 404);
 }
 
-export type Withdraw = (collectionId: string) => Promise<void>;
+export type Withdraw = (collectionId: string, db: PoolClient, entryId?: string) => Promise<void>;
 
 export async function administer(db: PoolClient, item: CollectionPolicySnapshot, actor: string, authority: Authority, form: Form, withdraw: Withdraw) {
   requireLevel(item, form.action === 'metadata' ? levels.manage : levels.admin);
@@ -133,8 +133,9 @@ export async function administer(db: PoolClient, item: CollectionPolicySnapshot,
     const next = archive ? previous : policy(form);
     // The locked Collection serializes public file switches and withdrawal.
     // A failed withdrawal aborts the transaction before visibility changes.
-    if (public_level && (archive || !next.public_level)) await withdraw(item.id);
+    if (public_level && (archive || !next.public_level)) await withdraw(item.id, db);
     await db.query(`UPDATE collections SET country=$2, region=$3, public_level=$4, registered_level=$5,
+      media_generation=CASE WHEN public_level=1 AND ($6 OR $4::smallint=0) THEN gen_random_uuid() ELSE media_generation END,
       policy_revision=policy_revision+1, archived_at=CASE WHEN $6 THEN clock_timestamp() END WHERE id=$1`,
       [item.id, next.country, next.region, next.public_level, next.registered_level, archive]);
     return audit(db, actor, item.id, form.action, item.policy_revision + 1, previous, { ...next, archived: archive });

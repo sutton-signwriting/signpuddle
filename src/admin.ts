@@ -12,7 +12,7 @@ import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type Session
 
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
-export function administration(db: Pool, login: { origin: string; issuer?: string }, sessions: SessionStore, start: Challenge, withdraw: Withdraw) {
+export function administration(db: Pool, login: { origin: string; issuer?: string }, sessions: SessionStore, start: Challenge, withdraw: Withdraw, project: (cid: string) => Promise<void>) {
   const routes = Router({ caseSensitive: true, strict: true });
   const parse = urlencoded({ extended: false, limit: '32kb' });
   const paths = ['/:locale/collections/new', '/:locale/collections/:cid/recover', '/:locale/collections/:cid/admin'];
@@ -97,6 +97,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
         }
         return createCollection(client, actor.id, req.body);
       });
+      if (settings && req.body.action === 'policy' && req.body.public_level === '1' && !previous?.public_level) await project(id);
       const archived = settings && req.body.action === 'archive';
       res.redirect(303, '/' + locale + '/' + (archived ? '' : 'collections/' + id));
     } catch (error) {

@@ -43,6 +43,7 @@
     </section>
     {% endif %}
   {% endfor %}
+  {% if media %}{% include "media.njk" %}{% endif %}
   <dl>
     {% for key in ["text", "source", "detail", "attribution"] %}
       {% if entry[key] %}<dt>{{ t[key] }}</dt><dd dir="auto">{{ entry[key] }}</dd>{% endif %}

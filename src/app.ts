@@ -1,3 +1,6 @@
+import { publishMedia, withdrawal } from './media-publication.js';
+import { DiskMedia } from './media-storage.js';
+import { mediaRoutes } from './media.js';
 import { inventory } from './signwriting.js';
 import { writing } from './writer.js';
 import { administration } from './admin.js';
@@ -12,8 +15,7 @@ import { Sessions } from './sessions.js';
 import express from 'express';
 import type { Pool } from 'pg';
 
-// No static Collection files exist until the media and export publishers are installed.
-export function createApp(db: Pool, env: NodeJS.ProcessEnv, withdraw: Withdraw = async () => {}) {
+export function createApp(db: Pool, env: NodeJS.ProcessEnv, additional: Withdraw = async () => {}) {
   const app = express();
 
   app.set('trust proxy', '127.0.0.1');
@@ -36,12 +38,18 @@ export function createApp(db: Pool, env: NodeJS.ProcessEnv, withdraw: Withdraw =
   const sizes = Object.fromEntries(inventory.map(row => [row.symkey, [row.width, row.height]]));
   app.get('/assets/symbols.json', (_req, res) => res.json(sizes));
   const auth = configureAuthentication(db, env);
+  const media = env.MEDIA_ROOT ? new DiskMedia(env.MEDIA_ROOT) : undefined;
+  const withdraw = withdrawal(media, additional);
+  const project = async (cid: string) => {
+    if (media) await publishMedia(db, media, cid);
+  };
   if (auth) {
     app.use(auth.routes);
+    if (media) app.use(mediaRoutes(db, media, auth.registration, auth.sessions, auth.challenge, project));
     app.use(writing(db, auth.registration, auth.sessions, auth.challenge, withdraw));
-    app.use(administration(db, auth.registration, auth.sessions, auth.challenge, withdraw));
+    app.use(administration(db, auth.registration, auth.sessions, auth.challenge, withdraw, project));
   }
-  app.use(browse(db, auth?.sessions, auth?.challenge));
+  app.use(browse(db, auth?.sessions, auth?.challenge, !!media));
   app.use((_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     res.status(503).send("Service unavailable");
   });

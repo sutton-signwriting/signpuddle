@@ -1,4 +1,6 @@
 export default {
+  replaceMedia: 'Replace file', removeMedia: 'Remove attachment', confirmMedia: 'Confirm removal',
+  media: 'Attachments', attach: 'Attach file', invalidMedia: 'Choose a valid PNG, GIF or JPEG up to 10 MB, or MP4 up to 50 MB.',
   columnmaker: 'ColumnMaker', columnWidth: 'Column width (px)', columnHeight: 'Column height (px)', spacing: 'Spacing (px)',
   overflow: 'Column overflow. Oversized signs were reduced to fit.',
   customize: 'Customize', scale: 'Scale', padding: 'Padding (px)', color: 'Line color', background: 'Background',

@@ -44,9 +44,9 @@ export async function lockTarget(db: PoolClient, { cid, eid, owner }: Target, mi
   const item = await loadPolicy(db, cid, owner);
   if (!item) throw new AdminError(404);
   requireLevel(item, levels.view);
-  type StoredEntry = Omit<Fields, 'terms'> & { revision: number; terms: string[] };
+  type StoredEntry = Omit<Fields, 'terms'> & { created_by: string | null; revision: number; terms: string[] };
   const { rows: [row] } = await db.query<StoredEntry>(`
-    SELECT e.revision, e.sign, e.signtext, e.text, e.source, e.detail, e.attribution,
+    SELECT e.created_by, e.revision, e.sign, e.signtext, e.text, e.source, e.detail, e.attribution,
       ARRAY(SELECT term FROM terms WHERE entry_id=e.id ORDER BY ordinal) AS terms
     FROM entries e WHERE e.collection_id=$1 AND e.id=$2 AND deleted_at IS NULL FOR UPDATE
   `, [cid, eid]);

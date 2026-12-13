@@ -1,4 +1,6 @@
 export default {
+  replaceMedia: 'Substituir arquivo', removeMedia: 'Remover anexo', confirmMedia: 'Confirmar remoção',
+  media: 'Anexos', attach: 'Anexar arquivo', invalidMedia: 'Selecione um PNG, GIF ou JPEG válido de até 10 MB ou um MP4 de até 50 MB.',
   columnmaker: 'ColumnMaker', columnWidth: 'Largura da coluna (px)', columnHeight: 'Altura da coluna (px)', spacing: 'Espaçamento (px)',
   overflow: 'Coluna excedida. Os sinais grandes foram reduzidos para caber.',
   customize: 'Personalizar', scale: 'Escala', padding: 'Margem interna (px)', color: 'Cor da linha', background: 'Fundo',

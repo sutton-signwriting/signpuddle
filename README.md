@@ -35,7 +35,7 @@ Visit `/` for browser language negotiation or open `/en/`, `/pt/`,
 for Brazilian Portuguese. Change UI Catalog messages in `src/catalogs/v1/`
 and rebuild.
 
-Run `npx playwright install chromium` once, then `npm test` with Docker
+Install FFmpeg and run `npx playwright install chromium` once, then `npm test` with Docker
 available. The tests build the service and use disposable PostgreSQL 17
 containers with synthetic credentials. They cover database outage recovery,
 Collection visibility, paging and localized browsing with JavaScript disabled.
@@ -115,7 +115,7 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 011 and grant the web role the following additional permissions.
+migrations through 012 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
@@ -177,10 +177,55 @@ change. Every administrative submission checks fresh UserInfo. If Login
 requests reauthorization, review the form and submit again.
 
 The web role can append audit events. Review them as the schema owner.
-The application currently serves no static Collection files. When enabling
-media or export publishing, supply the withdrawal function to `createApp`.
-It must remove all public paths for the given Collection before returning,
-throw on failure and share the Collection row lock with publishers.
+The optional third argument to `createApp` can withdraw additional public
+files such as exports under the same Collection lock. Throw on failure.
+
+### Entry media
+
+Apply migration 012. For a read-only anonymous site grant SELECT on
+`public_media` in addition to the other public views. In either authentication
+mode also apply the writer grants below and run
+
+```sql
+GRANT SELECT ON public_media, media_installation TO signpuddle;
+GRANT SELECT, INSERT, UPDATE ON media TO signpuddle;
+GRANT UPDATE (media_generation) ON collections TO signpuddle;
+```
+
+Install FFmpeg with the PNG, JPEG, GIF and MOV/MP4 demuxers and decoders.
+Set `MEDIA_ROOT` to an existing, dedicated absolute directory outside
+the release, owned by the instance service account. Use the same root for
+the web process and reconciliation. Keep staging and production separate.
+Without this setting the upload UI is disabled and visibility changes
+requiring withdrawal of existing files fail closed.
+
+Use a single local filesystem supporting hard links. Create `public/` under
+the root and mount **only that subdirectory** read-only for nginx. Allow
+directory traversal and read access there (service umask 0022). Keep
+`stage/`, `objects/` and the installation marker private. Include
+[media.conf](deploy/nginx/media.conf) in the server block, adjusting
+the alias for the instance mount. Apply staging Access controls to this
+location too and repeat any inherited security headers there. Set
+`client_max_body_size 51m` and `proxy_request_buffering off` on proxied
+uploads with HTTP/1.1 upstream. Disable edge and proxy caching on
+`/media/*` and Entry paths, purge previous cache entries before enabling
+the routes and run `nginx -t` before reload.
+
+Writers attach a file from the published Entry. Add access permits the
+creator's first attachment at revision 1. Further attachments, replacement
+and removal require edit access. Removal requires confirmation and recent
+authentication. Images are limited to 10,000,000 bytes and MP4 videos to
+50,000,000 bytes. The decoder also enforces resource limits including
+33,554,432 pixels per frame and a 45-second timeout.
+
+Schedule `npm run reconcile-media` with the web database role and storage
+settings, and run it before serving a restored installation. It checks
+SHA-256, repairs public links, withdraws obsolete paths, removes orphan
+objects and expires staged files after 24 hours. Monitor nonzero exits
+and restore damaged originals from a matching snapshot before retrying.
+Include the hidden `.installation` marker with backups. A failed public
+file switch can follow a committed write. Reload the Entry and reconcile
+before retrying. Restriction and deletion abort on withdrawal failure.
 
 ### Back-Channel Logout
 
@@ -240,7 +285,7 @@ for the web service and the account CLI. Nexus always requires OIDC.
 An unconfigured development server still supports anonymous browsing.
 A Login outage never switches authentication modes.
 
-Build and migrate through 011. The migration generates a permanent issuer
+Build and migrate through 012. The migration generates a permanent issuer
 for this database. Preserve it on restore and initialize a fresh database
 for each independent installation. In addition to the public views in
 Local development, grant the following permissions to the web role
@@ -308,7 +353,7 @@ no account sync, legacy claim binding or Activity Telemetry.
 
 ## Writing Entries
 
-For either authentication mode migrate through 011 and grant the web role
+For either authentication mode migrate through 012 and grant the web role
 these additional permissions. Anonymous-only installations still need just
 the six public views.
 

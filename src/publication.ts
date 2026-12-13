@@ -38,13 +38,13 @@ async function replaceTerms(db: PoolClient, id: string, terms: string[]) {
   `, [id, terms, languages]);
 }
 
-async function recordChange(db: PoolClient, target: Target, entry: { id: string; revision: number }, action: string) {
+export async function recordChange(db: PoolClient, target: Target, entry: { id: string; revision: number }, action: string) {
   await db.query('UPDATE collections SET content_revision=content_revision+1 WHERE id=$1', [target.cid]);
   await db.query(`INSERT INTO audit_events (actor_id, collection_id, action, revision, new_policy)
     VALUES ($1,$2,$3,$4,$5)`, [target.owner, target.cid, action, entry.revision, { entry_id: entry.id }]);
 }
 
-function checkAuthority(previous: CollectionPolicySnapshot, item: CollectionPolicySnapshot, authority: Authority, role: 'add' | 'edit' | 'manage') {
+export function checkAuthority(previous: CollectionPolicySnapshot, item: CollectionPolicySnapshot, authority: Authority, role: 'add' | 'edit' | 'manage') {
   if (item.policy_revision !== previous.policy_revision || item.require_site_grant !== previous.require_site_grant ||
       item.country !== previous.country || item.region !== previous.region) throw new AdminError(409);
   if (item.require_site_grant && !covers(authority.grants, role, item)) throw new AdminError(403);
@@ -79,7 +79,7 @@ export async function deleteEntry(db: PoolClient, target: Target, previous: Coll
   checkAuthority(previous, item, authority, 'manage');
   if (String(entry.revision) !== revision) throw new AdminError(409);
   await recheck();
-  if (item.public_level) await withdraw(item.id);
+  if (item.public_level) await withdraw(item.id, db, target.eid!);
   const { rows: [deleted] } = await db.query(`UPDATE entries SET deleted_at=clock_timestamp(),
     updated_at=clock_timestamp(), updated_by=$1, revision=revision+1
     WHERE collection_id=$2 AND id=$3 RETURNING id, revision`, [target.owner, target.cid, target.eid]);

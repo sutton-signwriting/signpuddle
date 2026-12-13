@@ -31,7 +31,7 @@ article > :first-child { margin: 0 0 1rem; }
 p { margin: .4rem 0; }
 p:last-child { color: #425f72; }
 article section { border-top: 1px solid #cedce4; padding-block: 1rem; }
-article img { display: block; max-width: 100%; max-height: 26rem; }
+article video, article img { display: block; max-width: 100%; max-height: 26rem; }
 article form { margin-block: 1rem; }
 textarea {
   display: block;

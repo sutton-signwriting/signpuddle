@@ -1,3 +1,4 @@
+import { attachments } from './media.js';
 import { columnOptions, fitsImage, styleOptions } from './display.js';
 import { AdminError } from './administration.js';
 import { searchSnapshot } from './search-db.js';
@@ -33,7 +34,7 @@ async function entryPage(
   return templates.render('entry.njk', { ...context, displayTools, entry, result, image: image?.toString('base64') });
 }
 
-export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge) {
+export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge, media = false) {
   const routes = Router();
   const toolPath = '/:locale/collections/:cid/tools/:tool';
   const entryPath = '/collections/:cid/entries/:eid';
@@ -193,6 +194,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge)
         const entry = await findEntry(db, cid, eid, principal?.id);
         const previewResult = entry && req.method === 'POST' ? preview(req.body) : null;
         res.status(!entry ? 404 : previewResult?.invalid ? 422 : 200).send(await entryPage(entry, previewResult, {
+          csrf: sessions?.csrfToken(req), media: media && entry && await attachments(db, cid, eid, principal?.id),
           ...context, levels, signIn: entry && signIn, collection, root, destination, switches: switches(!entry),
         }));
         return;
