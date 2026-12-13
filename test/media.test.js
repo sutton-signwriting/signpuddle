@@ -19,7 +19,7 @@ const cid = '00000000-0000-4000-8000-000000000001';
 const collection = '/en/collections/' + cid;
 const entry = collection + '/entries/10000000-0000-4000-8000-000000000001';
 const png = sample('png');
-let withdrawing, root, origin, owner, db, cookie, provider;
+let listen, databaseUrl, withdrawing, root, origin, owner, db, cookie, provider;
 before(async t => {
   root = await mkdtemp(join(tmpdir(), 'entry-media-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -28,9 +28,10 @@ before(async t => {
   execFileSync(process.execPath, ['dist/migrate.js'], { env: { DATABASE_URL: ownerUrl } });
   owner = new Client({ connectionString: ownerUrl });
   await owner.connect();
+  databaseUrl = webUrl;
   db = new Pool({ connectionString: webUrl });
   await grantWebAccess(owner);
-  const listen = await httpsFixture(t);
+  listen = await httpsFixture(t);
   provider = await login(listen, '127.0.0.2');
   const app = express();
   origin = await listen('127.0.0.1', app);
@@ -38,13 +39,17 @@ before(async t => {
     SIGNPUDDLE_ORIGIN: origin, OIDC_ISSUER: provider.issuer, OIDC_SITE: 'synthetic.test',
     OIDC_CLIENT_ID: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-secret', MEDIA_ROOT: root,
   }, async () => withdrawing?.()));
-  const start = await fetch(origin + '/auth/sign-in', { redirect: 'manual' });
+  cookie = await signIn(origin);
+});
+
+async function signIn(host) {
+  const start = await fetch(host + '/auth/sign-in', { redirect: 'manual' });
   const redirect = await fetch(start.headers.get('location'), { redirect: 'manual' });
   const end = await fetch(redirect.headers.get('location'), {
     redirect: 'manual', headers: { cookie: start.headers.get('set-cookie').split(';')[0] },
   });
-  cookie = end.headers.getSetCookie().find(item => item.startsWith('__Host-signpuddle=')).split(';')[0];
-});
+  return end.headers.getSetCookie().find(item => item.startsWith('__Host-signpuddle=')).split(';')[0];
+}
 
 beforeEach(async () => {
   await owner.query('TRUNCATE collections CASCADE');
@@ -52,7 +57,7 @@ beforeEach(async () => {
   await owner.query(await readFile('db/demo.sql', 'utf8'));
   await owner.query('UPDATE collections SET public_level=0 WHERE legacy_sgn=42');
   await owner.query(`INSERT INTO collection_grants (collection_id, principal_id, level, grantor_id, origin)
-    SELECT $1,id,5,id,'fixture' FROM principals`, [cid]);
+    SELECT $1,id,5,id,'fixture' FROM principals WHERE issuer=$2`, [cid, provider.issuer]);
 });
 
 const get = (path, options = {}) => fetch(origin + path, { headers: { cookie }, ...options });
@@ -87,6 +92,12 @@ test('a writer attaches a private image, visible only through its authorized Ent
   assert.match(result.headers.get('content-disposition'), /^inline; filename="[\w.-]+\.png"$/);
   assert.deepEqual(Buffer.from(await result.arrayBuffer()), png);
   assert.equal((await fetch(origin + path)).status, 404);
+  const other = cid.slice(0, -1) + '2';
+  await owner.query('UPDATE collections SET registered_level=3 WHERE id=$1', [other]);
+  const forged = path.replace(cid, other);
+  assert.equal((await upload(png, 'another.png', 'image/png', forged + '/replace')).status, 404);
+  assert.equal((await post(forged + '/delete', { ...await form(), confirm: 'yes' })).status, 404);
+  assert.equal((await get(path)).status, 200);
   assert.equal((await get(path.replace(cid, cid.slice(0, -1) + '2'))).status, 404);
   await owner.query('DELETE FROM collection_grants');
   assert.equal((await get(path)).status, 404);
@@ -218,7 +229,8 @@ test('completion rechecks Collection and Site Grants after staging', async t => 
   await owner.query('UPDATE collections SET require_site_grant=true');
   assert.equal((await upload()).status, 403);
   provider.response.profile = { site_grants: [{ role: 'edit', scope: 'global', site: '*' }] };
-  provider.response.onUserInfo = () => owner.query('DELETE FROM collection_grants');
+  let checks = 0;
+  provider.response.onUserInfo = () => ++checks === 2 && owner.query('DELETE FROM collection_grants');
   t.after(() => { delete provider.response.onUserInfo; delete provider.response.profile; });
   assert.equal((await upload()).status, 404);
   await owner.query('UPDATE collections SET public_level=1 WHERE legacy_sgn=42');
@@ -275,10 +287,10 @@ test('a failed withdrawal aborts restriction, and a waiting publisher cannot reo
   assert.equal((await fetch(nginx + path)).status, 404);
 });
 
-test('a writer can attach, view, replace and remove an image without JavaScript', async t => {
+for (const javaScriptEnabled of [false, true]) test('a writer manages images with JS enabled = ' + javaScriptEnabled, async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ javaScriptEnabled: false, ignoreHTTPSErrors: true });
+  const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true });
   await page.context().addCookies([{ name: '__Host-signpuddle', value: cookie.split('=')[1], url: origin + '/', secure: true }]);
   await page.goto(origin + entry);
   page.setDefaultTimeout(4000);
@@ -311,4 +323,152 @@ test('a missing disk mount cannot silently approve a restriction or clean anothe
   await assert.rejects(reconcileMedia(db, new DiskMedia(root)));
   assert.equal((await policy(0)).status, 503);
   assert.equal((await fetch(origin + entry)).status, 200);
+});
+
+test('mixed-case UUIDs use the same storage paths for upload and withdrawal', async t => {
+  const id = randomUUID();
+  const eid = randomUUID();
+  await owner.query(`INSERT INTO collections(id, name, kind, icon, language, country, public_level, registered_level, published)
+    VALUES($1,'Flowers','dictionary','📘','ASL','US',1,3,true)`, [id]);
+  await owner.query("INSERT INTO entries(id,collection_id,sign) VALUES($1,$2,'L520x520S10000490x490')", [eid,id]);
+  const path = '/en/collections/' + id + '/entries/' + eid;
+  const alternate = path.replace(id, id.toUpperCase());
+  assert.equal((await upload(png, 'img.png', 'image/png', alternate + '/media', await form(path))).status, 303);
+  const url = await link(path);
+  const nginx = await proxy(t);
+  assert.equal((await fetch(nginx + url)).status, 200);
+  const mid = url.split('/').at(-1).split('.')[0];
+  const remove = alternate + '/media/' + mid + '/delete';
+  assert.equal((await post(remove, { ...await form(path), confirm: 'yes' })).status, 303);
+  assert.equal((await fetch(nginx + url)).status, 404);
+});
+
+test('a checksum failure keeps damaged media unavailable until a verified restore', async t => {
+  await owner.query('UPDATE collections SET public_level=1 WHERE legacy_sgn=42');
+  assert.equal((await upload()).status, 303);
+  const url = await link();
+  const nginx = await proxy(t);
+  const store = new DiskMedia(root);
+  await reconcileMedia(db, store);
+  const objects = join(root, 'objects', cid);
+  const original = join(objects, (await readdir(objects))[0]);
+  await writeFile(original, Buffer.alloc(png.length));
+  await assert.rejects(reconcileMedia(db, store));
+  await publishMedia(db, store, cid);
+  assert.equal((await fetch(nginx + url)).status, 404);
+  assert.equal(await link(), undefined);
+  await writeFile(original, png);
+  await reconcileMedia(db, store);
+  assert.equal((await fetch(nginx + await link())).status, 200);
+});
+
+test('the multipart form reports oversized images as 413', async () => {
+  const res = await upload(Buffer.alloc(10_000_001));
+  assert.equal(res.status, 413);
+  assert.match(res.headers.get('content-security-policy'), /default-src 'self'/);
+  assert.equal(await link(), undefined);
+});
+
+test('initial media uses the add Site Grant even when the creator has local edit access', async t => {
+  await owner.query('UPDATE collections SET require_site_grant=true');
+  await owner.query('UPDATE entries SET created_by=(SELECT id FROM principals)');
+  provider.response.profile = { site_grants: [{ role: 'add', scope: 'global', site: '*' }] };
+  t.after(() => { delete provider.response.profile; });
+  assert.equal((await upload()).status, 303);
+  assert.equal((await upload(Buffer.alloc(0))).status, 403);
+});
+
+test('loss of a publisher database connection cannot resurrect withdrawn nginx bytes', async t => {
+  await owner.query('UPDATE collections SET public_level=1 WHERE legacy_sgn=42');
+  assert.equal((await upload()).status, 303);
+  const url = await link();
+  const nginx = await proxy(t);
+  const pool = new Pool({ connectionString: databaseUrl, application_name: 'synthetic-media-worker' });
+  t.after(() => pool.end());
+  let resume, arrived;
+  const blocked = new Promise(resolve => { arrived = resolve; });
+  const pending = new Promise(resolve => { resume = resolve; });
+  class DelayedDisk extends DiskMedia {
+    async publish(cid, file) {
+      arrived();
+      await pending;
+      await super.publish(cid, file);
+    }
+  }
+  const job = assert.rejects(publishMedia(pool, new DelayedDisk(root), cid));
+  await blocked;
+  await owner.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name='synthetic-media-worker'");
+  const restricting = policy(0);
+  await Promise.race([restricting, new Promise(resolve => setTimeout(resolve, 300))]);
+  resume();
+  await job;
+  assert.equal((await restricting).headers.get('location'), collection);
+  assert.equal((await fetch(nginx + url)).status, 404);
+});
+
+test('an identical subject from another issuer cannot access an attachment', async () => {
+  assert.equal((await upload()).status, 303);
+  const path = await link();
+  const alternate = await login(listen, '127.0.0.3');
+  const app = express();
+  const partner = await listen('127.0.0.1', app);
+  app.use(createApp(db, {
+    SIGNPUDDLE_ORIGIN: partner, OIDC_ISSUER: alternate.issuer, OIDC_SITE: 'synthetic.test',
+    OIDC_CLIENT_ID: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-secret', MEDIA_ROOT: root,
+  }));
+  const handle = await signIn(partner);
+  const headers = { cookie: handle };
+  const session = await fetch(partner + '/auth/session', { headers });
+  assert.equal(session.status, 200);
+  assert.equal((await fetch(partner + path, { headers })).status, 404);
+  const csrf = /name="csrf" value="([^"]+)"/.exec(await session.text())[1];
+  const result = await fetch(partner + path + '/delete', {
+    method: 'POST', headers: { ...headers, origin: partner }, body: new URLSearchParams({ csrf, confirm: 'yes', revision: 2 }),
+  });
+  assert.equal(result.status, 404);
+  assert.equal((await get(path)).status, 200);
+});
+
+test('nginx supports seeking and HEAD on a published MP4 linked from an anonymous Entry', async t => {
+  const video = sample('mp4');
+  await owner.query('UPDATE collections SET public_level=1 WHERE legacy_sgn=42');
+  assert.equal((await upload(video, 'sample.mp4', 'video/mp4')).status, 303);
+  const url = await link();
+  assert.ok((await (await fetch(origin + entry)).text()).includes(url));
+  const nginx = await proxy(t);
+  const head = await fetch(nginx + url, { method: 'HEAD' });
+  assert.equal(head.headers.get('content-type'), 'video/mp4');
+  assert.equal(head.headers.get('content-length'), String(video.length));
+  const seek = await fetch(nginx + url, { headers: { range: 'bytes=4-7' } });
+  assert.equal(seek.status, 206);
+  assert.equal(await seek.text(), 'ftyp');
+  assert.equal((await policy(0)).headers.get('location'), collection);
+  assert.equal((await fetch(nginx + url, { headers: { range: 'bytes=0-2' } })).status, 404);
+});
+
+test('an interrupted multipart request clears partial staging bytes', async () => {
+  const { request } = await import('node:https');
+  const { setTimeout: delay } = await import('node:timers/promises');
+  const fields = await form();
+  const stages = async () => readdir(join(root, 'stage')).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const original = await stages();
+  const req = request(origin + entry + '/media', {
+    method: 'POST', headers: { origin, cookie, 'content-type': 'multipart/form-data; boundary=synthetic' },
+  });
+  req.on('error', () => {});
+  for (const [name, value] of Object.entries(fields)) {
+    req.write('--synthetic\r\nContent-Disposition: form-data; name="' + name + '"\r\n\r\n' + value + '\r\n');
+  }
+  req.write('--synthetic\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n');
+  req.write(Buffer.alloc(65536));
+  try {
+    for (let n = 0; n < 100 && (await stages()).length === original.length; n++) await delay(20);
+    assert.equal((await stages()).length, original.length + 1);
+  } finally { req.destroy(); }
+  for (let n = 0; n < 100 && (await stages()).length !== original.length; n++) await delay(20);
+  assert.deepEqual(await stages(), original);
+  assert.equal(await link(), undefined);
 });

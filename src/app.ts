@@ -40,17 +40,18 @@ export function createApp(db: Pool, env: NodeJS.ProcessEnv, additional: Withdraw
   const auth = configureAuthentication(db, env);
   const media = env.MEDIA_ROOT ? new DiskMedia(env.MEDIA_ROOT) : undefined;
   const withdraw = withdrawal(media, additional);
-  const project = async (cid: string) => {
+  const publishCollectionMedia = async (cid: string) => {
     if (media) await publishMedia(db, media, cid);
   };
   if (auth) {
     app.use(auth.routes);
-    if (media) app.use(mediaRoutes(db, media, auth.registration, auth.sessions, auth.challenge, project));
+    if (media) app.use(mediaRoutes(db, media, auth.registration, auth.sessions, auth.challenge));
     app.use(writing(db, auth.registration, auth.sessions, auth.challenge, withdraw));
-    app.use(administration(db, auth.registration, auth.sessions, auth.challenge, withdraw, project));
+    app.use(administration(db, auth.registration, auth.sessions, auth.challenge, withdraw, publishCollectionMedia));
   }
   app.use(browse(db, auth?.sessions, auth?.challenge, !!media));
   app.use((_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (res.headersSent) return res.destroy();
     res.status(503).send("Service unavailable");
   });
   return app;

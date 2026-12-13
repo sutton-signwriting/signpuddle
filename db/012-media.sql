@@ -10,7 +10,7 @@ CREATE TABLE media (
   filename text NOT NULL CHECK (length(filename) BETWEEN 1 AND 200),
   position integer NOT NULL CHECK (position > 0),
   uploader uuid NOT NULL REFERENCES principals,
-  state text NOT NULL DEFAULT 'ready' CHECK (state IN ('ready','deleted')),
+  state text NOT NULL DEFAULT 'ready' CHECK (state IN ('ready','damaged','deleted')),
   legacy_attachment text,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),

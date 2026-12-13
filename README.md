@@ -20,7 +20,7 @@ npm ci
 npm run typecheck
 npm run build
 DATABASE_URL="$OWNER_URL" npm run migrate
-psql "$OWNER_URL" -v ON_ERROR_STOP=1 -c 'GRANT SELECT ON public_collections, public_entries, public_terms, public_alphabet, public_signs, public_symbols TO signpuddle'
+psql "$OWNER_URL" -v ON_ERROR_STOP=1 -c 'GRANT SELECT ON public_collections, public_entries, public_terms, public_alphabet, public_signs, public_symbols, public_media TO signpuddle'
 # Optional synthetic Collections for a fresh local database only
 psql "$OWNER_URL" -v ON_ERROR_STOP=1 -f db/demo.sql
 DATABASE_URL='postgresql://signpuddle:local-password@127.0.0.1:5432/signpuddle' PORT=3000 npm start
@@ -35,7 +35,7 @@ Visit `/` for browser language negotiation or open `/en/`, `/pt/`,
 for Brazilian Portuguese. Change UI Catalog messages in `src/catalogs/v1/`
 and rebuild.
 
-Install FFmpeg and run `npx playwright install chromium` once, then `npm test` with Docker
+Install FFmpeg and util-linux (for `flock`), then run `npx playwright install chromium` once, then `npm test` with Docker
 available. The tests build the service and use disposable PostgreSQL 17
 containers with synthetic credentials. They cover database outage recovery,
 Collection visibility, paging and localized browsing with JavaScript disabled.
@@ -107,7 +107,7 @@ Express serves the fonts, core FSW module and symbol dimensions locally.
 
 The schema owner needs permission to install pg_trgm. Migration 002 seeds
 the ISWA inventory from the pinned font database. The anonymous web role only needs
-the six public views above. Keep the built render-child.js alongside the
+the seven public views above. Keep the built render-child.js alongside the
 server. Rendering permits 128 symbols per field, 64 passage segments,
 one million pixels and two seconds per image. FSW remains readable when
 an image exceeds the limits.
@@ -192,17 +192,18 @@ GRANT SELECT, INSERT, UPDATE ON media TO signpuddle;
 GRANT UPDATE (media_generation) ON collections TO signpuddle;
 ```
 
-Install FFmpeg with the PNG, JPEG, GIF and MOV/MP4 demuxers and decoders.
+Install util-linux for `flock` and FFmpeg with the PNG, JPEG, GIF and
+MOV/MP4 demuxers and decoders.
 Set `MEDIA_ROOT` to an existing, dedicated absolute directory outside
 the release, owned by the instance service account. Use the same root for
 the web process and reconciliation. Keep staging and production separate.
 Without this setting the upload UI is disabled and visibility changes
 requiring withdrawal of existing files fail closed.
 
-Use a single local filesystem supporting hard links. Create `public/` under
+Use a single local filesystem supporting hard links and advisory locks. Create `public/` under
 the root and mount **only that subdirectory** read-only for nginx. Allow
 directory traversal and read access there (service umask 0022). Keep
-`stage/`, `objects/` and the installation marker private. Include
+`stage/`, `objects/`, `locks/` and the installation marker private. Include
 [media.conf](deploy/nginx/media.conf) in the server block, adjusting
 the alias for the instance mount. Apply staging Access controls to this
 location too and repeat any inherited security headers there. Set
@@ -355,7 +356,7 @@ no account sync, legacy claim binding or Activity Telemetry.
 
 For either authentication mode migrate through 012 and grant the web role
 these additional permissions. Anonymous-only installations still need just
-the six public views.
+the seven public views.
 
 ```sql
 GRANT SELECT ON iswa_symbols, case_folds TO signpuddle;

@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { sample } from '../support/media.js';
 import assert from 'node:assert/strict';
 import { createApp } from '../dist/app.js';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -28,7 +32,9 @@ before(async t => {
   listen = await httpsFixture(t);
   const app = express();
   origin = await listen('127.0.0.1', app);
-  app.use(createApp(db, { ...local, SIGNPUDDLE_ORIGIN: origin }));
+  const root = await mkdtemp(join(tmpdir(), 'local-media-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  app.use(createApp(db, { ...local, SIGNPUDDLE_ORIGIN: origin, MEDIA_ROOT: root }));
   await grantCollectionAccess(owner);
   operatorUrl = ownerUrl.replace('postgres:synthetic-admin-password', 'accounts:synthetic-account-password');
   await owner.query(`
@@ -385,4 +391,33 @@ test('a local writer can resume a private draft after logout and confirm deletio
   const removed = await post(returnTo, cookie, { csrf, action: 'delete', confirm: 'yes', revision: '1' });
   assert.equal(removed.headers.get('location'), collection);
   assert.equal((await get(entry, cookie)).status, 404);
+});
+
+test('local attachment removal returns to the Entry after a password challenge', async () => {
+  const creator = await operator('Photo editor');
+  const created = await post('/en/collections/new', creator.cookie, {
+    csrf: creator.csrf, name: 'Photos', language: 'ASL', country: 'US',
+    kind: 'dictionary', icon: '📘', public_level: '0', registered_level: '0',
+  });
+  const collection = created.headers.get('location');
+  const { rows: [row] } = await owner.query(`INSERT INTO entries(collection_id, sign)
+    VALUES($1, 'L520x520S10000490x490') RETURNING id`, [collection.split('/').at(-1)]);
+  const entry = collection + '/entries/' + row.id;
+  const cookie = cookieFor(await signIn('Photo editor'));
+  const csrf = token(await (await get(entry, cookie)).text());
+  const body = new FormData();
+  body.set('csrf', csrf);
+  body.set('revision', '1');
+  body.set('file', new Blob([sample('png')], { type: 'image/png' }), 'photo.png');
+  const saved = await fetch(origin + entry + '/media', { method: 'POST', redirect: 'manual', headers: { cookie, origin }, body });
+  assert.equal(saved.status, 303);
+  const html = await (await get(entry, cookie)).text();
+  const remove = /action="([^"]+\/media\/[^"]+\/delete)"/.exec(html)[1];
+  const fields = { csrf, revision: 2, confirm: 'yes' };
+  const challenge = await post(remove, cookie, fields);
+  assert.match(await challenge.text(), /name="password"/);
+  const confirmed = await post('/auth/step-up', cookie, { csrf, password, returnTo: entry });
+  assert.equal(confirmed.headers.get('location'), entry);
+  assert.equal((await post(remove, cookie, fields)).headers.get('location'), entry);
+  assert.doesNotMatch(await (await get(entry, cookie)).text(), /photo.png/);
 });

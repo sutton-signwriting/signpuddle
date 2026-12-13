@@ -1,4 +1,5 @@
-import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream, realpathSync } from 'node:fs';
 import { chmod, link, lstat, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -26,6 +27,7 @@ export function publicPath(cid: string, file: Omit<Projection, 'object_key'>) {
 
 export interface MediaStorage {
   checkInstance(id: string, initialize: boolean): Promise<void>;
+  exclusive(cid: string, work: () => Promise<void>): Promise<void>;
   stage(input: Readable, filename: string, type: string): Promise<Staged>;
   discard(key: string): Promise<void>;
   put(cid: string, key: string): Promise<void>;
@@ -124,6 +126,24 @@ export class DiskMedia implements MediaStorage {
       }
     }
     if (await readFile(marker, 'utf8') !== id) throw Error('Wrong media installation');
+  }
+
+  // The descriptor belongs to this process. flock(1) acquires its lock
+  // on the shared open file description, which survives the child exiting.
+  async exclusive(cid: string, work: () => Promise<void>) {
+    const dir = join(this.root, 'locks');
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const lock = await open(join(dir, uuid(cid)), 'a', 0o600);
+    try {
+      const child = spawn('flock', ['--exclusive', '--timeout', '5', '3'], {
+        stdio: ['ignore', 'ignore', 'ignore', lock.fd],
+      });
+      const [status] = await once(child, 'close');
+      if (status !== 0) throw Error('Media lock unavailable');
+      await work();
+    } finally {
+      await lock.close();
+    }
   }
 
   private stagePath(key: string) { return join(this.root, 'stage', uuid(key)); }
