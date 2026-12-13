@@ -6,6 +6,8 @@
 
 **Status:** open
 
+**Model used:** `gpt-6.3-astra` (reasoning effort: high, `-p astra` — security-critical legacy claim binding and Login partner contract boundary)
+
 **Model tier recommendation:** astra-high
 
 **Spec:** [Legacy claim handoff](../../../docs/spec.md#legacy-claim-handoff)
