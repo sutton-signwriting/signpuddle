@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { before, beforeEach, test } from 'node:test';
 import { Pool } from 'pg';
 import { administer, changeGrant, loadPolicy } from '../dist/administration.js';
+import { deposit, fields, issueForm, saveDraft, selectVersion } from '../dist/drafts.js';
+import { deleteEntry, publish } from '../dist/publication.js';
 import { ConfirmationRequired, SessionEnded, SessionStore } from '../dist/session-store.js';
 import { writeCollection } from '../dist/write-auth.js';
 import { startDatabase } from '../support/service.js';
@@ -15,10 +17,11 @@ let db, sessions, previous;
 class ControlledSessions extends SessionStore {
   authority = { mode: 'oidc', issuer: 'https://synthetic.test', grants: [], canCreateAndRecover: false };
   events = [];
+  check = 'privileged';
 
   write(who, check, change) {
     assert.deepEqual(who, actor);
-    assert.equal(check, 'privileged');
+    assert.equal(check, this.check);
     return this.transaction(async client => {
       this.client = client;
       return change(client, this.authority, async () => {
@@ -76,18 +79,22 @@ test('an unpinned content change reaches preparation and commit on the session c
   assert.equal(result, 7);
 });
 
-async function whileBlocked(options, change) {
+function whileBlocked(options, change) {
+  return whileLocked('collections', () => write(options), change);
+}
+
+async function whileLocked(table, run, change) {
   const blocker = await db.connect();
   let pending;
   try {
     await blocker.query('BEGIN');
-    await blocker.query('SELECT id FROM collections WHERE id=$1 FOR UPDATE', [cid]);
-    pending = write(options);
+    await blocker.query('SELECT id FROM ' + table + ' FOR UPDATE');
+    pending = run();
     for (let attempt = 0; ; attempt++) {
       const waiting = await blocker.query(`SELECT 1 FROM pg_locks
         WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`);
       if (waiting.rowCount) break;
-      assert.ok(attempt < 150, 'Expected a write waiting on the Collection');
+      assert.ok(attempt < 150, 'Expected a write waiting on ' + table);
       await new Promise(resolve => setTimeout(resolve, 10));
     }
     await blocker.query(change);
@@ -212,3 +219,161 @@ for (const expiry of [ConfirmationRequired, SessionEnded]) {
     assert.equal((await db.query('SELECT FROM audit_events')).rowCount, 0);
   });
 }
+
+const target = { cid, eid: null, owner: actor.id };
+const payload = fields({ sign: 'L520x520S10000490x490', terms: 'garden', text: 'private copy' });
+
+test('expiry at ordinary save keeps the late submission private and available for retry', async () => {
+  sessions.check = 'ordinary';
+  const token = await issueForm(db, target, 'csrf', null);
+  const binding = await deposit(db, cid, null, 'csrf', token, payload);
+  sessions.expired = new SessionEnded();
+  await assert.rejects(saveDraft(sessions, actor, target, binding), SessionEnded);
+  assert.deepEqual(sessions.events, ['recheck']);
+  assert.equal((await db.query('SELECT FROM drafts')).rowCount, 0);
+  assert.deepEqual((await db.query('SELECT id, payload FROM draft_recoveries')).rows, [{ id: binding.id, payload }]);
+  sessions.expired = undefined;
+  const { saved, item } = await saveDraft(sessions, actor, target, binding);
+  assert.deepEqual(saved.payload, payload);
+  assert.deepEqual(item, previous);
+  assert.equal((await db.query('SELECT FROM draft_recoveries')).rowCount, 0);
+  await assert.rejects(saveDraft(sessions, actor, target, binding), { status: 409 });
+  assert.deepEqual(sessions.events, ['recheck', 'recheck']);
+});
+
+async function savedDraft() {
+  const token = await issueForm(db, target, 'csrf', null);
+  const binding = await deposit(db, cid, null, 'csrf', token, payload);
+  sessions.check = 'ordinary';
+  const result = await saveDraft(sessions, actor, target, binding);
+  sessions.events = [];
+  return result;
+}
+
+test('version selection and confirmed discard recheck before changing either private copy', async () => {
+  const { saved } = await savedDraft();
+  const token = await issueForm(db, target, 'csrf', null, saved);
+  const other = fields({ text: 'second tab' });
+  const copy = await deposit(db, cid, null, 'csrf', token, other);
+  const selected = { draft: saved.id, revision: '1', base: '' };
+  sessions.expired = new SessionEnded();
+  for (const action of [
+    { action: 'restore', recovery: copy.id },
+    { action: 'discard', confirm: 'yes', recovery: copy.id },
+    { action: 'discard', confirm: 'yes' },
+  ]) {
+    await assert.rejects(selectVersion(sessions, actor, target, { ...selected, ...action }), SessionEnded);
+  }
+  assert.deepEqual(sessions.events, ['recheck', 'recheck', 'recheck']);
+  assert.deepEqual((await db.query('SELECT * FROM drafts')).rows, [saved]);
+  assert.deepEqual((await db.query('SELECT id, payload FROM draft_recoveries')).rows, [{ id: copy.id, payload: other }]);
+  sessions.expired = undefined;
+  await selectVersion(sessions, actor, target, { ...selected, action: 'restore', recovery: copy.id });
+  assert.deepEqual((await db.query('SELECT revision, payload FROM drafts')).rows, [{ revision: 2, payload: other }]);
+  await assert.rejects(selectVersion(sessions, actor, target, { ...selected, action: 'discard', confirm: 'yes' }), { status: 409 });
+  assert.equal(sessions.events.length, 4);
+});
+
+test('only a fresh add grant and a live session can publish the exact saved draft', async () => {
+  await db.query('UPDATE collections SET require_site_grant=true');
+  const { saved, item } = await savedDraft();
+  sessions.check = 'site';
+  const submit = () => publish(sessions, actor, target, saved, item);
+  sessions.authority.grants = [{ ...regional, role: 'edit' }];
+  await assert.rejects(submit(), { status: 403 });
+  assert.deepEqual(sessions.events, []);
+  sessions.authority.grants = [{ ...regional, role: 'add' }];
+  sessions.expired = new SessionEnded();
+  await assert.rejects(submit(), SessionEnded);
+  assert.deepEqual(sessions.events, ['recheck']);
+  assert.deepEqual((await db.query('SELECT * FROM drafts')).rows, [saved]);
+  for (const table of ['entries', 'terms', 'entry_signs', 'entry_symbols', 'activity_events', 'audit_events']) {
+    assert.equal((await db.query('SELECT FROM ' + table)).rowCount, 0, table);
+  }
+  assert.equal((await loadPolicy(db, cid, actor.id)).content_revision, 1);
+  sessions.expired = undefined;
+  const id = await submit();
+  assert.deepEqual((await db.query('SELECT id, sign, terms FROM public_entries')).rows,
+    [{ id, sign: payload.sign, terms: ['garden'] }]);
+  for (const table of ['entry_signs', 'entry_symbols', 'activity_events']) {
+    assert.deepEqual((await db.query('SELECT entry_id FROM ' + table)).rows, [{ entry_id: id }], table);
+  }
+  assert.deepEqual((await db.query('SELECT action, revision FROM audit_events')).rows,
+    [{ action: 'entry-create', revision: 1 }]);
+  assert.equal((await loadPolicy(db, cid, actor.id)).content_revision, 2);
+  assert.equal((await db.query('SELECT FROM drafts')).rowCount, 0);
+});
+
+test('publication waits for a newer draft and rejects it before recheck', async () => {
+  const { saved, item } = await savedDraft();
+  const submit = () => publish(sessions, actor, target, saved, item);
+  await assert.rejects(whileLocked('drafts', submit,
+    `UPDATE drafts SET revision=2, payload=jsonb_set(payload, '{text}', '"later copy"')`), { status: 409 });
+  assert.deepEqual(sessions.events, []);
+  assert.deepEqual((await db.query('SELECT revision, payload FROM drafts')).rows,
+    [{ revision: 2, payload: { ...payload, text: 'later copy' } }]);
+  assert.equal((await db.query('SELECT FROM entries')).rowCount, 0);
+});
+
+test('publishing without a saved policy snapshot releases preflight locks before fresh authorization', async () => {
+  await db.query('UPDATE collections SET require_site_grant=true');
+  const { saved } = await savedDraft();
+  sessions.authority.grants = [{ ...regional, role: 'add' }];
+  const checks = [];
+  sessions.write = async function(who, check, change) {
+    checks.push(check);
+    if (check === 'site') {
+      await db.query('SELECT id FROM collections FOR UPDATE NOWAIT');
+      await db.query('SELECT id FROM drafts FOR UPDATE NOWAIT');
+      await db.query("UPDATE collections SET region='US-NY'");
+    }
+    this.check = check;
+    return ControlledSessions.prototype.write.call(this, who, check, change);
+  };
+  await assert.rejects(publish(sessions, actor, target, saved), { status: 409 });
+  assert.deepEqual(checks, ['ordinary', 'site']);
+  assert.deepEqual(sessions.events, []);
+  assert.deepEqual((await db.query('SELECT * FROM drafts')).rows, [saved]);
+});
+
+test('a newer Entry or expired confirmation prevents deletion and withdrawal', async () => {
+  const eid = randomUUID();
+  await db.query('INSERT INTO entries (id, collection_id, sign) VALUES ($1,$2,$3)', [eid, cid, payload.sign]);
+  await db.query('UPDATE collections SET require_site_grant=true');
+  const item = await loadPolicy(db, cid, actor.id);
+  const withdraw = async (collection, client, entry) => {
+    assert.equal(collection, cid);
+    assert.equal(client, sessions.client);
+    assert.equal(entry, eid);
+    sessions.events.push('withdraw');
+  };
+  const remove = revision => deleteEntry(sessions, actor, { ...target, eid }, item, revision, withdraw);
+  sessions.authority.grants = [regional];
+  await assert.rejects(remove('1'), { status: 403 });
+  sessions.authority.grants = [{ ...regional, role: 'manage' }];
+  await assert.rejects(whileLocked('entries', () => remove('1'), 'UPDATE entries SET revision=2'), { status: 409 });
+  assert.deepEqual(sessions.events, []);
+  sessions.expired = new ConfirmationRequired();
+  await assert.rejects(remove('2'), ConfirmationRequired);
+  assert.deepEqual(sessions.events, ['recheck']);
+  assert.deepEqual((await db.query('SELECT id, revision FROM entries WHERE deleted_at IS NULL')).rows, [{ id: eid, revision: 2 }]);
+  assert.equal((await db.query('SELECT FROM audit_events')).rowCount, 0);
+  assert.equal((await db.query('SELECT FROM activity_events')).rowCount, 0);
+  assert.equal((await loadPolicy(db, cid, actor.id)).content_revision, 1);
+  sessions.expired = undefined;
+  await remove('2');
+  assert.deepEqual(sessions.events, ['recheck', 'recheck', 'withdraw']);
+  assert.equal((await db.query('SELECT FROM public_entries')).rowCount, 0);
+  assert.deepEqual((await db.query('SELECT action, revision FROM audit_events')).rows,
+    [{ action: 'entry-delete', revision: 3 }]);
+});
+
+test('an Entry removed during authorization stays missing even without the required Site Grant', async () => {
+  const eid = randomUUID();
+  await db.query('INSERT INTO entries (id, collection_id, sign) VALUES ($1,$2,$3)', [eid, cid, payload.sign]);
+  await db.query('UPDATE collections SET require_site_grant=true');
+  const item = await loadPolicy(db, cid, actor.id);
+  const remove = () => deleteEntry(sessions, actor, { ...target, eid }, item, '1', async () => sessions.events.push('withdraw'));
+  await assert.rejects(whileLocked('collections', remove, 'UPDATE entries SET deleted_at=now()'), { status: 404 });
+  assert.deepEqual(sessions.events, []);
+});

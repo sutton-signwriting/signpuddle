@@ -1,9 +1,9 @@
 import type { PoolClient } from 'pg';
-import { covers, levels } from './policy.js';
-import type { Authority } from './session-store.js';
+import { covers } from './policy.js';
+import type { Actor, Authority, SessionStore } from './session-store.js';
 import { AdminError, type CollectionPolicySnapshot, type Withdraw } from './administration.js';
-import { lockTarget, type Draft, type Fields, type Target } from './drafts.js';
-import { checkPolicyDrift } from './write-auth.js';
+import { prepareTarget, writerRole, type Draft, type Fields, type Target } from './drafts.js';
+import { checkPolicyDrift, preflightCollection, writeCollection } from './write-auth.js';
 import { parseTerms } from './term-lines.js';
 import { canonical } from './signwriting.js';
 
@@ -50,24 +50,29 @@ export function checkAuthority(previous: CollectionPolicySnapshot, item: Collect
   if (item.require_site_grant && !covers(authority.grants, role, item)) throw new AdminError(403);
 }
 
-export async function publish(db: PoolClient, target: Target, saved: Draft, previous: CollectionPolicySnapshot,
-  authority: Authority, recheck: () => Promise<void>) {
-  const { eid } = target;
-  const { item, draft, entry } = await lockTarget(db, target);
-  checkAuthority(previous, item, authority, eid ? 'edit' : 'add');
-  if (draft?.id !== saved.id || draft.revision !== saved.revision ||
-      (entry?.revision ?? null) !== draft.base_revision) throw new AdminError(409);
-  await recheck();
-  const terms = validateEntry(draft.payload);
-  const result = await saveEntry(db, target, draft.payload, terms);
-  if (!eid && authority.mode === 'oidc' && draft.payload.sign) {
-    await db.query(`INSERT INTO activity_events (entry_id, date, country, region)
-      SELECT e.id, (e.created_at AT TIME ZONE 'UTC')::date, c.country, c.region
-      FROM entries e JOIN public_collections c ON c.id=e.collection_id WHERE e.id=$1`, [result.id]);
-  }
-  await recordChange(db, target, result, eid ? 'entry-edit' : 'entry-create');
-  await db.query('DELETE FROM drafts WHERE id=$1 AND revision=$2', [saved.id, saved.revision]);
-  return result.id;
+export async function publish(sessions: SessionStore, actor: Actor, target: Target, saved: Draft, snapshot?: CollectionPolicySnapshot) {
+  const role = writerRole(target);
+  const previous = snapshot ?? (await preflightCollection(sessions, actor, target, role, prepareTarget)).item;
+  return writeCollection(sessions, actor, {
+    target, previous, role,
+    async prepare({ db }) {
+      const { draft, entry } = await prepareTarget(db, target);
+      if (draft?.id !== saved.id || draft.revision !== saved.revision ||
+          (entry?.revision ?? null) !== draft.base_revision) throw new AdminError(409);
+      return { draft, terms: validateEntry(draft.payload) };
+    },
+    async commit({ db, authority, prepared: { draft, terms } }) {
+      const result = await saveEntry(db, target, draft.payload, terms);
+      if (!target.eid && authority.mode === 'oidc' && draft.payload.sign) {
+        await db.query(`INSERT INTO activity_events (entry_id, date, country, region)
+          SELECT e.id, (e.created_at AT TIME ZONE 'UTC')::date, c.country, c.region
+          FROM entries e JOIN public_collections c ON c.id=e.collection_id WHERE e.id=$1`, [result.id]);
+      }
+      await recordChange(db, target, result, target.eid ? 'entry-edit' : 'entry-create');
+      await db.query('DELETE FROM drafts WHERE id=$1 AND revision=$2', [draft.id, draft.revision]);
+      return result.id;
+    },
+  });
 }
 
 // The caller holds the Collection lock and has checked permission and revisions.
@@ -86,15 +91,20 @@ export async function saveEntry(db: PoolClient, { cid, eid, owner }: Target,
   return result;
 }
 
-export async function deleteEntry(db: PoolClient, target: Target, previous: CollectionPolicySnapshot, authority: Authority,
-  revision: string, recheck: () => Promise<void>, withdraw: Withdraw) {
-  const { item, entry } = await lockTarget(db, target, levels.manage);
-  checkAuthority(previous, item, authority, 'manage');
-  if (String(entry.revision) !== revision) throw new AdminError(409);
-  await recheck();
-  if (item.public_level) await withdraw(item.id, db, target.eid!);
-  const { rows: [deleted] } = await db.query(`UPDATE entries SET deleted_at=clock_timestamp(),
-    updated_at=clock_timestamp(), updated_by=$1, revision=revision+1
-    WHERE collection_id=$2 AND id=$3 RETURNING id, revision`, [target.owner, target.cid, target.eid]);
-  await recordChange(db, target, deleted, 'entry-delete');
+export function deleteEntry(sessions: SessionStore, actor: Actor, target: Target, previous: CollectionPolicySnapshot,
+  revision: string, withdraw: Withdraw) {
+  return writeCollection(sessions, actor, {
+    target, previous, role: 'manage',
+    async prepare({ db }) {
+      const { entry } = await prepareTarget(db, target);
+      if (!entry || String(entry.revision) !== revision) throw new AdminError(409);
+    },
+    async commit({ db, item }) {
+      if (item.public_level) await withdraw(item.id, db, target.eid!);
+      const { rows: [deleted] } = await db.query(`UPDATE entries SET deleted_at=clock_timestamp(),
+        updated_at=clock_timestamp(), updated_by=$1, revision=revision+1
+        WHERE collection_id=$2 AND id=$3 RETURNING id, revision`, [target.owner, target.cid, target.eid]);
+      await recordChange(db, target, deleted, 'entry-delete');
+    },
+  });
 }

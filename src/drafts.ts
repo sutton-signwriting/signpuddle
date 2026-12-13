@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { AdminError, loadPolicy, requireLevel } from './administration.js';
-import { levels } from './policy.js';
+import { AdminError } from './administration.js';
 import { termLines } from './term-lines.js';
-import { digest } from './session-store.js';
+import { writeCollection } from './write-auth.js';
+import { digest, type Actor, type SessionStore } from './session-store.js';
 
 export type Target = { owner: string; cid: string; eid: string | null };
 export const limits = { sign: 4096, signtext: 4096, terms: 4096, text: 8000, source: 2000, detail: 4000, attribution: 200 };
@@ -39,11 +39,12 @@ export async function listDrafts(db: Pool, owner: string) {
   return rows;
 }
 
-export async function lockTarget(db: PoolClient, { cid, eid, owner }: Target, minimum: number = eid ? levels.edit : levels.add) {
-  await db.query('SELECT id FROM collections WHERE id=$1 FOR UPDATE', [cid]);
-  const item = await loadPolicy(db, cid, owner);
-  if (!item) throw new AdminError(404);
-  requireLevel(item, levels.view);
+export function writerRole({ eid }: Target) {
+  return eid ? 'edit' : 'add';
+}
+
+export async function prepareTarget(db: PoolClient, target: Target, binding?: Binding) {
+  const { cid, eid, owner } = target;
   type StoredEntry = Omit<Fields, 'terms'> & { created_by: string | null; revision: number; terms: string[] };
   const { rows: [row] } = await db.query<StoredEntry>(`
     SELECT e.created_by, e.revision, e.sign, e.signtext, e.text, e.source, e.detail, e.attribution,
@@ -52,11 +53,13 @@ export async function lockTarget(db: PoolClient, { cid, eid, owner }: Target, mi
   `, [cid, eid]);
   const entry = row && { ...row, terms: termLines(row.terms) };
   if (eid && !entry) throw new AdminError(404);
-  requireLevel(item, minimum);
   const { rows: [draft] } = await db.query<Draft>(`
     SELECT * FROM drafts WHERE owner_id=$1 AND collection_id=$2 AND entry_id IS NOT DISTINCT FROM $3 FOR UPDATE
   `, [owner, cid, eid]);
-  return { item, draft, entry };
+  const copy = binding && await lockRecovery(db, target, binding.id);
+  if (binding && !copy) throw new AdminError(409);
+  if (copy) checkRevision(copy, draft, entry);
+  return { draft, entry, copy };
 }
 
 export async function issueForm(db: PoolClient, { owner, cid, eid }: Target, csrf: string, base: number | null, draft?: Draft) {
@@ -82,16 +85,35 @@ export async function deposit(db: Pool, cid: string, eid: string | null, csrf: s
   return binding;
 }
 
-export function checkRevision(binding: Binding, draft?: Draft, entry?: { revision: number }) {
+function checkRevision(binding: Binding, draft?: Draft, entry?: { revision: number }) {
   if ((draft?.id ?? null) !== binding.draft_id || (draft?.revision ?? null) !== binding.draft_revision ||
       (entry?.revision ?? null) !== binding.base_revision) throw new AdminError(409);
 }
 
-export async function saveDraft(db: PoolClient, target: Target, binding: Binding, payload: Fields, reconcile = false) {
-  const { item, draft, entry } = await lockTarget(db, target);
-  if (draft && !reconcile && draft.base_revision !== binding.base_revision) throw new AdminError(409);
-  checkRevision(binding, draft, entry);
-  return { item, saved: await storeDraft(db, target, binding.id, binding.base_revision, payload) };
+async function lockRecovery(db: PoolClient, { owner, cid, eid }: Target, id: string) {
+  const { rows: [copy] } = await db.query<Binding & { payload: Fields }>(`
+    SELECT id, owner_id, draft_id, draft_revision, base_revision, payload FROM draft_recoveries
+    WHERE id=$1 AND owner_id=$2 AND collection_id=$3 AND entry_id IS NOT DISTINCT FROM $4
+      AND consumed_at IS NOT NULL FOR UPDATE
+  `, [id, owner, cid, eid]);
+  return copy;
+}
+
+export function saveDraft(sessions: SessionStore, actor: Actor, target: Target, binding: Binding,
+  options: { reconcile?: boolean; autosaveCsrf?: string } = {}) {
+  return writeCollection(sessions, actor, {
+    target, role: writerRole(target),
+    async prepare({ db }) {
+      const { draft, copy } = await prepareTarget(db, target, binding);
+      if (!copy || (draft && !options.reconcile && draft.base_revision !== copy.base_revision)) throw new AdminError(409);
+      return copy;
+    },
+    async commit({ db, item, prepared: copy }) {
+      const saved = await storeDraft(db, target, copy.id, copy.base_revision, copy.payload);
+      const token = options.autosaveCsrf && await issueForm(db, target, options.autosaveCsrf, saved.base_revision, saved);
+      return { item, saved, token };
+    },
+  });
 }
 
 async function storeDraft(db: PoolClient, { owner, cid, eid }: Target, recovery: string, base: number | null, payload: Fields) {
@@ -114,24 +136,29 @@ export async function recoveries(db: PoolClient, { owner, cid, eid }: Target) {
   return rows;
 }
 
-export async function selectVersion(db: PoolClient, target: Target, form: Record<string, string>) {
-  const { draft, entry } = await lockTarget(db, target);
-  if (form.draft !== (draft?.id ?? '') || form.revision !== String(draft?.revision ?? '') ||
-      form.base !== String(entry?.revision ?? '')) throw new AdminError(409);
-  if (form.action === 'discard' && !form.recovery) {
-    if (!draft) throw new AdminError(409);
-    await db.query('DELETE FROM drafts WHERE id=$1', [draft.id]);
-    return;
-  }
-  const { owner, cid, eid } = target;
-  const { rows: [copy] } = await db.query(`
-    SELECT payload FROM draft_recoveries WHERE id=$1 AND owner_id=$2 AND collection_id=$3
-      AND entry_id IS NOT DISTINCT FROM $4 AND consumed_at IS NOT NULL FOR UPDATE
-  `, [form.recovery, owner, cid, eid]);
-  if (!copy) throw new AdminError(404);
-  if (form.action === 'discard') {
-    await db.query('DELETE FROM draft_recoveries WHERE id=$1', [form.recovery]);
-    return;
-  }
-  await storeDraft(db, target, form.recovery, entry?.revision ?? null, copy.payload);
+export function selectVersion(sessions: SessionStore, actor: Actor, target: Target, form: Record<string, string>) {
+  return writeCollection(sessions, actor, {
+    target, role: writerRole(target),
+    async prepare({ db }) {
+      const { draft, entry } = await prepareTarget(db, target);
+      if (form.draft !== (draft?.id ?? '') || form.revision !== String(draft?.revision ?? '') ||
+          form.base !== String(entry?.revision ?? '')) throw new AdminError(409);
+      if (form.action === 'discard' && !form.recovery) {
+        if (!draft) throw new AdminError(409);
+        return { draft };
+      }
+      const copy = await lockRecovery(db, target, form.recovery);
+      if (!copy) throw new AdminError(404);
+      return { copy, base: entry?.revision ?? null };
+    },
+    async commit({ db, prepared }) {
+      if (prepared.draft) {
+        await db.query('DELETE FROM drafts WHERE id=$1', [prepared.draft.id]);
+      } else if (form.action === 'discard') {
+        await db.query('DELETE FROM draft_recoveries WHERE id=$1', [prepared.copy.id]);
+      } else {
+        await storeDraft(db, target, prepared.copy.id, prepared.base, prepared.copy.payload);
+      }
+    },
+  });
 }

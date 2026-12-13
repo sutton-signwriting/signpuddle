@@ -701,3 +701,29 @@ test('Login receives only completed UTC days of interactive new signs at creatio
   await run('2020-01-05');
   assert.deepEqual(received.slice(2), [expected('2020-01-02', 'US')]);
 });
+
+test('a preview cannot reuse a private submission discarded while it waited for the Collection', async () => {
+  const cookie = await signIn();
+  const request = { ...await form(create, cookie), action: 'preview', sign, text: 'discarded version' };
+  await owner.query('BEGIN');
+  const lock = await owner.query('SELECT id FROM collections WHERE legacy_sgn=42 FOR UPDATE');
+  const response = post(create, cookie, request);
+  try {
+    for (let wait = 0; ; wait++) {
+      if ((await owner.query('SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))')).rowCount) break;
+      assert.ok(wait < 150);
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    const removed = await owner.query('DELETE FROM draft_recoveries WHERE collection_id=$1 AND consumed_at IS NOT NULL',
+      [lock.rows[0].id]);
+    assert.equal(removed.rowCount, 1);
+    await owner.query('COMMIT');
+  } catch (error) {
+    await owner.query('ROLLBACK');
+    throw error;
+  }
+  const result = await response;
+  assert.equal(result.status, 409);
+  assert.doesNotMatch(await result.text(), /discarded version/);
+  assert.equal((await owner.query('SELECT FROM draft_recoveries')).rowCount, 0);
+});

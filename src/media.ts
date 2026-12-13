@@ -7,7 +7,8 @@ import { AdminError, requireLevel } from './administration.js';
 import type { Challenge } from './auth.js';
 import { locales, uiContext } from './catalogs/v1/index.js';
 import { isUuid } from './collections.js';
-import { lockTarget, type Target } from './drafts.js';
+import { prepareTarget, type Target } from './drafts.js';
+import { lockCollection } from './write-auth.js';
 import { formats, publicPath, type MediaStorage, type Mime, type Projection, type Staged } from './media-storage.js';
 import { checkStorage, publishMedia, withdrawExports } from './media-publication.js';
 import { upload } from './media-upload.js';
@@ -40,7 +41,8 @@ export async function attachments(db: Pool, cid: string, eid: string, actor?: st
 type MediaTarget = Target & { mid?: string };
 
 async function authorize(db: PoolClient, target: MediaTarget) {
-  const { entry, item } = await lockTarget(db, target, levels.add);
+  const item = await lockCollection(db, target.owner, target.cid, 'add', target.eid);
+  const { entry } = await prepareTarget(db, target);
   const initial = !target.mid && initialAttachment(entry.created_by === target.owner, entry.revision);
   requireLevel(item, initial ? levels.add : levels.edit);
   let prior: Projection | undefined;

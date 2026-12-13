@@ -1,17 +1,20 @@
 import type { PoolClient } from 'pg';
 import { AdminError, type CollectionPolicySnapshot, loadPolicy, requireLevel } from './administration.js';
+import type { Target } from './drafts.js';
 import { covers, levels } from './policy.js';
 import type { Actor, Authority, SessionStore } from './session-store.js';
 
 type Context = { db: PoolClient; item: CollectionPolicySnapshot; authority: Authority };
 
-type CollectionWrite<T, Prepared> = {
-  previous: CollectionPolicySnapshot | undefined;
-  revision: string;
-  role: 'manage' | 'admin' | 'recover';
+type Access =
+  | { target: Target; role: 'manage'; previous: CollectionPolicySnapshot; revision?: never }
+  | { target: Target; role: 'add' | 'edit'; previous?: CollectionPolicySnapshot; revision?: never }
+  | { target?: never; role: 'manage' | 'admin' | 'recover'; previous: CollectionPolicySnapshot | undefined; revision: string };
+
+type CollectionWrite<T, Prepared> = Access & {
   // Preparation may lock and verify rows. Leave mutations and withdrawal to commit.
   prepare?(ctx: Context): Promise<Prepared>;
-  commit(ctx: Context & { prepared: Prepared | undefined }): Promise<T>;
+  commit(ctx: Context & { prepared: Prepared }): Promise<T>;
 };
 
 export function checkPolicyDrift(previous: CollectionPolicySnapshot, item: CollectionPolicySnapshot, revision?: string) {
@@ -20,22 +23,54 @@ export function checkPolicyDrift(previous: CollectionPolicySnapshot, item: Colle
       item.country !== previous.country || item.region !== previous.region) throw new AdminError(409);
 }
 
+export async function lockCollection(db: PoolClient, actor: string, cid: string, role: Access['role'], eid?: string | null) {
+  const locked = await db.query('SELECT id FROM collections WHERE id=$1 FOR UPDATE', [cid]);
+  if (!locked.rowCount) throw new AdminError(404);
+  // Reload grants in a new statement after waiting behind another administrator.
+  const item = await loadPolicy(db, cid, actor);
+  if (!item) throw new AdminError(404);
+  if (role !== 'recover') {
+    // A viewer can distinguish an absent Entry from a forbidden change.
+    if (eid && item.level >= levels.view) {
+      const found = await db.query('SELECT FROM active_entries WHERE collection_id=$1 AND id=$2', [cid, eid]);
+      if (!found.rowCount) throw new AdminError(404);
+    }
+    requireLevel(item, levels[role]);
+  }
+  return item;
+}
+
+// An ordinary preflight supplies expectations only. Finish its transaction
+// before contacting Login, and lock and authorize again on the final write.
+export function preflightCollection<T>(sessions: SessionStore, actor: Actor, target: Target,
+  role: 'add' | 'edit' | 'manage', prepare: (db: PoolClient, target: Target) => Promise<T>) {
+  return sessions.write(actor, 'ordinary', async db => {
+    if (target.owner !== actor.id) throw new AdminError(403);
+    const item = await lockCollection(db, actor.id, target.cid, role, target.eid);
+    return { item, prepared: await prepare(db, target) };
+  });
+}
+
 export function writeCollection<T, Prepared = undefined>(sessions: SessionStore, actor: Actor, write: CollectionWrite<T, Prepared>) {
-  return sessions.write(actor, 'privileged', async (db, authority, recheck) => {
-    const { previous, revision, role } = write;
+  const { target, previous, revision, role } = write;
+  const check = role === 'add' || role === 'edit'
+    ? previous?.require_site_grant ? 'site' : 'ordinary'
+    : 'privileged';
+  return sessions.write(actor, check, async (db, authority, recheck) => {
     // Even an absent recovery target goes through the fresh session check.
-    if (!previous || (role === 'recover' && !authority.canCreateAndRecover)) throw new AdminError(404);
-    const locked = await db.query('SELECT id FROM collections WHERE id=$1 FOR UPDATE', [previous.id]);
-    if (!locked.rowCount) throw new AdminError(404);
-    // Reload grants in a new statement after waiting behind another administrator.
-    const item = await loadPolicy(db, previous.id, actor.id);
-    if (!item) throw new AdminError(404);
-    if (role !== 'recover') requireLevel(item, levels[role]);
-    checkPolicyDrift(previous, item, revision);
-    if (role !== 'recover' && item.require_site_grant && !covers(authority.grants, role, item)) throw new AdminError(403);
+    if (role === 'recover' && !authority.canCreateAndRecover) throw new AdminError(404);
+    if (target && target.owner !== actor.id) throw new AdminError(403);
+    const cid = target?.cid ?? previous?.id;
+    if (!cid) throw new AdminError(404);
+    const item = await lockCollection(db, actor.id, cid, role, target?.eid);
+    if (previous) {
+      if (previous.id !== item.id) throw new AdminError(409);
+      checkPolicyDrift(previous, item, revision);
+      if (role !== 'recover' && item.require_site_grant && !covers(authority.grants, role, item)) throw new AdminError(403);
+    }
     const ctx = { db, item, authority };
     const prepared = await write.prepare?.(ctx);
     await recheck();
-    return write.commit({ ...ctx, prepared });
+    return write.commit({ ...ctx, prepared: prepared as Prepared });
   });
 }

@@ -8,12 +8,12 @@ import { AdminError, type Withdraw } from './administration.js';
 import type { Challenge } from './auth.js';
 import { locales, uiContext } from './catalogs/v1/index.js';
 import { isUuid } from './collections.js';
-import { levels } from './policy.js';
+import { preflightCollection, writeCollection } from './write-auth.js';
 import { InvalidField, deleteEntry, publish, validateEntry } from './publication.js';
 import { render } from './render.js';
 import {
-  type Binding, type Fields, checkRevision, deposit, fields, issueForm, limits,
-  listDrafts, lockTarget, recoveries, selectVersion, saveDraft,
+  type Binding, type Fields, deposit, fields, issueForm, limits,
+  listDrafts, prepareTarget, recoveries, selectVersion, saveDraft, writerRole,
 } from './drafts.js';
 import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type SessionStore } from './session-store.js';
 
@@ -66,7 +66,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
     let autosave = false;
     let transfer = false;
     try {
-      let submission: { binding: Binding; payload: Fields; action: string } | undefined;
+      let submission: { binding: Binding; action: string } | undefined;
       if (post) {
         if (!cid || req.get('origin') !== login.origin) return fail(403);
         await new Promise<void>((resolve, reject) => parse(req, res, error =>
@@ -95,7 +95,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           // The browser may have signed in again, even as another account.
           // Only the original form binding authorizes the deposit above.
           if (body.csrf !== csrf) return fail(401);
-          submission = { binding, payload, action: body.action };
+          submission = { binding, action: body.action };
         }
       }
       actor = await sessions.use(req, autosave || req.query.continued === '1' ? 'background' : undefined);
@@ -108,7 +108,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
       }
       const target = { owner, cid, eid };
       if (deleting) {
-        const { item, entry } = await sessions.write(actor, 'ordinary', client => lockTarget(client, target, levels.manage));
+        const { item, prepared: { entry } } = await preflightCollection(sessions, actor, target, 'manage', prepareTarget);
         if (!post) {
           return res.send(templates.render('delete.njk', {
             ...context, signedIn: true, path, csrf, cancel, entry, item, recent: actor.recent,
@@ -116,12 +116,11 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         }
         if (!actor.recent) throw new ConfirmationRequired();
         if (req.body.action === 'confirm') return res.redirect(303, path);
-        await sessions.privileged(actor, (client, authority, recheck) =>
-          deleteEntry(client, target, item, authority, req.body.revision, recheck, withdraw));
+        await deleteEntry(sessions, actor, target, item, req.body.revision, withdraw);
         return res.redirect(303, collection);
       }
       if (post && !submission && !transfer) {
-        await sessions.write(actor, 'ordinary', client => selectVersion(client, target, req.body));
+        await selectVersion(sessions, actor, target, req.body);
         return res.redirect(303, req.body.action === 'discard' && !req.body.recovery ? cancel : path);
       }
       const preview = submission?.action === 'preview';
@@ -134,44 +133,37 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
       }
       if (submission && submission.binding.owner_id !== owner) return fail(403);
       if (submission && !preview) {
-        const { binding, payload } = submission;
-        if (autosave) {
-          const next = await sessions.write(actor, 'ordinary', async client => {
-            const { saved } = await saveDraft(client, target, binding, payload);
-            const bindingToken = await issueForm(client, target, csrf, saved.base_revision, saved);
-            return { binding: bindingToken, draft: saved.id, revision: saved.revision };
-          });
-          return res.json(next);
-        }
-        const { saved, item } = await sessions.write(actor, 'ordinary',
-          client => saveDraft(client, target, binding, payload, submission.action === 'reconcile'));
+        const { saved, item, token } = await saveDraft(sessions, actor, target, submission.binding, {
+          reconcile: submission.action === 'reconcile', autosaveCsrf: autosave ? csrf : undefined,
+        });
+        if (autosave) return res.json({ binding: token, draft: saved.id, revision: saved.revision });
         if (submission.action !== 'publish') return res.redirect(303, path);
         checkFields(saved.payload);
         if (!invalid) {
-          const id = await sessions.write(actor, item.require_site_grant ? 'site' : 'ordinary',
-            (client, authority, recheck) => publish(client, target, saved, item, authority, recheck));
+          const id = await publish(sessions, actor, target, saved, item);
           return res.redirect(303, collection + '/entries/' + id);
         }
       }
-      const editor = await sessions.write(actor, 'ordinary', async client => {
-        const { item, draft, entry } = await lockTarget(client, target);
-        if (submission && preview) {
-          const prior = submission.binding;
-          checkRevision(prior, draft, entry);
-          await client.query('DELETE FROM draft_recoveries WHERE id=$1', [prior.id]);
-          checkFields(submission.payload);
-        }
-        const binding = await issueForm(client, target, csrf, entry?.revision ?? null, draft);
-        const payload = submission && preview ? submission.payload : draft?.payload ?? fields(entry ?? {});
-        if (transfer) {
-          const value = passage(await translation(client, cid, req.body.tool, req.body, owner));
-          payload.signtext = [payload.signtext, value].filter(Boolean).join(' ');
-          if (payload.signtext.length > limits.signtext) throw new AdminError(422);
-        }
-        const copies = await recoveries(client, target);
-        const stale = draft && draft.base_revision !== (entry?.revision ?? null);
-        const changed = stale || copies.some(copy => copy.base_revision !== (entry?.revision ?? null));
-        return { item, draft, binding, payload, base: entry?.revision, copies, stale, changed };
+      const editor = await writeCollection(sessions, actor, {
+        target, role: writerRole(target),
+        prepare: ({ db }) => prepareTarget(db, target, preview ? submission?.binding : undefined),
+        async commit({ db, item, prepared: { draft, entry, copy } }) {
+          if (copy) {
+            await db.query('DELETE FROM draft_recoveries WHERE id=$1', [copy.id]);
+            checkFields(copy.payload);
+          }
+          const binding = await issueForm(db, target, csrf, entry?.revision ?? null, draft);
+          const payload = copy?.payload ?? draft?.payload ?? fields(entry ?? {});
+          if (transfer) {
+            const value = passage(await translation(db, cid, req.body.tool, req.body, owner));
+            payload.signtext = [payload.signtext, value].filter(Boolean).join(' ');
+            if (payload.signtext.length > limits.signtext) throw new AdminError(422);
+          }
+          const copies = await recoveries(db, target);
+          const stale = draft && draft.base_revision !== (entry?.revision ?? null);
+          const changed = stale || copies.some(copy => copy.base_revision !== (entry?.revision ?? null));
+          return { item, draft, binding, payload, base: entry?.revision, copies, stale, changed };
+        },
       });
       const images = [];
       if (preview && !invalid) {
