@@ -17,7 +17,7 @@ const cid = '00000000-0000-4000-8000-000000000001';
 const eid = '10000000-0000-4000-8000-000000000001';
 const sign = 'AS10011L520x520S10000490x490';
 const collection = '/en/collections/' + cid;
-let origin, cookie, issuer, foreign;
+let origin, cookie, issuer, foreign, provider;
 const get = (path, options = {}) => fetch(origin + path, { headers: { cookie }, ...options });
 
 async function post(path, fields) {
@@ -56,12 +56,12 @@ before(async t => {
   const { exportWorker } = await import('../dist/export-worker.js');
   work = exportWorker(db, root);
   const listen = await httpsFixture(t);
-  ({ issuer, origin, cookie } = await signedIn(listen, '127.0.0.2'));
+  ({ issuer, origin, cookie, provider } = await signedIn(listen, '127.0.0.2'));
   foreign = await signedIn(listen, '127.0.0.3');
 });
 
 async function signedIn(listen, host) {
-  const { issuer } = await login(listen, host);
+  const { issuer, response } = await login(listen, host);
   const app = express();
   const origin = await listen('127.0.0.1', app);
   app.use(createApp(db, {
@@ -74,7 +74,7 @@ async function signedIn(listen, host) {
     redirect: 'manual', headers: { cookie: start.headers.get('set-cookie').split(';')[0] },
   });
   const cookie = end.headers.getSetCookie().find(item => item.startsWith('__Host-signpuddle=')).split(';')[0];
-  return { origin, issuer, cookie };
+  return { origin, issuer, cookie, provider: response };
 }
 
 beforeEach(async () => {
@@ -124,6 +124,19 @@ test('SignMaker reads all term and explicit alphabet alternatives in their own o
   assert.deepEqual(alternatives(dictionary, cid, 'flower'), [sign, second]);
   assert.deepEqual(alternatives(await feed('alphabet'), cid, 'é'), [second, sign]);
   assert.deepEqual(alternatives(dictionary, cid, '__proto__'), []);
+});
+
+test('a manager refreshing exports needs the exact Site Grant when required', async t => {
+  await owner.query('UPDATE collection_grants SET level=4');
+  await owner.query('UPDATE collections SET require_site_grant=true WHERE id=$1', [cid]);
+  const refresh = () => post(collection + '/admin', { action: 'refresh' });
+  t.after(() => { delete provider.profile; });
+  const grant = { site: 'synthetic.test', scope: 'country', country: 'BR', role: 'admin' };
+  provider.profile = { site_grants: [grant] };
+  assert.equal((await refresh()).status, 403);
+  grant.role = 'manage';
+  assert.equal((await refresh()).status, 303);
+  assert.deepEqual((await owner.query('SELECT action FROM audit_events')).rows, [{ action: 'export-refresh' }]);
 });
 
 test('failed builds keep the previous files and a manager can refresh them', async () => {

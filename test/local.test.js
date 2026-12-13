@@ -315,10 +315,19 @@ test('a disabled admin cannot count as the last remaining Collection administrat
   assert.match(disabled.stderr, /recover/i);
   assert.equal((await get(path, creator.cookie)).status, 401);
   const replacement = await operator('Replacement');
-  assert.equal((await post(created.headers.get('location') + '/recover', replacement.cookie, {
-    csrf: replacement.csrf, action: 'recover', revision: '3',
-  })).status, 303);
+  const collection = created.headers.get('location');
+  const recover = revision => post(collection + '/recover', replacement.cookie, {
+    csrf: replacement.csrf, action: 'recover', revision,
+  });
+  assert.equal((await recover('2')).status, 409);
+  assert.equal((await get(collection, replacement.cookie)).status, 404);
+  assert.equal((await recover('3')).status, 303);
   assert.equal((await get(path, replacement.cookie)).status, 200);
+  const { rows } = await owner.query(`SELECT g.principal_id, g.grantor_id, g.level, e.actor_id, e.revision
+    FROM collection_grants g JOIN audit_events e USING (collection_id)
+    WHERE g.collection_id=$1 AND g.origin='recover' AND e.action='recover'`, [collection.split('/').at(-1)]);
+  assert.deepEqual(rows, [{ principal_id: replacement.id, grantor_id: replacement.id, level: 5,
+    actor_id: replacement.id, revision: 4 }]);
 });
 
 test('the operator audit trail identifies sensitive changes without recording passwords or hashes', async () => {

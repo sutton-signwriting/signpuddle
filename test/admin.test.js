@@ -291,6 +291,34 @@ test('changing geography and defaults withdraws public files before restriction 
   assert.deepEqual(calls, Array(3).fill([path.split('/').at(-1), 200]));
 });
 
+test('administration requires fresh Site Grants for the action and stored geography', async () => {
+  const { submit, path } = await createPrivate();
+  const cid = path.split('/').at(-1);
+  await owner.query('UPDATE collections SET require_site_grant=true WHERE id=$1', [cid]);
+  const grants = provider.response.profile;
+  const edit = { ...metadata, action: 'metadata', name: 'Updated' };
+  grants.site_grants = [globalAdmin];
+  assert.equal((await submit(edit)).status, 403);
+  grants.site_grants = [{ ...globalAdmin, role: 'manage', scope: 'country', country: 'US' }];
+  assert.equal((await submit(edit)).status, 303);
+  const publish = { ...creation, action: 'policy', country: 'BR', region: 'BR-SP', public_level: 1 };
+  for (const action of ['policy', 'grant', 'alphabet', 'archive']) {
+    assert.equal((await submit({ ...publish, action })).status, 403);
+  }
+  grants.site_grants = [{ ...globalAdmin, scope: 'country', country: 'BR' }];
+  assert.equal((await submit(publish)).status, 403);
+  assert.equal((await get(path)).status, 404);
+  grants.site_grants = [{ ...globalAdmin, scope: 'region', country: 'US', region: 'US-CA' }];
+  assert.equal((await submit(publish)).status, 303);
+  assert.match(await (await get(path)).text(), /Updated/);
+  let withdrawals = 0;
+  withdraw = async () => { withdrawals++; };
+  assert.equal((await submit({ action: 'archive' })).status, 403);
+  assert.equal(withdrawals, 0);
+  assert.deepEqual((await owner.query('SELECT action FROM audit_events ORDER BY revision')).rows,
+    [{ action: 'create' }, { action: 'metadata' }, { action: 'policy' }]);
+});
+
 test('geography, grant removal and logout during UserInfo prevent a stale write', async () => {
   const { actor, submit, path } = await createPrivate();
   const edit = { ...metadata, name: 'Stale edit', action: 'metadata' };

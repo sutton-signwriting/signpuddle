@@ -3,6 +3,7 @@ import { covers, levels } from './policy.js';
 import type { Authority } from './session-store.js';
 import { AdminError, type CollectionPolicySnapshot, type Withdraw } from './administration.js';
 import { lockTarget, type Draft, type Fields, type Target } from './drafts.js';
+import { checkPolicyDrift } from './write-auth.js';
 import { parseTerms } from './term-lines.js';
 import { canonical } from './signwriting.js';
 
@@ -45,8 +46,7 @@ export async function recordChange(db: PoolClient, target: Target, entry: { id: 
 }
 
 export function checkAuthority(previous: CollectionPolicySnapshot, item: CollectionPolicySnapshot, authority: Authority, role: 'add' | 'edit' | 'manage') {
-  if (item.policy_revision !== previous.policy_revision || item.require_site_grant !== previous.require_site_grant ||
-      item.country !== previous.country || item.region !== previous.region) throw new AdminError(409);
+  checkPolicyDrift(previous, item);
   if (item.require_site_grant && !covers(authority.grants, role, item)) throw new AdminError(403);
 }
 

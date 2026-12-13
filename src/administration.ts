@@ -72,16 +72,6 @@ export async function loadPolicy(db: Pool | PoolClient, cid: string, actor: stri
   return item as CollectionPolicySnapshot | undefined;
 }
 
-export async function lockPolicy(db: PoolClient, previous: CollectionPolicySnapshot, actor: string, revision: string) {
-  await db.query('SELECT id FROM collections WHERE id=$1 FOR UPDATE', [previous.id]);
-  // Use a new snapshot for grants after waiting behind another administrator.
-  const item = await loadPolicy(db, previous.id, actor);
-  if (!item) throw new AdminError(404);
-  if (String(item.policy_revision) !== revision || item.policy_revision !== previous.policy_revision ||
-      item.country !== previous.country || item.region !== previous.region) throw new AdminError(409);
-  return item;
-}
-
 export async function changeGrant(db: PoolClient, item: CollectionPolicySnapshot, actor: string,
   target: string, level: number, action: string, authority: Authority) {
   const { rows: [prior] } = await db.query(`
@@ -114,7 +104,6 @@ export function requireLevel(item: CollectionPolicySnapshot, minimum: number) {
 export type Withdraw = (collectionId: string, db: PoolClient, entryId?: string) => Promise<void>;
 
 export async function administer(db: PoolClient, item: CollectionPolicySnapshot, actor: string, authority: Authority, form: Form, withdraw: Withdraw) {
-  requireLevel(item, ['metadata', 'refresh'].includes(form.action) ? levels.manage : levels.admin);
   if (form.action === 'refresh') {
     if (!item.public_level) throw new AdminError(422);
     await db.query(`UPDATE exports SET status='queued', attempts=0, progress=0, failure=NULL, available_at=now()

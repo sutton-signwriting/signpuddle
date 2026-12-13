@@ -2,8 +2,9 @@ import { Router, urlencoded } from 'express';
 import nunjucks from 'nunjucks';
 import type { Pool } from 'pg';
 import {
-  type Withdraw, administer, requireLevel, AdminError, createCollection, changeGrant, icons, kinds, loadPolicy, lockPolicy,
+  type Withdraw, administer, requireLevel, AdminError, createCollection, changeGrant, icons, kinds, loadPolicy,
 } from './administration.js';
+import { writeCollection } from './write-auth.js';
 import { isUuid } from './collections.js';
 import { locales, uiContext } from './catalogs/v1/index.js';
 import type { Challenge } from './auth.js';
@@ -90,16 +91,16 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
       if (cid && !/^[1-9]\d{0,9}$/.test(req.body.revision)) return fail(422);
       if (recover && req.body.action !== 'recover') return fail(422);
       if (Object.values(req.body).some(value => typeof value !== 'string' || value.includes('\0'))) return fail(422);
-      const id = await sessions.privileged(actor, async (client, authority, recheck) => {
-        if (!settings && !authority.canCreateAndRecover) throw new AdminError(cid ? 404 : 403);
-        if (cid && !previous) throw new AdminError(404);
-        if (previous) {
-          const item = await lockPolicy(client, previous, actor.id, req.body.revision);
-          await recheck();
-          if (recover) await changeGrant(client, item, actor.id, actor.id, levels.admin, 'recover', authority);
-          else await administer(client, item, actor.id, authority, req.body, withdraw);
+      const id = cid ? await writeCollection(sessions, actor, {
+        previous, revision: req.body.revision,
+        role: recover ? 'recover' : ['metadata', 'refresh'].includes(req.body.action) ? 'manage' : 'admin',
+        async commit({ db, item, authority }) {
+          if (recover) await changeGrant(db, item, actor.id, actor.id, levels.admin, 'recover', authority);
+          else await administer(db, item, actor.id, authority, req.body, withdraw);
           return item.id;
-        }
+        },
+      }) : await sessions.privileged(actor, async (client, authority) => {
+        if (!authority.canCreateAndRecover) throw new AdminError(403);
         return createCollection(client, actor.id, req.body);
       });
       if (settings && req.body.action === 'policy' && req.body.public_level === '1' && !previous?.public_level) await publishCollectionMedia(id);
