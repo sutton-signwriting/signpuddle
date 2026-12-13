@@ -128,22 +128,30 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
   return { ...search, frequency, query, invalid, ignored };
 }
 
-export function isTranslationTool(tool: unknown): tool is 'translate' | 'fingerspell' {
-  return tool === 'translate' || tool === 'fingerspell';
+export const signText = { name: 'signtext', title: 'SignText', kind: 'editor', field: 'signtext' } as const;
+
+export const tools = [
+  { name: 'signmaker', title: 'SignMaker', kind: 'editor', field: 'sign' },
+  signText,
+  { name: 'translate', kind: 'translation' },
+  { name: 'fingerspell', kind: 'translation' },
+  { name: 'columnmaker', kind: 'display', field: 'signtext' },
+  { name: 'customize', kind: 'display', field: 'sign' },
+] as const;
+
+export function toolFor(name: unknown) {
+  return tools.find(tool => tool.name === name);
 }
 
-export const displayTools = { sign: 'customize', signtext: 'columnmaker' } as const;
-
-export function isDisplayTool(tool: unknown) {
-  return tool === displayTools.sign || tool === displayTools.signtext;
+export function toolPage(root: string, name: unknown, entry?: unknown) {
+  const tool = toolFor(name);
+  return tool && toolLink(root, tool, entry);
 }
 
-export function isEntryTool(tool: unknown) {
-  return isDisplayTool(tool) || tool === 'signmaker' || tool === 'signtext';
-}
-
-export function isTool(tool: unknown) {
-  return isEntryTool(tool) || isTranslationTool(tool);
+export function toolLink(root: string, tool: typeof tools[number], entry?: unknown) {
+  const source = tool.kind === 'translation' ? undefined : entry;
+  const query = typeof source === 'string' && isUuid(source) ? '?entry=' + source : '';
+  return { tool, source, path: root + '/tools/' + tool.name + query };
 }
 
 export function destination(value: unknown = '/'): Destination | undefined {
@@ -155,11 +163,11 @@ export function destination(value: unknown = '/'): Destination | undefined {
   const path = locale ? localized(locale, route) : route;
   if (locale) {
     const tool = /^\/collections\/([^/]+)\/tools\/([^/]+)$/.exec(route);
-    if (tool && isUuid(tool[1]) && isTool(tool[2])) {
-      if (query === undefined) return { locale, path };
-      const entry = /^\?entry=([^?]+)$/.exec(value.slice(path.length));
-      if (isEntryTool(tool[2]) && entry && isUuid(entry[1])) return { locale, path: path + '?' + query };
-      return;
+    if (tool && isUuid(tool[1])) {
+      const root = localized(locale, browsePage({ cid: tool[1] }).root);
+      const page = toolPage(root, tool[2], new URLSearchParams(query).get('entry'));
+      if (!page || page.path !== path + (query === undefined ? '' : '?' + query)) return;
+      return { locale, path: page.path };
     }
     if (query === undefined) {
       const imports = /^\/collections\/([^/]+)\/imports(?:\/([^/]+))?$/.exec(route);

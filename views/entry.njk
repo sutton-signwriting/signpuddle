@@ -19,8 +19,10 @@
       {% set url = destination + "/" + field %}
       <img src="{{ url }}.svg" alt="{{ t[field] }} · {{ entry[field] }}">
       <p dir="ltr">{% for token in entry[field].split(" ") %}<span id="{{ field }}-{{ loop.index }}">{{ token }}</span>{% if not loop.last %} {% endif %}{% endfor %}</p>
-      {% set tool = displayTools[field] %}
-      <p><a href="{{ root }}/tools/{{ tool }}?entry={{ entry.id }}">{{ t[tool] }}</a> · <a href="{{ url }}.svg">SVG</a> · <a href="{{ url }}.png">PNG</a></p>
+      <p>{% for tool in tools %}{% if tool.field == field %}
+        <a href="{{ toolLink(root, tool, entry.id).path }}">{{ tool.title or t[tool.name] }}</a> ·
+      {% endif %}{% endfor %}
+      <a href="{{ url }}.svg">SVG</a> · <a href="{{ url }}.png">PNG</a></p>
       <form method="post" action="{{ destination }}/preview#input-{{ field }}">
         <input type="hidden" name="field" value="{{ field }}">
         <label>{{ t.encoding }}

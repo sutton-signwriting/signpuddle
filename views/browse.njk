@@ -48,12 +48,9 @@
   </p>
   {% endif %}
   {% if item.level >= levels.add %}<a href="{{ item.url }}/entries/new">{{ t.newEntry }}</a>{% endif %}
-  <p><a href="{{ item.url }}/tools/signmaker">SignMaker</a>
-    <a href="{{ item.url }}/tools/signtext">SignText</a>
-    <a href="{{ item.url }}/tools/translate">{{ t.translate }}</a>
-    <a href="{{ item.url }}/tools/fingerspell">{{ t.fingerspell }}</a>
-    <a href="{{ item.url }}/tools/columnmaker">{{ t.columnmaker }}</a>
-    <a href="{{ item.url }}/tools/customize">{{ t.customize }}</a></p>
+  <p>{% for tool in tools %}
+    <a href="{{ toolLink(item.url, tool).path }}">{{ tool.title or t[tool.name] }}</a>
+  {% endfor %}</p>
   <p>{% for type in ['word', 'symbol', 'sign', 'query'] %}
     <a href="{{ searchForm(item.url, type) }}">{{ t[type + 'Search'] }}</a>
   {% endfor %}</p>

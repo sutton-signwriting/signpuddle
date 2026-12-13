@@ -148,10 +148,20 @@ for (const javaScriptEnabled of [false, true]) {
     assert.equal(await page.locator('[name=text]').inputValue(), '  aB   A ');
     assert.deepEqual(await preview(page), ['a · ' + signs[flower], 'B · ' + signs[phrase], 'A · ' + signs[other]]);
     assert.equal(await append(page).count(), 0);
+    assert.equal(page.url(), origin + collection + '/tools/fingerspell');
+    assert.equal(await page.locator('.translation a').first().getAttribute('href'),
+      '/en/collections/' + source + '/entries/' + flower);
     await button(page, 'Open in SignText').click();
     const expected = [signs[flower], signs[phrase], signs[other]].join(' ');
     assert.equal(await page.locator('output').innerText(), expected);
     assert.equal(await page.locator('textarea[name=value]').inputValue(), expected);
+    const editor = collection + '/tools/signtext';
+    assert.equal(await page.locator('[hreflang=ar]').getAttribute('href'), editor.replace('/en/', '/ar/'));
+    assert.equal(await page.locator('a[href^="/auth/sign-in"]').getAttribute('href'),
+      '/auth/sign-in?returnTo=' + encodeURIComponent(editor));
+    await button(page, 'Preview').click();
+    assert.equal(page.url(), origin + editor);
+    assert.equal(await page.locator('output').innerText(), expected);
   });
 
   test(mode + ' Fingerspeller appends the chosen variant to an existing draft without publishing', async t => {
@@ -275,5 +285,28 @@ test('private Entry print links and downloads recheck the reader’s grant', asy
       if (status === 404) assert.doesNotMatch(await result.text(), /S10000|data:image/);
     }
     await owner.query('DELETE FROM collection_grants WHERE collection_id=$1', [source]);
+  }
+});
+
+test('only translation tools can transfer a passage into a draft', async t => {
+  const page = await browserPage(t, false);
+  await review(page, 'Translate', 'Flower');
+  const form = await page.locator('form:has([name=tool])').evaluate(form => Object.fromEntries(new FormData(form)));
+  for (const tool of ['signtext', 'unknown']) {
+    const response = await page.request.post(origin + create, {
+      headers: { origin }, form: { ...form, action: 'transfer', tool },
+    });
+    assert.equal(response.status(), 422);
+  }
+});
+
+test('missing and unsuitable display sources stay unavailable', async t => {
+  const page = await browserPage(t, false);
+  const tools = origin + '/en/collections/' + source + '/tools/';
+  for (const path of ['unknown', 'columnmaker?entry=' + other, 'customize?entry=' + destination,
+    'signtext?entry=bad', 'signmaker?entry=' + other + '&entry=' + flower]) {
+    const response = await page.request.get(tools + path);
+    assert.equal(response.status(), 404, path);
+    assert.doesNotMatch(await response.text(), /S10000|data:image/);
   }
 });

@@ -98,9 +98,14 @@ test('Collection and Entry tools print in Chromium with and without JavaScript',
     assert.equal(await page.locator('.print-page').evaluate(img => img.naturalWidth), 60);
     await page.goto(root + '/entries/' + eid);
     await page.getByRole('link', { name: 'ColumnMaker' }).click();
+    const columns = root + '/tools/columnmaker?entry=' + eid;
+    assert.equal(page.url(), columns);
+    await page.goto(columns + '&token=private');
+    assert.equal(await page.locator('textarea').inputValue(), 'L520x520S10000490x490 R520x520S10011490x490 S38700463x496');
     await page.locator('[name=height]').fill('64');
     await page.locator('[name=width]').fill('400');
     await page.locator('button[value=print]').click();
+    assert.equal(page.url(), columns);
     assert.equal(await page.locator('.print-page').count(), 2);
     const pdf = await page.pdf({ format: 'A4' });
     assert.equal(pdf.toString('latin1').match(/\/Type \/Page\b/g)?.length, 2);

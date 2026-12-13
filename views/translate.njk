@@ -4,7 +4,7 @@
 <a href="{{ root }}">{{ item.name }}</a>
 <h1>{{ t[tool] }}</h1>
 <article>
-<form method="post" action="{{ root }}/tools/{{ tool }}">
+<form method="post" action="{{ destination }}">
   {% if not spell %}
   <label>{{ t.dictionary }}
     <select name="dictionary" required>
@@ -32,7 +32,7 @@
   <div class="full translation" dir="auto">
     {%- for slot in slots -%}
       {{ slot.space }}{% if slot.selected -%}
-        {% set path = "/" + locale + "/collections/" + (alphabet if slot.spelling else dictionary) + "/entries/" + slot.selected.id -%}
+        {% set path = entryUrl(slot.selected.id, alphabet if slot.spelling else dictionary) -%}
         <a href="{{ path }}" target="_blank" rel="noopener"><img loading="lazy" src="{{ path }}/sign.svg" alt="{{ slot.text }} · {{ slot.selected.sign }}"></a>
       {%- else -%}
         <mark>{{ slot.text }}</mark>

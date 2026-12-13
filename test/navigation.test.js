@@ -134,3 +134,30 @@ test('invalid submissions cannot supply values to generated search links', () =>
   assert.equal(page.frequency.back, search);
   assert.equal(page.frequency.group, search);
 });
+
+test('localized tools carry only supported Entry context through ordinary sign-in and locale changes', () => {
+  const root = '/pt-BR' + collection;
+  for (const name of ['signmaker', 'signtext', 'customize', 'columnmaker', 'translate', 'fingerspell']) {
+    const base = root + '/tools/' + name;
+    const accepts = !['translate', 'fingerspell'].includes(name);
+    for (const id of [undefined, eid]) {
+      const path = base + (id && accepts ? '?entry=' + eid : '');
+      assert.equal(navigation.toolPage(root, name, id).path, path);
+      const link = new URL(navigation.signInLink(path), 'https://example.org');
+      const target = navigation.destination(link.searchParams.get('returnTo'));
+      assert.deepEqual(target, { locale: 'pt-BR', path });
+      assert.equal(navigation.resolveDestination(target, 'en'), path);
+      assert.equal(navigation.switchLocale(target, 'ar'), '/ar' + path.slice(6));
+    }
+    for (const suffix of ['?entry=', '?entry=bad', '?entry=' + eid + '&entry=' + eid,
+      '?entry=' + eid + '&returnTo=/en/', '?entry=' + eid + '%26returnTo%3D/en/',
+      '?entry=' + eid + '?entry=' + eid, '?value=private', ...accepts ? [] : ['?entry=' + eid]]) {
+      assert.equal(navigation.destination(base + suffix), undefined, name + suffix);
+    }
+    assert.equal(navigation.destination(collection + '/tools/' + name), undefined);
+  }
+  for (const name of ['unknown', 'constructor', '__proto__']) {
+    assert.equal(navigation.toolPage(root, name), undefined);
+    assert.equal(navigation.destination(root + '/tools/' + name), undefined);
+  }
+});

@@ -538,3 +538,22 @@ test('local sign-in restores a full Unicode search and its frequency focus witho
   await page.getByRole('link', { name: 'Back to search results' }).click();
   assert.equal(page.url(), origin + results);
 });
+
+test('local sign-in restores a localized tool and rejects an Entry on Translate', async () => {
+  assert.equal(cli(['create', 'ToolReader'], password), 0);
+  const tools = '/pt-BR/collections/00000000-0000-4000-8000-000000000001/tools/';
+  const source = '?entry=10000000-0000-4000-8000-000000000001';
+  const returnTo = tools + 'columnmaker' + source;
+  const path = '/auth/sign-in';
+  const page = await get(path + '?returnTo=' + encodeURIComponent(returnTo));
+  const cookie = page.headers.get('set-cookie').split(';')[0];
+  const html = await page.text();
+  assert.ok(html.includes('name="returnTo" value="' + returnTo + '"'));
+  const form = { csrf: token(html), username: 'ToolReader', password, returnTo };
+  const rejected = await post(path, cookie, { ...form, returnTo: tools + 'translate' + source });
+  assert.equal(rejected.status, 400);
+  assert.equal(rejected.headers.get('location'), null);
+  const result = await post(path, cookie, form);
+  assert.equal(result.status, 303);
+  assert.equal(result.headers.get('location'), returnTo);
+});

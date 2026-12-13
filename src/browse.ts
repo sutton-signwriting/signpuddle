@@ -8,12 +8,12 @@ import { searchSigns, BroadSearch } from './sign-search.js';
 import { rateLimit } from 'express-rate-limit';
 import { searchWords } from './word-search.js';
 import { levels } from './policy.js';
-import { displayTools, isDisplayTool, isEntryTool, isTool, isTranslationTool, browsePage, supportedLocale, localized, switchLocale, signInLink, searchPage, searchForm } from './browse-paths.js';
+import { tools, toolPage, toolLink, signText, browsePage, supportedLocale, localized, switchLocale, signInLink, searchPage, searchForm } from './browse-paths.js';
 import type { Challenge } from './auth.js';
 import { AuthorizationRequired, type SessionStore } from './session-store.js';
 import { render, renderDisplay } from './render.js';
 import { findEntry, preview } from './entries.js';
-import { fields, findCollection, isUuid, listCollections } from './collections.js';
+import { fields, findCollection, listCollections } from './collections.js';
 import { Router, urlencoded, type RequestHandler } from 'express';
 import type { Pool } from 'pg';
 import nunjucks from 'nunjucks';
@@ -32,7 +32,7 @@ async function entryPage(
   context: object,
 ) {
   const image = result && !result.invalid ? await render(result.field, result.fsw, 'svg') : null;
-  return templates.render('entry.njk', { ...context, displayTools, entry, result, image: image?.toString('base64') });
+  return templates.render('entry.njk', { ...context, entry, result, image: image?.toString('base64') });
 }
 
 export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge, media = false) {
@@ -84,7 +84,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     }
     const uiLocale = prefix ?? mapped ?? principal?.locale ?? fallback;
     const context = {
-      ...uiContext(uiLocale), searchForm, home: localized(uiLocale, '/'),
+      ...uiContext(uiLocale), searchForm, tools, toolLink, home: localized(uiLocale, '/'),
       signedIn: !!principal?.id, canContinue: principal && !principal.id,
     };
     const { locale, t } = context;
@@ -109,39 +109,37 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       res.status(422).send(templates.render('error.njk', { ...context, message }));
       return;
     }
-    const tool = req.params.tool;
-    const translating = isTranslationTool(tool);
-    if (tool && !isTool(tool)) return next();
-    const entryQuery = isEntryTool(tool) && typeof req.query.entry === 'string' && isUuid(req.query.entry)
-      ? '?entry=' + req.query.entry : '';
-    const route = tool ? browse.root + '/tools/' + tool + entryQuery
-      : browse.path();
-    const entryUrl = (id: string) => localized(locale, browsePage({ cid, eid: id }).path());
     const root = localized(locale, browse.root);
-    const destination = search ? search.path() : localized(locale, route);
+    const pageTool = toolPage(root, req.params.tool, req.query.entry);
+    if (req.params.tool && !pageTool) return next();
+    const translating = pageTool?.tool.kind === 'translation';
+    const entryUrl = (id: string, collection = cid) => localized(locale, browsePage({ cid: collection, eid: id }).path());
+    const destination = search?.path() ?? pageTool?.path ?? localized(locale, browse.path());
     const switchTo = cid && locales.find(tag => tag === req.query.switch);
     if (!prefix || switchTo) {
       res.vary('Accept-Language').redirect(switchTo ? switchLocale({ locale, path: destination }, switchTo) : destination);
       return;
     }
-    const signIn = sessions && !principal?.id ? signInLink(destination) : null;
-    const switches = (missing: boolean) => locales.map(tag => ({
+    const offerSignIn = sessions && !principal?.id;
+    const signInFor = (path: string) => offerSignIn ? signInLink(path) : null;
+    const signIn = signInFor(destination);
+    const switches = (missing: boolean, path = destination) => locales.map(tag => ({
       tag, name: languages[tag],
       // Relative links keep hidden and absent responses byte-identical.
-      href: missing ? '?switch=' + tag : switchLocale({ locale, path: destination }, tag),
+      href: missing ? '?switch=' + tag : switchLocale({ locale, path }, tag),
     }));
     let result;
     try {
-      if (cid && tool) {
+      if (cid && pageTool) {
+        const { tool, source: entryId } = pageTool;
         const [item] = (await findCollection(db, cid, 1, principal?.id)).items;
-        const entryId = isEntryTool(tool) ? req.query.entry : undefined;
         const source = item && typeof entryId === 'string' ? await findEntry(db, cid, entryId, principal?.id) : undefined;
         if (entryId !== undefined && !source) {
           return res.status(404).send(templates.render('error.njk', { ...context, message: t.noEntry }));
         }
-        if (isDisplayTool(tool)) {
-          const columns = tool === displayTools.signtext;
-          const field = columns ? 'signtext' : 'sign';
+        if (tool.kind === 'display') {
+          const field = tool.field;
+          const columns = field === 'signtext';
           res.set('Cache-Control', 'private, no-store');
           if (!item || (source && !source[field])) {
             return res.status(404).send(templates.render('error.njk', { ...context, message: t.noEntry }));
@@ -163,7 +161,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
           }
           const error = invalid ? t.invalidDisplay : submitted && !output ? t.noImage : null;
           return res.status(invalid ? 422 : error ? 503 : 200).send(templates.render('display.njk', {
-            ...context, root, item, tool, field, value, source, options: options ?? parseOptions({}), error,
+            ...context, root, item, destination, tool: tool.name, field, value, source, options: options ?? parseOptions({}), error,
             printing: !error && action === 'print',
             pages: output?.pages, overflow: output?.overflow,
             signIn, switches: switches(false),
@@ -173,24 +171,26 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         if (item && translating) {
           const body = req.method === 'POST' ? req.body : undefined;
           const actor = principal?.id;
-          const state = await searchSnapshot(db, client => translation(client, item.id, tool, body, actor));
+          const state = await searchSnapshot(db, client => translation(client, item.id, tool.name, body, actor));
           if (body?.action !== 'signtext') {
             res.send(templates.render('translate.njk', {
-              ...context, ...state, item, root, signIn, switches: switches(false),
+              ...context, ...state, item, root, entryUrl, destination, signIn, switches: switches(false),
               csrf: sessions?.csrfToken(req), canWrite: actor && item.level >= levels.add,
             }));
             return;
           }
           input = { encoding: 'FSW', value: passage(state) };
         }
-        const field = tool === 'signmaker' ? 'sign' : 'signtext';
+        const editor = tool.kind === 'translation' ? signText : tool;
+        const editorPath = toolLink(root, editor, entryId).path;
+        const field = editor.field;
         const result = item && req.method === 'POST' ? preview({ ...input, field }) : null;
         const status = !item ? 404 : result?.invalid ? 422 : 200;
         const image = result && !result.invalid ? await render(field, result.fsw, 'svg') : null;
         res.status(status).send(templates.render('tool.njk', {
-          ...context, downloads: field === 'sign' && await downloads(item?.id), displayTools, item, root, destination: translating ? root + '/tools/signtext' : destination,
+          ...context, downloads: field === 'sign' && await downloads(item?.id), entryUrl, item, root, destination: editorPath,
           field, source, result, image: image?.toString('base64'),
-          signIn: item && signIn, switches: switches(!item),
+          signIn: item && signInFor(editorPath), switches: switches(!item, editorPath),
         }));
         return;
       }

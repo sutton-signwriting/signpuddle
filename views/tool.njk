@@ -6,7 +6,7 @@
 {% else %}
 <a href="{{ root }}">{{ item.name }}</a>
 <h1>{{ title }}</h1>
-{% if source %}<a href="{{ root }}/entries/{{ source.id }}">{{ t.entry }}</a>{% endif %}
+{% if source %}<a href="{{ entryUrl(source.id) }}">{{ t.entry }}</a>{% endif %}
 {% if downloads.dictionary or downloads.alphabet %}
 <article id="signmaker-feeds" data-collection="{{ item.id }}" hidden>
   {% for feed in ['dictionary','alphabet'] %}{% if downloads[feed] %}
@@ -32,11 +32,12 @@
       {% if image %}<img src="data:image/svg+xml;base64,{{ image }}" alt="{{ t.preview }}">
       {% else %}<p>{{ t.noImage }}</p>{% endif %}
       <p><output dir="ltr">{{ result.fsw }}</output></p>
-      {% set tool = displayTools[field] %}
-      <form method="post" action="{{ root }}/tools/{{ tool }}">
+      {% for tool in tools %}{% if tool.kind == 'display' and tool.field == field %}
+      <form method="post" action="{{ toolLink(root, tool).path }}">
         <input type="hidden" name="value" value="{{ result.fsw }}">
-        <button>{{ t[tool] }}</button>
+        <button>{{ t[tool.name] }}</button>
       </form>
+      {% endif %}{% endfor %}
       {% if field == "sign" %}
       <form method="post" action="{{ searchForm(root, 'sign') }}">
         <input type="hidden" name="value" value="{{ result.fsw }}">

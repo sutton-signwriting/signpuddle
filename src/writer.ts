@@ -1,4 +1,4 @@
-import { isTranslationTool, searchForm } from './browse-paths.js';
+import { toolFor, searchForm } from './browse-paths.js';
 import { passage, translation } from './translation.js';
 import { Router, urlencoded } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -80,7 +80,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
               !/^[1-9]\d{0,9}$/.test(body.revision))) return fail(422);
         } else if (!eid && body.action === 'transfer') {
           if (body.csrf !== csrf) return fail(403);
-          if (!isTranslationTool(body.tool)) return fail(422);
+          if (toolFor(body.tool)?.kind !== 'translation') return fail(422);
           transfer = true;
         } else if (body.action === 'restore' || body.action === 'discard') {
           if (body.csrf !== csrf || (body.action === 'discard' && body.confirm !== 'yes')) return fail(403);

@@ -297,3 +297,31 @@ test('oversized previews and missing images return localized errors', async () =
   assert.equal(image.status, 404);
   assert.match(await image.text(), /Entrada não encontrada/);
 });
+
+test('Entry editors retain their source across languages and send the edited preview privately to display tools', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ javaScriptEnabled: false });
+  page.setDefaultTimeout(2500);
+  for (const [editor, display, original] of [
+    ['SignMaker', 'customize', 'AS10011L520x520S10000490x490'],
+    ['SignText', 'columnmaker', 'L520x520S10000490x490 R520x520S10011490x490 S38700463x496'],
+  ]) {
+    await page.goto(origin + entry);
+    await page.getByRole('link', { name: editor, exact: true }).click();
+    const path = collection + '/tools/' + editor.toLowerCase() + '?entry=' + entry.split('/').pop();
+    assert.equal(page.url(), origin + path);
+    await page.locator('[hreflang=ar]').click();
+    assert.equal(page.url(), origin + path.replace('/en/', '/ar/'));
+    assert.equal(await page.locator('textarea').inputValue(), original);
+    assert.equal(await page.locator('a[href="' + entry.replace('/en/', '/ar/') + '"]').count(), 1);
+    const edited = 'M520x520S10000490x490';
+    await page.locator('textarea').fill(edited);
+    await page.locator('article button').first().click();
+    assert.equal(await page.locator('output').innerText(), edited);
+    await page.locator('form[action$="/tools/' + display + '"] button').click();
+    assert.equal(page.url(), origin + collection.replace('/en/', '/ar/') + '/tools/' + display);
+    assert.equal(await page.locator('textarea').inputValue(), edited);
+    assert.ok(await page.locator('.print-page').count());
+  }
+});

@@ -956,10 +956,11 @@ test('a Nexus session links to the matching Login claim page without forwarding 
   assert.doesNotMatch(await (await session(base, '')).text(), /connect-signpuddle/);
 });
 
-test('OIDC restores the filtered list, Collection page and Entry from rendered sign-in links', async () => {
+test('OIDC restores the filtered list, Collection page, Entry and SignMaker source from rendered sign-in links', async () => {
   const list = '/ar/?country=BR&region=BR-SP&language=Libras&kind=dictionary&page=2';
   const entry = collection + '/entries/10000000-0000-4000-8000-000000000001';
-  for (const path of [list, collection + '?page=2', entry]) {
+  const editor = collection + '/tools/signmaker?entry=10000000-0000-4000-8000-000000000001';
+  for (const path of [list, collection + '?page=2', entry, editor]) {
     const html = await (await get(path + (path.includes('?') ? '&' : '?') + 'token=private')).text();
     const link = /href="(\/auth\/sign-in\?returnTo=[^"]+)"/.exec(html)[1];
     assert.equal(link, '/auth/sign-in?returnTo=' + encodeURIComponent(path));
@@ -971,6 +972,7 @@ test('OIDC restores the filtered list, Collection page and Entry from rendered s
     assert.equal(location(result), path);
     const restored = await (await get(location(result), sessionCookie(result))).text();
     assert.match(restored, /lang="ar" dir="rtl"/);
+    if (path === editor) assert.match(restored, />AS10011L520x520S10000490x490<\/textarea>/);
     if (path === list) {
       for (const value of ['BR', 'BR-SP', 'Libras', 'dictionary']) assert.ok(restored.includes('value="' + value + '" selected'));
     }

@@ -7,7 +7,7 @@
   {% if error %}<p role="alert">{{ error }}</p>{% endif %}
   {% if printing %}<p>{{ t.printHelp }}</p>
   {% else %}
-  <form method="post">
+  <form method="post" action="{{ destination }}">
     <label class="full">{{ t[field] }} (FSW)
       <textarea dir="ltr" {% if source %}readonly{% else %}name="value"{% endif %} required maxlength="4096">{{ value }}</textarea>
     </label>
