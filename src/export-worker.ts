@@ -17,6 +17,7 @@ type ExportClaim = Claim & { collection_id: string; revision: number; phase?: 's
 type PrivateJob = ExportClaim & { actor_id: string; format: Format };
 type PublicJob = ExportClaim & { actor_id: null };
 type Job = PrivateJob | PublicJob;
+type ExportContext = { pool: Pool; store: DiskMedia; root: string };
 type FileInfo = { size: number; sha256: string };
 
 async function verify(path: string, expected: FileInfo) {
@@ -69,7 +70,7 @@ async function build(pool: Pool, dir: string, job: PublicJob, signal: AbortSigna
   });
 }
 
-async function publish(pool: Pool, store: DiskMedia, root: string, job: PublicJob, signal: AbortSignal) {
+async function publish({ pool, store, root }: ExportContext, job: PublicJob, signal: AbortSignal) {
   const cid = job.collection_id;
   const stage = join(root, 'export-stage', job.lease);
   const live = join(root, 'exports/live');
@@ -120,7 +121,7 @@ async function prune(dir: string, generation: string) {
   }
 }
 
-async function prepare(pool: Pool, root: string, job: PrivateJob, signal: AbortSignal) {
+async function prepare({ pool, root }: ExportContext, job: PrivateJob, signal: AbortSignal) {
   const dir = join(root, 'export-private');
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const eligible = `expires_at>clock_timestamp() AND EXISTS (
@@ -142,7 +143,8 @@ async function prepare(pool: Pool, root: string, job: PrivateJob, signal: AbortS
     WHERE ${queue.lockedOwner} AND ${eligible} AND $3::jsonb IS NOT NULL`, [...args, info]);
   if (!result.rowCount) {
     await rm(path, { force: true });
-    await pool.query(`DELETE FROM exports WHERE ${queue.lockedOwner}`, args);
+    const discarded = await pool.query(`DELETE FROM exports WHERE ${queue.lockedOwner}`, args);
+    if (!discarded.rowCount) throw new LeaseLost();
   }
 }
 
@@ -155,6 +157,7 @@ async function expire(pool: Pool, root: string) {
 
 export function exportWorker(pool: Pool, root: string) {
   const store = new DiskMedia(root);
+  const context = { pool, store, root };
   return async () => {
     await checkStorage(pool, store);
     await expire(pool, root);
@@ -166,7 +169,7 @@ export function exportWorker(pool: Pool, root: string) {
         await queue.fail(pool, job, { status: 'failed', fields: { failure: 'lease' } });
         return true;
       }
-      await processExport(pool, store, root, job);
+      await processExport(context, job);
     } catch (error) {
       if (!(error instanceof LeaseLost)) throw error;
     }
@@ -174,11 +177,12 @@ export function exportWorker(pool: Pool, root: string) {
   };
 }
 
-async function processExport(pool: Pool, store: DiskMedia, root: string, job: Job) {
+async function processExport(context: ExportContext, job: Job) {
+  const { pool } = context;
   const heartbeat = queue.heartbeat(pool, job);
   try {
-    if (job.actor_id !== null) await prepare(pool, root, job, heartbeat.signal);
-    else await publish(pool, store, root, job, heartbeat.signal);
+    if (job.actor_id !== null) await prepare(context, job, heartbeat.signal);
+    else await publish(context, job, heartbeat.signal);
   } catch (error) {
     if (error instanceof LeaseLost) throw error;
     await queue.fail(pool, job, {

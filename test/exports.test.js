@@ -203,9 +203,42 @@ async function seedPrivateExport() {
   await owner.query('INSERT INTO entries(collection_id, sign) SELECT $1,$2 FROM generate_series(1,200)', [cid, sign]);
 }
 
-test('private preparation cannot finish after lease expiry during a lock wait', async () => {
+async function requestPrivateExport() {
   await seedPrivateExport();
-  const link = (await post(collection + '/exports/entries.json', {})).headers.get('location');
+  const accepted = await post(collection + '/exports/entries.json', {});
+  assert.equal(accepted.status, 303);
+  return accepted.headers.get('location');
+}
+
+for (const [reason, change] of [
+  ['access revocation', 'DELETE FROM collection_grants'],
+  ['policy change', 'UPDATE collections SET policy_revision=policy_revision+1'],
+  ['content change', 'UPDATE collections SET content_revision=content_revision+1'],
+  ['expiry', 'UPDATE exports SET expires_at=clock_timestamp()'],
+]) {
+  test('private preparation discards the job and file after in-flight ' + reason, async () => {
+    const link = await requestPrivateExport();
+    const lock = await owner.connect();
+    try {
+      await lock.query('BEGIN; LOCK TABLE entries IN ACCESS EXCLUSIVE MODE');
+      const preparing = work();
+      await waitForBlockedWorker(lock);
+      const { rows: [{ lease }] } = await owner.query('SELECT lease FROM exports');
+      await owner.query(change);
+      await lock.query('COMMIT');
+      await preparing;
+      assert.equal((await owner.query('SELECT FROM exports')).rowCount, 0);
+      await assert.rejects(readFile(join(root, 'export-private', lease)), { code: 'ENOENT' });
+      assert.equal((await get(link)).status, 404);
+    } finally {
+      await lock.query('ROLLBACK');
+      lock.release();
+    }
+  });
+}
+
+test('private preparation cannot finish after lease expiry during a lock wait', async () => {
+  const link = await requestPrivateExport();
   await expireWhileWaiting('LOCK TABLE entries IN ACCESS EXCLUSIVE MODE');
   assert.equal((await get(link)).status, 202);
   assert.equal(await work(), true);
@@ -213,8 +246,7 @@ test('private preparation cannot finish after lease expiry during a lock wait', 
 });
 
 test('a replaced private worker leaves the new owner’s file and download intact', async () => {
-  await seedPrivateExport();
-  const link = (await post(collection + '/exports/entries.json', {})).headers.get('location');
+  const link = await requestPrivateExport();
   const lock = await owner.connect();
   try {
     await lock.query('BEGIN; LOCK TABLE entries IN ACCESS EXCLUSIVE MODE');
@@ -445,10 +477,10 @@ test('an abandoned third publication fails without a fourth attempt and allows m
   await work();
   const previous = await readlink(join(root, 'exports/live', cid));
   await owner.query(`UPDATE collections SET content_revision=2;
-    UPDATE exports SET status='running', attempts=3, lease=gen_random_uuid(), lease_until=clock_timestamp()`);
+    UPDATE exports SET status='running', attempts=3, progress=2, lease=gen_random_uuid(), lease_until=clock_timestamp()`);
   assert.equal(await work(), true);
-  assert.deepEqual((await owner.query('SELECT status, attempts, failure, lease, lease_until FROM exports')).rows,
-    [{ status: 'failed', attempts: 3, failure: 'lease', lease: null, lease_until: null }]);
+  assert.deepEqual((await owner.query('SELECT status, attempts, progress, failure, lease, lease_until FROM exports')).rows,
+    [{ status: 'failed', attempts: 3, progress: 0, failure: 'lease', lease: null, lease_until: null }]);
   assert.equal(await work(), false);
   assert.equal(await readlink(join(root, 'exports/live', cid)), previous);
   assert.equal((await post(collection + '/admin', { action: 'refresh' })).status, 303);

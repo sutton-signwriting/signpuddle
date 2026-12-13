@@ -45,27 +45,39 @@ test('claim skips locks in availability order and only takes due imports or expi
   assert.ok(first.updated_at);
   assert.ok(Math.abs(first.lease_until - (await state()).time - 30000) < 1000);
   await db.query("UPDATE jobs SET lease_until=clock_timestamp() WHERE id='first'");
+  await raceForExpiredClaim(queue, first);
+});
+
+async function raceForExpiredClaim(queue, first) {
   const winners = (await Promise.all([queue.claim(db), queue.claim(other)])).filter(Boolean);
   assert.equal(winners.length, 1);
   assert.notEqual(winners[0].lease, first.lease);
   assert.equal(winners[0].attempts, 2);
-});
+  return winners[0];
+}
 
-test('heartbeat reports progress and transaction renewal uses elapsed database time', async () => {
-  const job = await queue.claim(db);
+async function observeHeartbeat(queue, job, state) {
   const { stop } = queue.heartbeat(db, job);
   try {
     job.progress = 7;
-    await other.query('BEGIN; SELECT now()');
     await delay(5500);
     const live = await state();
     assert.equal(live.progress, 7);
     assert.ok(live.lease_until - job.lease_until >= 4700);
+    return live;
+  } finally {
     stop();
+  }
+}
+
+test('heartbeat reports progress and transaction renewal uses elapsed database time', async () => {
+  const job = await queue.claim(db);
+  await other.query('BEGIN; SELECT now()');
+  try {
+    const live = await observeHeartbeat(queue, job, state);
     const renewedUntil = await queue.renew(other, job);
     assert.ok(Math.abs(renewedUntil - live.time - 30000) < 1000);
   } finally {
-    stop();
     await other.query('ROLLBACK');
   }
   const stopped = await state();
@@ -210,22 +222,9 @@ test('exports skip locks, renew progress and fence a replaced attempt through re
     await other.query('ROLLBACK');
   }
   await db.query("DELETE FROM exports WHERE id='locked'");
-  const heartbeat = exports.heartbeat(db, first);
-  try {
-    first.progress = 2;
-    await delay(5500);
-    const live = await state();
-    assert.equal(live.progress, 2);
-    assert.ok(live.lease_until - first.lease_until >= 4700);
-  } finally {
-    heartbeat.stop();
-  }
+  await observeHeartbeat(exports, first, state);
   await db.query('UPDATE exports SET lease_until=clock_timestamp()');
-  const winners = (await Promise.all([exports.claim(db), exports.claim(other)])).filter(Boolean);
-  assert.equal(winners.length, 1);
-  const [next] = winners;
-  assert.notEqual(next.lease, first.lease);
-  assert.equal(next.attempts, 2);
+  const next = await raceForExpiredClaim(exports, first);
   const saved = await state();
   await assert.rejects(exports.renew(db, first), LeaseLost);
   await assert.rejects(exports.complete(db, first, "status='succeeded'"), LeaseLost);
