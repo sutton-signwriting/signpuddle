@@ -6,6 +6,8 @@
 
 **Status:** resolved
 
+**Model used:** `gpt-6.3-astra` (reasoning effort: high, `-p astra` — security- and data-integrity-critical async CSV/JSON import, validation, and leased worker recovery)
+
 **Model tier recommendation:** astra-high
 
 **Spec:** [Web import](../../../docs/spec.md#web-import)
