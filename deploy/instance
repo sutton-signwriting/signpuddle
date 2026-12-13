@@ -1,12 +1,16 @@
 # Sourced by the release commands. Keep database and HTTP bindings together.
 case "${1-}" in
   staging)
-    db=signpuddle_test pgport=5434 account=svc-signpuddle-test
-    host=test.signpuddle.org port=3101 origin=3181
+    db=signpuddle_test account=svc-signpuddle-test
+    host=test.signpuddle.org port="${SIGNPUDDLE_PORT:-3201}" origin="${SIGNPUDDLE_ORIGIN_PORT:-3281}"
+    release_root="${SIGNPUDDLE_RELEASE_ROOT:-/srv/signpuddle-test}"
     ;;
   production)
-    db=signpuddle pgport=5432 account=svc-signpuddle
-    host=signpuddle.org port=3100 origin=3180
+    db=signpuddle account=svc-signpuddle
+    host=signpuddle.org port="${SIGNPUDDLE_PORT:-3200}" origin="${SIGNPUDDLE_ORIGIN_PORT:-3280}"
+    release_root="${SIGNPUDDLE_RELEASE_ROOT:-/srv/signpuddle}"
     ;;
   *) echo 'Expected staging or production' >&2; exit 2 ;;
 esac
+pgport="${PGPORT:-5432}"
+media_root="${MEDIA_ROOT:-/var/lib/$account}"

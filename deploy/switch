@@ -4,7 +4,7 @@ set -eu
 . "$(dirname "$0")/instance"
 case "$2" in ''|*[!a-f0-9]*) exit 2 ;; esac
 [ "${#2}" = 40 ] || exit 2
-cd "/opt/signpuddle/$1"
+cd "$release_root"
 release="releases/$2"
 [ "$(cat "$release/REVISION")" = "$2" ]
 test -f "$release/dist/server.js"

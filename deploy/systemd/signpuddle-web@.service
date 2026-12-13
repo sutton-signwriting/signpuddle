@@ -5,15 +5,15 @@ After=network-online.target postgresql.service
 [Service]
 Type=simple
 User=svc-signpuddle
-WorkingDirectory=/opt/signpuddle/%i/current
-EnvironmentFile=/etc/signpuddle/%i/web.env
-EnvironmentFile=/etc/signpuddle/%i/login.env
+StateDirectory=svc-signpuddle
+WorkingDirectory=/srv/signpuddle/current
+EnvironmentFile=/etc/nexus-apps/signpuddle-web.env
+EnvironmentFile=/etc/nexus-apps/signpuddle-login.env
 ExecStart=/usr/bin/env sh deploy/start %i web
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=90s
 MemoryMax=512M
-ReadWritePaths=/var/lib/signpuddle/%i
 
 [Install]
 WantedBy=multi-user.target

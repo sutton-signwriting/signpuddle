@@ -11,7 +11,7 @@ case "$2" in
   *) exit 2 ;;
 esac
 export PORT="$port" SIGNPUDDLE_ORIGIN="https://$host"
-export AUTH_MODE=oidc MEDIA_ROOT=/var/lib/signpuddle/$1
+export AUTH_MODE=oidc MEDIA_ROOT="$media_root" PGPORT="$pgport"
 export DATABASE_URL="postgres://${db}_${role}@127.0.0.1:$pgport/$db"
 if [ "$role" = owner ]; then
   : "${PGPASSFILE:?Set the operator password file}"
@@ -21,6 +21,8 @@ fi
 [ "$(id -un)" = "$account" ] || exit 1
 : "${PGPASSWORD:?Missing runtime database credential}"
 if [ "$1" = staging ] && [ "$2" != reconcile ]; then
-  : "${CF_ACCESS_CLIENT_ID:?Missing staging Access ID}" "${CF_ACCESS_CLIENT_SECRET:?Missing staging Access secret}"
+  if [ "${CF_ACCESS_REQUIRED:-0}" = 1 ] || [ "${CF_ACCESS_CLIENT_ID+x}${CF_ACCESS_CLIENT_SECRET+x}" ]; then
+    : "${CF_ACCESS_CLIENT_ID:?Missing staging Access ID}" "${CF_ACCESS_CLIENT_SECRET:?Missing staging Access secret}"
+  fi
 fi
 exec node "dist/$command.js"

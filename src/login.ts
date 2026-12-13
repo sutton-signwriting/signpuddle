@@ -4,8 +4,8 @@ import { isUuid } from './collections.js';
 import * as oidc from 'openid-client';
 
 const nexus = new Map([
-  ['https://signpuddle.org', { issuer: 'https://login.signwriting.org', clientId: 'signpuddle', logoutPort: 3100 }],
-  ['https://test.signpuddle.org', { issuer: 'https://login-test.signwriting.org', clientId: 'signpuddle-test', logoutPort: 3101 }],
+  ['https://signpuddle.org', { issuer: 'https://login.signwriting.org', clientId: 'signpuddle', logoutPort: 3200 }],
+  ['https://test.signpuddle.org', { issuer: 'https://login-test.signwriting.org', clientId: 'signpuddle-test', logoutPort: 3201 }],
 ]);
 
 export function httpsOrigin(value: string | undefined): value is string {
@@ -24,7 +24,7 @@ export function localOrigin(env: NodeJS.ProcessEnv) {
 
 export function stagingAccess(env: NodeJS.ProcessEnv) {
   const { CF_ACCESS_CLIENT_ID: id, CF_ACCESS_CLIENT_SECRET: secret } = env;
-  if (id === undefined && secret === undefined) return;
+  if (id === undefined && secret === undefined && env.CF_ACCESS_REQUIRED !== '1') return;
   if (env.SIGNPUDDLE_ORIGIN !== 'https://test.signpuddle.org' || !id?.trim() || !secret?.trim()) {
     throw Error('Invalid staging Access configuration');
   }
@@ -86,7 +86,7 @@ export function configureLogin(env: NodeJS.ProcessEnv) {
   return {
     claimOrigin: preset?.issuer,
     site, issuer, clientId, origin, callback, signedOut, allowRenewal, tokenKey,
-    logoutPort: preset?.logoutPort ?? (Number(env.PORT) || undefined),
+    logoutPort: preset ? Number(env.SIGNPUDDLE_PORT || preset.logoutPort) : Number(env.PORT) || undefined,
     configuration: () => pending ??= discover().catch(error => {
       pending = undefined;
       throw error;

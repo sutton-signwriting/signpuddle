@@ -2,7 +2,7 @@
 # Run offline against a fresh, isolated database. Never clean or replace a live DB.
 set -eu
 . "$(dirname "$0")/instance"
-export PGUSER="${db}_owner" PGDATABASE="${db}_restore"
+export PGPORT="$pgport" PGUSER="${db}_owner" PGDATABASE="${db}_restore"
 umask 077
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT

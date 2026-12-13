@@ -1,24 +1,28 @@
 #!/bin/sh
-# Emit one http-context include. Only cloudflared connects to these listeners.
+# Emit one http-context include. Only the trusted local proxy connects to these listeners.
 set -eu
 cd "$(dirname "$0")"
 . ../instance
-case "$1" in
-  staging)
-    robots='add_header X-Robots-Tag "noindex, nofollow" always;'
-    # cloudflared MUST validate signature and audience before forwarding.
-    gate='if ($http_cf_access_jwt_assertion = "") { return 403; }'
-    ;;
-  production)
-    robots='' gate=''
-    ;;
-esac
+instance=$1
+shift
+access=${CF_ACCESS_REQUIRED:-0}
 freeze=''
-if [ "$#" -ne 1 ]; then
-  if [ "$#" -ne 2 ] || [ "$2" != --freeze ]; then
-    echo 'Expected staging or production and optional --freeze' >&2
-    exit 2
+for option do
+  case "$option" in
+    --freeze) freeze=1 ;;
+    --cf-access) access=1 ;;
+    *) echo 'Expected --freeze or --cf-access' >&2; exit 2 ;;
+  esac
+done
+robots='' gate=''
+if [ "$instance" = staging ]; then
+  robots='add_header X-Robots-Tag "noindex, nofollow" always;'
+  if [ "$access" = 1 ]; then
+    # The upstream proxy must validate the signature and audience.
+    gate='if ($http_cf_access_jwt_assertion = "") { return 403; }'
   fi
+fi
+if [ "$freeze" ]; then
   # Allow session closure during a content freeze. Repeat staging's header
   # because nginx does not inherit add_header inside this condition.
   freeze='set $operation "$request_method:$request_uri";
@@ -77,7 +81,7 @@ server {
 CONFIG
 cat deny-backchannel.conf
 # Static locations define their own add_header directives, so repeat noindex.
-sed -e "s|/var/lib/signpuddle/media/public/|/srv/signpuddle/$1/public/|" \
-    -e "s|/var/lib/signpuddle/exports/live/|/srv/signpuddle/$1/exports/live/|" \
+sed -e "s|/var/lib/signpuddle/media/public/|$media_root/media/public/|" \
+    -e "s|/var/lib/signpuddle/exports/live/|$media_root/exports/live/|" \
     -e "/add_header Cache-Control/i\\    $robots" media.conf exports.conf
 echo '}'

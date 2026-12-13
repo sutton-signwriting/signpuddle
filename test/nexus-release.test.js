@@ -14,7 +14,19 @@ import { httpsFixture, login } from '../support/login.js';
 import { docker } from '../support/service.js';
 
 test('owner migrations and runtime grants can be replayed without granting DDL or access to other queues', async t => {
-  const { owner, web, worker, activity, sql } = await release(t);
+  const { owner, web, worker, activity, sql, url } = await release(t);
+  for (const role of ['owner', 'web', 'worker', 'activity']) {
+    await sql('-c', `CREATE ROLE signpuddle_${role} LOGIN PASSWORD 'synthetic'`);
+  }
+  await sql('-c', 'CREATE DATABASE signpuddle OWNER signpuddle_owner');
+  const production = url('owner').replaceAll('signpuddle_test', 'signpuddle');
+  execFileSync(process.execPath, ['dist/migrate.js'], { env: { DATABASE_URL: production } });
+  await sql('-d', 'signpuddle', '-c', 'SET ROLE signpuddle_owner', '-f', '/tmp/runtime.sql');
+  for (const [prefix, other] of [['signpuddle', 'signpuddle_test'], ['signpuddle_test', 'signpuddle']]) {
+    for (const role of ['owner', 'web', 'worker', 'activity']) {
+      assert.equal(await sql('-Atc', `SELECT has_database_privilege('${prefix}_${role}', '${other}', 'CONNECT')`), 'f');
+    }
+  }
   await owner.query(await readFile('db/demo.sql', 'utf8'));
   const denied = query => assert.rejects(query, { code: '42501' });
   for (const db of [web, worker, activity]) {

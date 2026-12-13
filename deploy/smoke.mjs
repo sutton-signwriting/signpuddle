@@ -3,6 +3,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { sample } from '../support/media.js';
 
+export function stagingAccessRequired(env, argument) {
+  return env.CF_ACCESS_REQUIRED === '1' || argument === '--check-gate';
+}
+
 export function accessChallenge(url, response) {
   const target = new URL(response.headers.get('location') || '/', url);
   const challenge = target.protocol === 'https:' && (target.hostname.endsWith('.cloudflareaccess.com') ||
@@ -18,8 +22,8 @@ async function eventually(check) {
   throw Error('Worker result unavailable');
 }
 
-// The live operator completes Access and Login in Chromium. Tests supply a
-// local issuer and advance the same workflow at the checkpoints below.
+// The operator completes Login in Chromium. Tests supply a local issuer
+// and advance the same workflow at the checkpoints below.
 export async function browserSmoke(page, origin, cid, checkpoint) {
   const collection = origin + '/en/collections/' + cid;
   const create = collection + '/entries/new';

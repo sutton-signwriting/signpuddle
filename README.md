@@ -212,7 +212,7 @@ the root and mount that media projection read-only for nginx. Allow
 directory traversal and read access there (service umask 0022). Keep
 `stage/`, `objects/`, `locks/` and the installation marker private. Include
 [media.conf](deploy/nginx/media.conf) in the server block, adjusting
-the alias for the instance mount. Apply staging Access controls to this
+the alias for the instance mount. Apply any staging Access policy to this
 location too and repeat any inherited security headers there. Set
 `client_max_body_size 51m` and `proxy_request_buffering off` on proxied
 uploads with HTTP/1.1 upstream. Disable edge and proxy caching on
@@ -237,13 +237,13 @@ before retrying. Restriction and deletion abort on withdrawal failure.
 
 ### Back-Channel Logout
 
-Set `PORT` and register the matching private `backchannelLogoutUri` with Login.
+On Nexus, `deploy/start` sets `PORT` from `SIGNPUDDLE_PORT`. Register the matching private `backchannelLogoutUri` with Login.
 The listener is the same SignPuddle service used by nginx.
 
 | Client ID | PORT | backchannelLogoutUri |
 | --- | --- | --- |
-| signpuddle-test | 3101 | http://127.0.0.1:3101/oidc/backchannel-logout |
-| signpuddle | 3100 | http://127.0.0.1:3100/oidc/backchannel-logout |
+| signpuddle-test | 3201 | http://127.0.0.1:3201/oidc/backchannel-logout |
+| signpuddle | 3200 | http://127.0.0.1:3200/oidc/backchannel-logout |
 
 Independent installations use their own listener port on `127.0.0.1`.
 Include [deny-backchannel.conf](deploy/nginx/deny-backchannel.conf) in
@@ -269,7 +269,7 @@ workers. For example, create a new private file as the service user
 in a protected directory outside the checkout.
 
 ```sh
-(umask 077; set -C; node -e "console.log('PARTNER_TOKEN_KEY=' + require('node:crypto').randomBytes(32).toString('base64url'))" > /etc/signpuddle/staging/renewal.env)
+(umask 077; set -C; node -e "console.log('PARTNER_TOKEN_KEY=' + require('node:crypto').randomBytes(32).toString('base64url'))" > /etc/nexus-apps/signpuddle-test-renewal.env)
 ```
 
 Set `PARTNER_TOKEN_KEY_FILE` to the absolute path of this mode-600 file on
@@ -473,7 +473,8 @@ A read-only anonymous instance with downloads enabled needs SELECT on
 `public_exports` alongside its public views. Set the same `MEDIA_ROOT`
 on the web service, worker and offline importer. Create `exports/` in that
 root on the same filesystem as the staging directory. Mount only this
-export projection read-only at `/var/lib/signpuddle/exports` for nginx.
+export projection read-only for nginx. The standalone example uses
+`/var/lib/signpuddle/exports`. On Nexus use the rendered instance alias.
 Keep `export-stage/` and `export-private/` outside all nginx mounts.
 Include [exports.conf](deploy/nginx/exports.conf) in the server block.
 Use the service account and umask 0022 for publication. Disable proxy
@@ -667,7 +668,7 @@ Define the upstream in nginx's http block using the production service's
 loopback port, for example
 
 ```nginx
-upstream signpuddle_bookmarks { server 127.0.0.1:3100; }
+upstream signpuddle_bookmarks { server 127.0.0.1:3200; }
 ```
 
 Include [bookmarks.conf](deploy/nginx/bookmarks.conf) inside the
@@ -746,15 +747,25 @@ legacy jobs are separate cutover work. All examples below use Bash.
 | Login issuer host | login-test.signwriting.org | login.signwriting.org |
 | Unix account and group | svc-signpuddle-test | svc-signpuddle |
 | PostgreSQL database and role prefix | signpuddle_test | signpuddle |
-| PostgreSQL cluster and port | signpuddle-test, 5434 | main, 5432 |
-| Tunnel → nginx → Node on 127.0.0.1 | 3181 → 3101 | 3180 → 3100 |
-| Data and queues | /var/lib/signpuddle/staging and signpuddle_test | /var/lib/signpuddle/production and signpuddle |
+| Shared PostgreSQL 17 cluster | main, 5432 | main, 5432 |
+| nginx → Node / backchannel on 127.0.0.1 | 3281 → 3201 | 3280 → 3200 |
+| Active release | /srv/signpuddle-test/current | /srv/signpuddle/current |
+| StateDirectory and MEDIA_ROOT | /var/lib/svc-signpuddle-test | /var/lib/svc-signpuddle |
+| Environment file prefix | /etc/nexus-apps/signpuddle-test- | /etc/nexus-apps/signpuddle- |
+
+Login uses 3100 in production and 3101 in staging. Leave those ports to Login.
+[deploy/instance](deploy/instance) accepts `SIGNPUDDLE_PORT` for Node and
+backchannel logout, `SIGNPUDDLE_ORIGIN_PORT` for nginx, and `PGPORT` for
+PostgreSQL (default 5432, including migration and restore). Supply matching
+overrides to the operator shell, renderer and affected services. Update the
+outer proxy and Login registration when changing ports. The browser smoke
+uses the public HTTPS hosts regardless of loopback port.
 
 ### Provision each instance once
 
-Use native PostgreSQL 17, a separate staging cluster containing only
-SignPuddle staging, loopback listeners, SCRAM authentication and database-specific
-pg_hba rules. Disable statement, parameter and error detail logging for these
+Use separate databases on the shared PostgreSQL 17 cluster with loopback
+listeners, SCRAM authentication and database-specific `pg_hba.conf` rules.
+Disable statement, parameter and error detail logging for these
 connections. Create four LOGIN roles per column with independent passwords
 and no memberships, role administration, superuser, replication, database
 creation or RLS bypass. Append `_owner`, `_web`, `_worker` and `_activity` to
@@ -765,34 +776,43 @@ the three non-owner roles and checks effective privileges after migration.
 These grants replace the incremental local-development examples above.
 
 Install Node LTS on the system PATH, FFmpeg, util-linux, PostgreSQL client
-tools, nginx with realip and cloudflared. Use `useradd --system --user-group
+tools and nginx with realip. Use `useradd --system --user-group
 --no-create-home --shell /usr/sbin/nologin "$account"` for the matching
 account. Exclude SFTP accounts from all groups and directories below.
 
 ```sh
 instance=staging
 account=svc-signpuddle-test
-base=/opt/signpuddle/$instance
-data=/var/lib/signpuddle/$instance
-projection=/srv/signpuddle/$instance
-sudo install -d -m 0755 "$base/releases"
-sudo install -d -m 0750 -g "$account" "/etc/signpuddle/$instance"
-sudo install -d -m 0700 -o "$account" -g "$account" "$data"
-sudo install -d -m 0755 -o "$account" -g "$account" "$data"/{public,exports}
-sudo install -d -m 0750 -g www-data "$projection" "$projection"/{public,exports}
-for tree in public exports; do
-  sudo mount --bind -o ro,nosuid,nodev,noexec "$data/$tree" "$projection/$tree"
-  findmnt -no TARGET,OPTIONS "$projection/$tree"
-done
+base=/srv/signpuddle-test
+data=/var/lib/$account
+sudo install -d -m 0750 -o root -g "$account" "$base" "$base/releases"
+sudo install -d -m 0711 -o "$account" -g "$account" "$data"
+sudo install -d -m 0755 -o "$account" -g "$account" "$data"/{public,media/public,exports}
 ```
 
-Persist both read-only bind mounts in fstab. Keep the entire data root
-on one filesystem. Only the service writes there. nginx can traverse
-the two projections. Leave the originals, private downloads and staging
-directories outside its mounts.
+The service writes public media to `$data/public`. Expose it read-only at
+`$data/media/public` in nginx's mount namespace. Keep the whole exports
+tree together so the relative pointers in `exports/live` resolve. For
+example, add the following to an nginx.service drop-in for staging and
+restart nginx after a daemon reload in the agreed maintenance window.
 
-Install these root-owned 0600 systemd environment files under
-`/etc/signpuddle/<instance>/`. Use independent values in each instance.
+```ini
+[Service]
+BindReadOnlyPaths=/var/lib/svc-signpuddle-test/public:/var/lib/svc-signpuddle-test/media/public
+BindReadOnlyPaths=/var/lib/svc-signpuddle-test/exports
+```
+
+Repeat with the production paths when provisioning production. Keep state
+on one filesystem. Only the service writes there. Keep originals, private
+downloads and staging directories private. If overriding `MEDIA_ROOT`, update
+the nginx mounts and render with that value. Allow the new path for writes
+in the relevant systemd units. For a custom `SIGNPUDDLE_RELEASE_ROOT`, change
+`WorkingDirectory` to its `current` symlink and pass the root to `deploy/switch`.
+
+Install root-owned 0600 systemd environment files under `/etc/nexus-apps/`.
+Append each filename below to the instance prefix in the table above,
+for example `/etc/nexus-apps/signpuddle-test-web.env`.
+Use independent values in each instance.
 [deploy/start](deploy/start) binds the Unix identity, database role,
 port, origin, OIDC mode and storage to the selected instance and command.
 
@@ -804,9 +824,13 @@ port, origin, OIDC mode and storage to the selected instance and command.
 | activity.env | PGPASSWORD for the activity role and ACTIVITY_TOKEN_FILE |
 
 Use absolute paths to separate service-owned 0600 [renewal](#optional-renewal)
-and [activity](#daily-activity-telemetry) files in the same directory.
-In staging only, put `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`
-in both login.env and activity.env. Use [Service Auth tokens](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)
+and [activity](#daily-activity-telemetry) files. The service account needs
+traversal access to their parent directory.
+By default omit both Access credentials. If Login staging requires a
+service token, put both `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`
+in the staging login.env and activity.env files. A partial pair fails startup.
+With `CF_ACCESS_REQUIRED=1` both are mandatory for web, worker and activity.
+Use [Service Auth tokens](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)
 scoped only to Login staging. Keep Basic and Bearer authorization intact
 on Login's proxy and remove Access headers there. The partner uses the
 Access header pair only for the pinned staging issuer and follows no redirects.
@@ -817,31 +841,27 @@ keys, client secrets, renewal keys and tokens privately. Record pass/fail only.
 
 ### Ingress
 
-Create separate whole-host Access applications for both staging hosts with
-operator Allow policies and no bypass paths. Add Service Auth on Login staging.
-Use Full (strict) and the approved Tunnel, with [connector validation](https://developers.cloudflare.com/tunnel/reference/origin-parameters/#access)
-before nginx. Use each application's own audience. For example, place this
-before any broader ingress rule and finish the tunnel with an unmatched 404.
+Nexus uses the standard Cloudflare proxy with Full (strict) TLS and
+Authenticated Origin Pulls. The host's TLS virtual host verifies the client
+certificate and proxies to the rendered HTTP listener on 127.0.0.1:3281
+for staging or 127.0.0.1:3280 for production. Preserve the instance Host and
+trusted CF-Connecting-IP. Staging is publicly reachable by default. It needs
+neither cloudflared nor Cloudflare Access. The staging include always sends
+`X-Robots-Tag: noindex, nofollow`, including static files and errors.
 
-```yaml
-- hostname: test.signpuddle.org
-  service: http://127.0.0.1:3181
-  originRequest:
-    httpHostHeader: test.signpuddle.org
-    access:
-      required: true
-      teamName: <team>
-      audTag: [<SignPuddle staging audience>]
-```
+For optional Access protection, configure whole-host policies for both
+staging hosts, validate the JWT signature and audience upstream and enable
+Service Auth on Login staging. Set `CF_ACCESS_REQUIRED=1` in the staging
+login and activity files and export it when rendering and running the smoke.
+`deploy/nginx/render staging --cf-access` enables the same header check for
+nginx alone and works with `--freeze`. The check rejects a missing assertion
+with 403. It cannot validate a JWT.
 
-Keep Login staging on its own validated ingress. For eventual production
-route signpuddle.org to port 3180 with its own host header and public access.
 Never expose the loopback ports directly. Purge stale objects and bypass
 edge caching across both staging hosts and all dynamic, media and export
 routes in production. Apply noindex, nofollow to staging edge responses
-as well. The nginx staging assertion check catches a missing header.
-Only the connector validates its signature and audience. nginx trusts
-CF-Connecting-IP from loopback, replaces Host and forwarding headers,
+as well. nginx trusts CF-Connecting-IP from loopback, replaces Host and
+forwarding headers,
 forwards only application cookies and selected browser headers, and denies
 public back-channel delivery. Express trusts only 127.0.0.1.
 
@@ -858,21 +878,24 @@ and protected configuration available for rollback.
 Before switching, close ingress, drain writes, stop this instance's timers
 then its services, and take a matching backup. On first installation skip
 the stop. Run the following from the same operator shell as provisioning,
-with the verified absolute archive path and PGPASSFILE set. Stop on any error.
+with the verified absolute archive path and PGPASSFILE set. Use an operator
+with read and traversal access to the root-owned 0750 releases. The service
+can read the active release through `current` and cannot modify it. Stop on any error.
 
 ```sh
 set -eu
 release="$base/releases/$revision"
-sudo mkdir "$release"
+sudo mkdir -m 0750 "$release"
 sudo tar --no-same-owner -xzf "$archive" -C "$release"
-sudo chmod -R go-w "$release"
+sudo chown -R root:"$account" "$release"
+sudo chmod -R u=rwX,g=rX,o= "$release"
 cd "$release"
 test "$(cat REVISION)" = "$revision"
 deploy/start "$instance" migrate
 deploy/verify-units
 sudo cp -R deploy/systemd/. /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo deploy/switch "$instance" "$revision"
+sudo SIGNPUDDLE_RELEASE_ROOT="$base" deploy/switch "$instance" "$revision"
 conf=$(mktemp)
 deploy/nginx/render "$instance" > "$conf"
 sudo install -m 0644 "$conf" "/etc/nginx/conf.d/signpuddle-$instance.conf"
@@ -887,13 +910,13 @@ sudo systemctl reload nginx
 Retain the shared signpuddle-.service.d hardening and all staging user
 drop-ins. Template changes affect both instances
 on next start. Coordinate shared unit changes before installing them.
-Open only the gated staging route after host checks. For rollback, close
+For staging, open only test.signpuddle.org after host checks. For rollback, close
 ingress again and run the following with the previous compatible revision.
 
 ```sh
 sudo systemctl stop signpuddle-{activity,reconcile}@"$instance".timer
 sudo systemctl stop signpuddle-{activity,reconcile,web,worker}@"$instance".service
-sudo deploy/switch "$instance" "$previous"
+sudo SIGNPUDDLE_RELEASE_ROOT="$base" deploy/switch "$instance" "$previous"
 ```
 
 Restore the matching configuration and units, reload systemd, validate nginx,
@@ -908,18 +931,18 @@ health and any recovered writes. Rehearse switching back on staging only.
 ```sh
 getent passwd svc-signpuddle-test svc-signpuddle
 pg_lsclusters
-sudo ss -ltnp '( sport = :3100 or sport = :3101 or sport = :3180 or sport = :3181 or sport = :5434 )'
+sudo ss -ltnp '( sport = :3200 or sport = :3201 or sport = :3280 or sport = :3281 or sport = :5432 )'
 systemctl show signpuddle-{web,worker,activity,reconcile}@staging.service \
-  -p Id -p User -p MainPID -p WorkingDirectory -p EnvironmentFiles -p ReadWritePaths \
+  -p Id -p User -p MainPID -p WorkingDirectory -p EnvironmentFiles -p StateDirectory \
   -p ProtectSystem -p PrivateTmp -p NoNewPrivileges -p MemoryMax -p Result -p NRestarts
-sudo find /etc/signpuddle -type f -printf '%m %u:%g %p\n'
+sudo find /etc/nexus-apps -name 'signpuddle-*.env' -type f -printf '%m %u:%g %p\n'
 systemctl list-timers 'signpuddle-*'
-curl -fsS http://127.0.0.1:3101/healthz
-df -h /var/lib/signpuddle/staging
+curl -fsS http://127.0.0.1:3201/healthz
+df -h /var/lib/svc-signpuddle-test
 ```
 
 Match PIDs, accounts, paths, loopback ports and limits to the units.
-Check mode 600, non-login shells, read-only mounts, private data root and
+Check mode 600, non-login shells, read-only mounts, private originals and
 `nginx -t`. Run the following through psql on the intended cluster as the
 owner. Confirm the expected runtime roles, no schema creation, no migration
 writes and no cross-role reporting access. Review table and column grants
@@ -955,26 +978,28 @@ cookies, SQL parameters and identifiers out of logs, screenshots and evidence.
 
 On the operator workstation use the same revision with Node LTS, Docker,
 FFmpeg, OpenSSL, util-linux, `npm ci` and `npx playwright install chromium`.
-Keep an SSH session on Nexus. First run `npm run smoke:staging -- --check-gate`.
-Each path must redirect to an Access challenge. Generic denials and
-gateway errors are inconclusive and block the smoke.
-Confirm Access decisions in the dashboard and check the validated Tunnel rule
-for each host. A 403 alone cannot prove that the intended policy produced it.
+Keep an SSH session on Nexus. Verify Authenticated Origin Pulls at the TLS
+virtual host and check staging health and indexing headers through Cloudflare.
+Only for Access-enabled staging, export `CF_ACCESS_REQUIRED=1` and first run
+`npm run smoke:staging -- --check-gate`. Each path must redirect to an Access
+challenge. Confirm Access decisions and upstream JWT validation for both
+hosts. A 403 alone cannot prove that the intended policy produced it.
 
 Use a verified synthetic @example.test account with English locale, consent
 to renewal and a disposable public Collection with country and subdivision.
 Give this account an explicit admin Collection Grant, with no existing new
 Entry draft. Confirm the staging site and new_signs metric with Login.
 Run `npm run smoke:staging -- "$collection_uuid"` in a graphical terminal.
-Use the temporary Chromium window for both Access challenges, Login, step-up
+Use the temporary Chromium window for any enabled Access challenges, Login, step-up
 and logout. After renewal, the smoke signs out in another tab and submits
 the open editor. Sign back in as the same writer to recover that version.
 Never paste credentials into the terminal. The smoke writes one
 interactive Entry, a PNG and one imported Entry per run. It checks the
-manifest digest, download contents and anonymous denial of the resulting URLs.
+manifest digest, download contents and staging robots headers. With Access
+enabled, it also checks anonymous challenges on the resulting URLs.
 
 1. At restart, run `sudo systemctl restart signpuddle-{web,worker}@staging`.
-   Check 200 on port 3101. With the Login operator, follow Login's staging
+   Check 200 on port 3201. With the Login operator, follow Login's staging
    key rehearsal. Append one fresh RS256 JWK with a new kid, atomically
    replace its protected configuration and restart svc-login-test. Leave the
    old signer first through prepublication. Allow partner caches to refresh.
@@ -983,12 +1008,10 @@ manifest digest, download contents and anonymous denial of the resulting URLs.
    waits past token expiry before requesting the same session. Use Login's
    partner smoke to verify actual old and new ID token signatures and signer
    selection. Keep both public keys until all old tokens expire plus tolerance.
-   Verify back-channel delivery on loopback and 404 through the gated proxy.
-3. At outage confirm with `pg_lsclusters` that port 5434 is the dedicated
-   staging cluster. Use `sudo pg_ctlcluster 17 signpuddle-test stop`, expect
-   503, then `sudo pg_ctlcluster 17 signpuddle-test start` and expect 200.
-   If interrupted, restart that cluster immediately and check loopback health.
-   Never interrupt a shared cluster or production.
+   Verify back-channel delivery on loopback and 404 through the public proxy.
+3. Never stop the shared PostgreSQL cluster. Rehearse database outage and
+   recovery with `node --test test/health.test.js` on the workstation against
+   disposable PostgreSQL. Confirm 503 during the outage and 200 after recovery.
 4. After UTC rollover start `signpuddle-activity@staging.service` and inspect
    the aggregate counts and delivery states in both staging systems. Expect
    one additional contribution to each geographic total. Correct the synthetic
@@ -1059,7 +1082,7 @@ node --test --test-concurrency=1 test/cutover.test.js test/bookmarks.test.js \
 
 ### Evidence required before scheduling
 
-1. Complete [Nexus staging](#synthetic-staging-smoke), including Access,
+1. Complete [Nexus staging](#synthetic-staging-smoke), including ingress checks,
    restart, signer overlap, logout, telemetry correction, isolated outage
    recovery and restore. With Login, close [the claim handoff](#proposed-login-handoff).
    Use different synthetic pending grants for password, email and reviewed
@@ -1067,7 +1090,7 @@ node --test --test-concurrency=1 test/cutover.test.js test/bookmarks.test.js \
    after delivery, the audit, denial to the other account and safe backfill
    after revocation. Stop if any link is inferred or delivery is unavailable.
 2. Rehearse the signbank.org include on an isolated staging virtual host
-   behind Access, pointing only to the staging resolver. Verify old PHP
+   with restricted operator access, pointing only to the staging resolver. Verify old PHP
    search parameter names with the legacy operator. Repeat the GET and HEAD
    matrix in test/bookmarks.test.js for **each** prefix. Check one hop,
    exact origin, locale, Collection, Entry, search and tools, plus 404 for
@@ -1080,7 +1103,7 @@ node --test --test-concurrency=1 test/cutover.test.js test/bookmarks.test.js \
    Record the source of each alphabet mapping. The SQLite snapshot has no
    alphabet table. Use the offline step below for the initial mappings.
 4. Repeat [host checks](#host-checks-and-monitoring) using the production
-   column, including ports 3180, 3100 and 5432, `@production` units, the
+   column, including ports 3280, 3200 and 5432, `@production` units, the
    `signpuddle` database, `svc-signpuddle` and both read-only projections.
    Verify distinct credentials and key custody, Login issuer, client, site,
    callback, logout, renewal, claim and activity registrations with Login.

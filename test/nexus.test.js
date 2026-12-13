@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readlink, rm, writeFile } from 'node:fs/promises';
 import * as oidc from 'openid-client';
 import { httpsFixture, login } from '../support/login.js';
 import assert from 'node:assert/strict';
@@ -54,6 +56,13 @@ test('staging Login gates discovery, JWKS, exchange, UserInfo, renewal and revoc
   await assert.rejects(configureLogin(staging).configuration(), /Invalid Login discovery/);
 });
 
+test('staging smoke only requests challenges for explicit Access checks', async () => {
+  const { stagingAccessRequired } = await import('../deploy/smoke.mjs');
+  assert.equal(stagingAccessRequired({}, 'collection'), false);
+  assert.equal(stagingAccessRequired({ CF_ACCESS_REQUIRED: '1' }, 'collection'), true);
+  assert.equal(stagingAccessRequired({}, '--check-gate'), true);
+});
+
 test('only an Access challenge confirms the public gate, including on logout and static paths', async () => {
   const { accessChallenge } = await import('../deploy/smoke.mjs');
   for (const status of [200, 401, 403, 502]) {
@@ -62,4 +71,54 @@ test('only an Access challenge confirms the public gate, including on logout and
   assert.equal(accessChallenge(issuer, Response.redirect('https://elsewhere.test/')), false);
   assert.equal(accessChallenge(issuer, Response.redirect('https://team.cloudflareaccess.com/cdn-cgi/access/login')), true);
   assert.equal(accessChallenge(issuer, Response.redirect(issuer + '/cdn-cgi/access/login')), true);
+});
+
+test('Nexus logout follows the web listener, including deployment overrides', () => {
+  for (const [host, port] of [['test.signpuddle.org', 3201], ['signpuddle.org', 3200]]) {
+    const env = { SIGNPUDDLE_ORIGIN: 'https://' + host, OIDC_CLIENT_SECRET: 'synthetic' };
+    assert.equal(configureLogin(env).logoutPort, port);
+    assert.equal(configureLogin({ ...env, SIGNPUDDLE_PORT: '4200' }).logoutPort, 4200);
+  }
+});
+
+test('start binds each service to its instance and rejects incomplete staging Access settings', async t => {
+  const dir = await mkdtemp('/tmp/nexus-start-');
+  t.after(() => rm(dir, { recursive: true }));
+  await writeFile(dir + '/id', '#!/bin/sh\necho "$ACCOUNT"', { mode: 0o755 });
+  await writeFile(dir + '/node', '#!/bin/sh\necho "$PORT $PGPORT $DATABASE_URL $MEDIA_ROOT"', { mode: 0o755 });
+  const start = (instance, role, settings = {}) => execFileSync('deploy/start', [instance, role], {
+    encoding: 'utf8', stdio: 'pipe', env: {
+      PATH: dir + ':/usr/bin', PGPASSWORD: 'synthetic',
+      ACCOUNT: instance === 'staging' ? 'svc-signpuddle-test' : 'svc-signpuddle', ...settings,
+    },
+  }).trim();
+  assert.equal(start('production', 'web'), '3200 5432 postgres://signpuddle_web@127.0.0.1:5432/signpuddle /var/lib/svc-signpuddle');
+  const credentials = { CF_ACCESS_CLIENT_ID: 'id', CF_ACCESS_CLIENT_SECRET: 'secret' };
+  for (const role of ['web', 'worker', 'activity']) {
+    const expected = `3201 5432 postgres://signpuddle_test_${role}@127.0.0.1:5432/signpuddle_test /var/lib/svc-signpuddle-test`;
+    assert.equal(start('staging', role), expected);
+    assert.equal(start('staging', role, credentials), expected);
+    assert.equal(start('staging', role, { CF_ACCESS_REQUIRED: '1', ...credentials }), expected);
+    for (const settings of [{ CF_ACCESS_REQUIRED: '1' }, { CF_ACCESS_CLIENT_ID: 'id' }, { CF_ACCESS_CLIENT_SECRET: 'secret' }]) {
+      assert.throws(() => start('staging', role, settings), /Missing staging Access/);
+    }
+  }
+  const env = { PGPORT: '5544', SIGNPUDDLE_PORT: '4201', SIGNPUDDLE_ORIGIN_PORT: '4281', MEDIA_ROOT: '/data/test' };
+  assert.equal(start('staging', 'web', env), '4201 5544 postgres://signpuddle_test_web@127.0.0.1:5544/signpuddle_test /data/test');
+  const nginx = execFileSync('deploy/nginx/render', ['staging'], { env, encoding: 'utf8' });
+  for (const binding of ['listen 127.0.0.1:4281;', 'proxy_pass http://127.0.0.1:4201;',
+    'alias /data/test/media/public/;', 'alias /data/test/exports/live/;']) assert.ok(nginx.includes(binding));
+});
+
+test('switch updates current under the selected release root', async t => {
+  const root = await mkdtemp('/tmp/nexus-switch-');
+  t.after(() => rm(root, { recursive: true }));
+  for (const sha of ['a'.repeat(40), 'b'.repeat(40)]) {
+    const path = root + '/releases/' + sha;
+    await mkdir(path + '/dist', { recursive: true });
+    await writeFile(path + '/REVISION', sha);
+    for (const file of ['server', 'worker']) await writeFile(path + '/dist/' + file + '.js', '');
+    execFileSync('deploy/switch', ['staging', sha], { env: { SIGNPUDDLE_RELEASE_ROOT: root } });
+    assert.equal(await readlink(root + '/current'), 'releases/' + sha);
+  }
 });

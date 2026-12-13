@@ -107,7 +107,7 @@ async function routing(t, { web, root, dir, source }) {
     const freeze = phase !== 'open';
     const args = freeze ? ['production', '--freeze'] : ['production'];
     const server = execFileSync('deploy/nginx/render', args, { encoding: 'utf8' })
-      .replace('127.0.0.1:3180', canonical).replace('127.0.0.1:3100', upstream);
+      .replace('127.0.0.1:3280', canonical).replace('127.0.0.1:3200', upstream);
     const files = `location /signpuddle2.0/data/ { return 200 '${frozen}'; }`;
     const old = `${phase === 'initial' ? '' : 'if ($request_method !~ ^(GET|HEAD)$) { return 503; }'}
       location / { proxy_pass http://${legacyApp}; }
@@ -125,8 +125,8 @@ async function routing(t, { web, root, dir, source }) {
       for (const server of reservations) server.close();
       container = await docker('run', '-d', '--network=host',
         '-v', path + ':/etc/nginx/conf.d/default.conf:ro',
-        '-v', root + '/public:/srv/signpuddle/production/public:ro',
-        '-v', root + '/exports:/srv/signpuddle/production/exports:ro', 'nginx:1.28-alpine');
+        '-v', root + '/public:/var/lib/svc-signpuddle/media/public:ro',
+        '-v', root + '/exports:/var/lib/svc-signpuddle/exports:ro', 'nginx:1.28-alpine');
       t.after(() => docker('rm', '-f', container));
       await docker('exec', container, 'nginx', '-t');
       return;

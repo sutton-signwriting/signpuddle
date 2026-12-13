@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
-import { accessChallenge, browserSmoke } from './smoke.mjs';
+import { accessChallenge, browserSmoke, stagingAccessRequired } from './smoke.mjs';
 
 const site = 'https://test.signpuddle.org';
 const issuer = 'https://login-test.signwriting.org';
 const discovery = issuer + '/.well-known/openid-configuration';
 const logout = '/oidc/backchannel-logout';
+const access = stagingAccessRequired(process.env, process.argv[2]);
 let phase = 'anonymous Access checks';
 
 async function gated(url) {
@@ -48,25 +49,25 @@ async function run(cid) {
       if (url.startsWith(site + '/')) assert.match(robots, /\bnofollow\b/i);
       return response;
     }
-    async function health(status) {
-      phase = 'staging health ' + status;
-      const response = await check(site + '/healthz', status);
+    async function health() {
+      phase = 'staging health';
+      const response = await check(site + '/healthz');
       assert.match(response.headers()['cache-control'], /no-store/);
-      assert.deepEqual(await response.json(), { status: status === 200 ? 'ok' : 'unavailable' });
+      assert.deepEqual(await response.json(), { status: 'ok' });
       console.log(phase, 'passed');
     }
-    for (const url of [discovery, site + '/healthz']) {
+    if (access) for (const url of [discovery, site + '/healthz']) {
       await page.goto(url);
       await prompt('Complete Access in Chromium for ' + new URL(url).hostname + '.');
     }
-    phase = 'gated issuer and proxy checks';
+    phase = 'issuer and proxy checks';
     const metadata = await (await check(discovery)).json();
     assert.equal(metadata.issuer, issuer);
     assert.equal(new URL(metadata.jwks_uri).origin, issuer);
     const keys = async () => (await (await check(metadata.jwks_uri)).json()).keys;
     const before = await keys();
     assert.ok(before.length);
-    await health(200);
+    await health();
     await check(site + logout, 404, 'POST');
     await check(site + '/assets/browse.css');
     const media = await browserSmoke(page, site, cid, async step => {
@@ -74,7 +75,7 @@ async function run(cid) {
       if (step === 'restart') {
         const deadline = Date.now() + 610000;
         await prompt('Restart staging web and worker. Prepublish one staging signing key and restart Login staging.');
-        await health(200);
+        await health();
         const advertised = await keys();
         const incoming = advertised.filter(k => k.kid && !before.some(old => old.kid === k.kid));
         assert.equal(incoming.length, 1);
@@ -90,15 +91,8 @@ async function run(cid) {
       phase = 'browser workflow after ' + step;
     });
     for (const path of [media, '/exports/' + cid + '/entries.json']) {
-      assert.ok(await gated(site + path));
+      if (access) assert.ok(await gated(site + path));
       await check(site + path);
-    }
-    try {
-      await prompt('Stop only the isolated signpuddle-test PostgreSQL cluster.');
-      await health(503);
-    } finally {
-      await prompt('Start the isolated signpuddle-test PostgreSQL cluster.');
-      await health(200);
     }
     console.log('Browser and recovery checks passed. Verify the signer, telemetry and rollback separately.');
   } finally {
@@ -108,7 +102,7 @@ async function run(cid) {
 }
 
 try {
-  await checkGate();
+  if (access) await checkGate();
   if (process.argv[2] !== '--check-gate') await run(process.argv[2]);
 } catch {
   console.error('Staging check failed during', phase);
