@@ -78,18 +78,25 @@ type Card = {
 };
 type Detail = Collection & {
   entry_count: number;
+  selected_page: number | null;
   entries: Card[];
   languages: string[];
   choices: Pick<Collection, 'id' | 'name' | 'kind' | 'language'>[];
 };
 
-export async function findCollection(db: Pool, id: string, page: number, actor?: string) {
+export async function findCollection(db: Pool, id: string, page: number, actor?: string, selected?: string) {
   if (!isUuid(id)) return { items: [], hasNext: false };
   const { rows } = await db.query<Detail>(`
     ${readScope(actor)}, tagged AS NOT MATERIALIZED (
       SELECT * FROM ${actor ? 'active_terms' : 'public_terms'} WHERE collection_id=$2
     )
     SELECT c.*, (SELECT count(*)::int FROM readable WHERE collection_id=c.id) AS entry_count,
+      CASE WHEN $5::uuid IS NOT NULL THEN (
+        SELECT ((position - 1) / $3 + 1)::int FROM (
+          SELECT id, row_number() OVER (ORDER BY updated_at DESC, id DESC) AS position
+          FROM readable WHERE collection_id=c.id
+        ) ordered WHERE id=$5
+      ) END AS selected_page,
       ARRAY(SELECT DISTINCT language FROM tagged WHERE language IS NOT NULL ORDER BY language) AS languages,
       ARRAY(SELECT row_to_json(choice) FROM (
         SELECT id, name, kind, language FROM visible ORDER BY kind, language, name, id
@@ -99,6 +106,6 @@ export async function findCollection(db: Pool, id: string, page: number, actor?:
           FROM tagged WHERE entry_id=e.id ORDER BY ordinal))
         FROM readable e WHERE collection_id=c.id ORDER BY updated_at DESC, id DESC LIMIT $3 OFFSET $4) AS entries
     FROM visible c WHERE c.id=$2
-  `, [actor, id, pageSize, (page - 1) * pageSize]);
+  `, [actor, id, pageSize, (page - 1) * pageSize, selected]);
   return { items: rows, hasNext: page * pageSize < rows[0]?.entry_count };
 }

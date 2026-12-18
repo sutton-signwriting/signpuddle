@@ -73,12 +73,14 @@
   {% endif %}
   </article>
   {% if cid %}
+  <div class="card-heading">
   <h2>{{ t.entries }} ({{ item.entry_count }})</h2>
-  {% if languages.length %}
+  {% if languages.length or unavailableLanguage %}
   <form class="filters" method="get" action="{{ item.url }}">
     <label>{{ t.spoken }}
       <select name="spoken">
         {% if not preferred %}<option disabled selected>{{ t.all }}</option>{% endif %}
+        {% if unavailableLanguage %}<option selected value="{{ preferred }}">{{ t.noTerm }} {{ unavailableLanguage }}</option>{% endif %}
         {% for language in languages %}
         <option value="{{ language.tag }}"{% if language.tag == preferred %} selected{% endif %}>{{ language.label }}</option>
         {% endfor %}
@@ -89,6 +91,7 @@
     <button>{{ t.showTerms }}</button>
   </form>
   {% endif %}
+  </div>
   {% if not cards.length %}
   <p role="status" tabindex="-1" autofocus>
     {% if firstPage %}{{ t.emptyPage }} <a href="{{ firstPage }}">{{ t.firstPage }}</a>
@@ -100,7 +103,7 @@
     <li id="card-{{ row.id }}"><a href="{{ entryUrl(row.id) }}">
       <span class="picture" dir="ltr">
         {% for field in ['sign', 'signtext'] %}
-        {% if row[field] %}<img loading="lazy" src="{{ entryUrl(row.id) }}/{{ field }}.svg" alt="{{ t[field] }} · {{ row[field] }}">{% endif %}
+        {% if row[field] %}<img class="{{ field }}" loading="lazy" src="{{ entryUrl(row.id) }}/{{ field }}.svg" alt="{{ t[field] }} · {{ row[field] }}">{% endif %}
         {% endfor %}
       </span>
       {% for term in row.terms %}

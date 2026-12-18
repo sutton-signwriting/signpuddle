@@ -571,8 +571,8 @@ test('Cards page active Entries, prefer tagged terms and keep ordered originals 
   assert.doesNotMatch(first, /Original 01|Original 14|value="de"|Private garden|HiddenDialect|entries\/new|\/admin/);
   const previews = [...first.matchAll(/src="([^"]+signtext\.svg)"/g)].map(match => match[1]);
   assert.equal(previews.length, 12);
-  const images = await Promise.all(previews.map(path => fetch(origin + path)));
-  assert.deepEqual(images.map(image => image.status), Array(12).fill(200));
+  const images = await Promise.all([...previews, ...previews].map(path => fetch(origin + path)));
+  assert.deepEqual(images.map(image => image.status), Array(24).fill(200));
   const second = await (await fetch(origin + other + '?spoken=pt&selected=' + last + '&page=2')).text();
   assert.match(second, /Onda.*Original 01.*Wave/s);
   assert.ok(second.includes('/ar' + other.slice(3) + '?spoken=pt&amp;selected=' + last + '&amp;page=2'));
@@ -588,6 +588,16 @@ test('Cards page active Entries, prefer tagged terms and keep ordered originals 
   assert.ok(!(await missing.text()).includes(foreign));
   assert.equal((await fetch(origin + other + '?spoken=pt&spoken=en')).status, 422);
   assert.match(await (await fetch(origin + other + '?page=9')).text(), /First page/);
+  const moving = '30000000-0000-4000-8000-000000000002';
+  const bookmark = origin + other + '?spoken=pt&selected=' + moving;
+  assert.equal((await fetch(bookmark)).status, 200);
+  await owner.query('INSERT INTO entries(collection_id,signtext) VALUES ($1,$2)', [book.id, passage]);
+  const moved = await fetch(bookmark);
+  assert.equal(moved.url, bookmark + '&page=2');
+  assert.match(await moved.text(), /Original 02/);
+  const invalid = await fetch(origin + other + '?spoken=bad_tag&selected=' + moving + '&page=2');
+  assert.equal(invalid.status, 422);
+  assert.ok((await invalid.text()).includes(other + '?selected=' + moving + '&amp;page=2'));
 });
 
 test('Cards keep term choices across interface and signed language changes with or without scripts', async t => {
@@ -633,6 +643,11 @@ test('Cards keep term choices across interface and signed language changes with 
       assert.equal(page.url(), origin + '/ar/collections/' + id + '2?spoken=pt');
       await page.goBack();
       assert.match(page.url(), /spoken=pt&selected=/);
+      await page.goto(origin + collection + '?spoken=ar');
+      assert.equal(await page.getByLabel('Term language').inputValue(), 'ar');
+      await page.getByRole('button', { name: 'Show terms' }).click();
+      assert.equal(page.url(), origin + collection + '?spoken=ar');
+      assert.match(await page.getByRole('listitem').innerText(), /Flor.*Flower.*No term in Arabic/s);
       await page.goto(origin + collection.replace('/en/', '/pt-BR/') + '?spoken=bad_tag');
       assert.equal(await page.locator(':focus').innerText(), 'Filtros inválidos');
       await page.close();

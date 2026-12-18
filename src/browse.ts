@@ -14,7 +14,7 @@ import {
 } from './browse-paths.js';
 import type { Challenge } from './auth.js';
 import { AuthorizationRequired, type SessionStore } from './session-store.js';
-import { render, renderDisplay, withImageSlot } from './render.js';
+import { render, renderDisplay, renderEntryImage } from './render.js';
 import { findEntry, preview } from './entries.js';
 import { fields, collectionInfo, findCollection, listCollections } from './collections.js';
 import { Router, urlencoded, type RequestHandler } from 'express';
@@ -115,8 +115,10 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     if (search?.invalid || invalid) {
       const message = !search ? t.invalid : search.frequency.invalid ? t.invalidFrequency
         : search.type === 'word' ? t.invalidWord : t.invalidSearch;
+      const recovery = cid && !eid && !search && !req.params.tool
+        ? localized(locale, browse.path()) : directoryReturn(locale);
       res.status(422).send(templates.render('error.njk', {
-        ...context, message, recovery: directoryReturn(locale), recoveryLabel: t.reviewFilters,
+        ...context, message, recovery, recoveryLabel: t.reviewFilters,
       }));
       return;
     }
@@ -238,10 +240,13 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         }));
         return;
       }
-      result = cid ? await findCollection(db, cid, page, principal?.id) : await listCollections(db, filters, page, principal?.id);
+      result = cid ? await findCollection(db, cid, page, principal?.id, browse.selection) : await listCollections(db, filters, page, principal?.id);
       if (cid && !result.items.length) return missing();
-      if (browse.selection && !('total' in result) &&
-          !result.items[0].entries.some(row => row.id === browse.selection)) return missing(t.noEntry);
+      if (browse.selection && !('total' in result)) {
+        const current = result.items[0].selected_page;
+        if (!current) return missing(t.noEntry);
+        if (current !== page) return res.redirect(localized(locale, browse.path(current, browse.selection)));
+      }
       collectionDownloads = cid && await downloads(result.items[0]?.id);
     } catch (error) {
       if (translating && error instanceof AdminError) {
@@ -292,7 +297,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       choices: detail?.choices.map(choice => ({
         ...choice, href: localized(locale, browsePage({ cid: choice.id, params: { spoken: browse.spoken } }).path()),
       })),
-      cards, preferred: preferred && tags.has(preferred) ? preferred : null, selection: browse.selection, page,
+      cards, preferred, selection: browse.selection, page,
+      unavailableLanguage: preferred && !tags.has(preferred) ? names.of(preferred) : null,
       languages: Array.from(tags, tag => ({ tag, label: names.of(tag) })),
       entryUrl, items, cid, canCreate, levels, controls, downloads: collectionDownloads, media, total: listing?.total,
       firstPage: (listing?.total && !items.length) || (detail?.entry_count && !cards?.length) ? localized(locale, browse.path(1)) : null,
@@ -348,18 +354,14 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         (field !== 'sign' && field !== 'signtext') || (format !== 'svg' && format !== 'png')) {
       return res.status(404).type('text').send(t.noEntry);
     }
-    const served = await withImageSlot(async () => {
+    const image = await renderEntryImage(field, format, async () => {
       const principal = await sessions?.use(req, 'background');
-      const value = (await findEntry(db, cid, eid, principal?.id))?.[field];
-      if (!value) {
-        res.status(404).type('text').send(t.noEntry);
-        return;
-      }
-      const bytes = await render(field, value, format);
-      if (!bytes) res.status(503).type('text').send([t.noImage, t[field], value].join('\n'));
-      else res.type(format).send(bytes);
+      return (await findEntry(db, cid, eid, principal?.id))?.[field];
     });
-    if (!served) res.status(503).type('text').send(t.noImage);
+    if (image === undefined) return res.status(404).type('text').send(t.noEntry);
+    if (!image) return res.status(503).type('text').send(t.noImage);
+    if (!image.bytes) return res.status(503).type('text').send([t.noImage, t[field], image.value].join('\n'));
+    res.type(format).send(image.bytes);
   });
   routes.use(localizedMissingPage);
   return routes;

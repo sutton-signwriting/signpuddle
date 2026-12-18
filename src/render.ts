@@ -5,26 +5,31 @@ import { fileURLToPath } from 'node:url';
 import { canonical, type Field } from './signwriting.js';
 
 const worker = fileURLToPath(new URL('./render-child.js', import.meta.url));
-let running = 0;
+const concurrency = 4;
+let available = concurrency;
 let windowStart = 0;
 let requests = 0;
 
 // A page can request both a sign and a passage for each of twelve Cards.
 // Queue before the route reads the session and Entry so waiting never extends access.
 const waiting: (() => void)[] = [];
-let available = 4;
-
-export async function withImageSlot(send: () => Promise<void>) {
+async function withWorker<T>(work: () => Promise<T>, queue = false) {
   if (available) available--;
   else {
-    if (waiting.length >= 20) return false;
+    if (!queue || waiting.length >= 24 - concurrency) return null;
     await new Promise<void>(resolve => waiting.push(resolve));
   }
   try {
-    const remaining = windowStart + 1000 - Date.now();
-    if (requests >= 20 && remaining > 0) await delay(remaining);
-    await send();
-    return true;
+    while (requests >= 20 && Date.now() - windowStart < 1000) {
+      if (!queue) return null;
+      await delay(windowStart + 1000 - Date.now());
+    }
+    if (Date.now() - windowStart >= 1000) {
+      requests = 0;
+      windowStart = Date.now();
+    }
+    requests++;
+    return await work();
   } finally {
     const next = waiting.shift();
     if (next) next();
@@ -32,14 +37,7 @@ export async function withImageSlot(send: () => Promise<void>) {
   }
 }
 
-// Bound native rasterization with a process deadline and a service-wide budget.
 async function runWorker(field: Field, value: string, format: 'svg' | 'png' | 'pages', options?: Style | Columns) {
-  if (Date.now() - windowStart >= 1000) {
-    requests = 0;
-    windowStart = Date.now();
-  }
-  if (running >= 4 || ++requests > 20) return null;
-  running++;
   try {
     const fsw = canonical(field, value);
     return await new Promise<Buffer | null>(resolve => {
@@ -50,13 +48,19 @@ async function runWorker(field: Field, value: string, format: 'svg' | 'png' | 'p
     });
   } catch {
     return null;
-  } finally {
-    running--;
   }
 }
 
 export function render(field: Field, value: string, format: 'svg' | 'png') {
-  return runWorker(field, value, format);
+  return withWorker(() => runWorker(field, value, format));
+}
+
+export function renderEntryImage(field: Field, format: 'svg' | 'png', read: () => Promise<string | null | undefined>) {
+  return withWorker(async () => {
+    const value = await read();
+    if (!value) return;
+    return { value, bytes: await runWorker(field, value, format) };
+  }, true);
 }
 
 type DisplayOutput = {
@@ -67,10 +71,10 @@ type DisplayOutput = {
 
 export async function renderDisplay(value: string, options: Style | Columns, action: string): Promise<DisplayOutput | null> {
   if ('width' in options) {
-    const bytes = await runWorker('signtext', value, 'pages', options);
+    const bytes = await withWorker(() => runWorker('signtext', value, 'pages', options));
     return bytes && JSON.parse(bytes.toString());
   }
-  const bytes = await runWorker('sign', value, action === 'png' ? 'png' : 'svg', options);
+  const bytes = await withWorker(() => runWorker('sign', value, action === 'png' ? 'png' : 'svg', options));
   if (!bytes) return null;
   if (action === 'svg' || action === 'png') return { download: bytes };
   return { pages: [{ image: bytes.toString('base64'), value }] };
