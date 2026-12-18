@@ -12,6 +12,30 @@ _Avoid_: Puddle (except in legacy names), dictionary (unless describing that spe
 A record in a **Collection** for a sign or passage. It can include searchable spoken-language terms, notes, sources, attribution and media.
 _Avoid_: Sign (when referring to the whole record)
 
+**Entry Owner**:
+The person who currently owns an **Entry**. With access to read the Collection and any required site privileges, the owner may edit that Entry. Ownership can change while the original author keeps credit.
+_Avoid_: Original author, last editor
+
+**Global Account**:
+A person's SignWriting account at Login. It keeps the same identity through changes of email or name.
+_Avoid_: Email identity
+
+**Community Handle**:
+An optional unique name a person chooses for their **Global Account**.
+_Avoid_: Display name, historical username
+
+**Legacy Account**:
+A SignPuddle 2 account identified by its original username.
+_Avoid_: Legacy Identity
+
+**Account Claim**:
+The process of proving ownership of a **Legacy Account** and linking it to a **Global Account** in Login. SignPuddle restores rights after Login confirms the claim.
+_Avoid_: Account merge
+
+**Legacy Identity**:
+The established link between a **Global Account** and an exact historical username from one source. One person may hold several such links.
+_Avoid_: Legacy Account, Community Handle
+
 **FSW (Formal SignWriting in ASCII)**:
 The canonical written representation of signs and passages in SignPuddle.
 
