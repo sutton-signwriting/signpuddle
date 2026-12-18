@@ -17,7 +17,11 @@ type Collection = {
   region: string | null;
   region_name: string | null;
 };
-type Listing = Record<Field, string[]> & { total: number; items: Collection[] };
+type Listing = Record<Exclude<Field, 'region'>, string[]> & {
+  region: { value: string; label: string }[];
+  total: number;
+  items: Collection[];
+};
 
 // The anonymous deployment retains only SELECT on the public views.
 // Signed-in reads join the current local policy in the same snapshot as the content.
@@ -47,7 +51,10 @@ export async function listCollections(db: Pool, filters: Filters, page: number, 
         SELECT *, (SELECT count(*) FROM readable e WHERE e.collection_id=matches.id) AS entry_count FROM matches ORDER BY name, id LIMIT $6 OFFSET $7
       ) item) AS items,
       ARRAY(SELECT DISTINCT country FROM visible ORDER BY country) AS country,
-      ARRAY(SELECT DISTINCT region FROM visible WHERE region IS NOT NULL ORDER BY region) AS region,
+      ARRAY(SELECT row_to_json(option) FROM (
+        SELECT DISTINCT region AS value, region_name || ' (' || region || ')' AS label
+        FROM visible WHERE region IS NOT NULL ORDER BY label
+      ) option) AS region,
       ARRAY(SELECT DISTINCT language FROM visible ORDER BY language) AS language,
       ARRAY(SELECT DISTINCT kind FROM visible ORDER BY kind) AS kind
   `, [actor, filters.country, filters.region, filters.language, filters.kind, pageSize, (page - 1) * pageSize]);

@@ -8,15 +8,21 @@
 </head>
 <body>
 <header><a href="{{ home or ('/' + locale + '/') }}">SignPuddle</a>
-  <nav>
+  {% if switches.length %}
+  <nav aria-label="{{ t.interfaceLanguage }}">
     {% for link in switches %}
     <a href="{{ link.href }}" hreflang="{{ link.tag }}" lang="{{ link.tag }}" dir="auto"{% if link.tag == locale %} aria-current="page"{% endif %}>{{ link.name }}</a>
     {% endfor %}
+  </nav>
+  {% endif %}
+  {% if canContinue or signedIn or signIn %}
+  <nav aria-label="{{ t.account }}">
     {% if canContinue %}<a href="/auth/session">{{ t.continueSession }}</a>{% endif %}
     {% if signedIn %}<a href="{{ links.drafts }}">{{ t.drafts }}</a>
     <a href="/auth/session">{{ t.session }}</a>{% endif %}
     {% if signIn %}<a href="{{ signIn }}">{{ t.signIn }}</a>{% endif %}
   </nav>
+  {% endif %}
 </header>
 <main>
   {% block content %}{% endblock %}

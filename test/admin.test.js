@@ -108,7 +108,11 @@ test('the global creation link caches applicable Site Grants per session for at 
   provider.response.profile.site_grants = [globalAdmin];
   const { cookie, sub } = await signIn();
   const link = /href="\/en\/collections\/new"/;
-  assert.match(await (await get('/en/', cookie)).text(), link);
+  const directory = await (await get('/en/', cookie)).text();
+  assert.match(directory, link);
+  assert.ok(directory.includes('href="/en/drafts"'));
+  assert.ok(directory.includes('href="/auth/session"'));
+  assert.doesNotMatch(await (await get('/en/')).text(), /My drafts|Create Collection/);
   provider.response.profile.site_grants = [];
   const second = await signIn(sub);
   assert.doesNotMatch(await (await get('/en/', second.cookie)).text(), link);

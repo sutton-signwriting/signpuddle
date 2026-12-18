@@ -30,6 +30,7 @@ test('Collection geography requires a real subdivision of its country', async ()
 
 const id = '00000000-0000-4000-8000-00000000000';
 test('only published public Collections appear and direct links escape metadata', async () => {
+  await owner.query("UPDATE collections SET language='HiddenDialect', kind='encyclopedia' WHERE legacy_sgn IN (44,45,46)");
   await owner.query("UPDATE collections SET description='<script>alert(1)</script>' WHERE legacy_sgn=42");
   const browse = await fetch(origin + '/en/');
   assert.equal(browse.status, 200);
@@ -39,7 +40,7 @@ test('only published public Collections appear and direct links escape metadata'
   assert.match(html, /🇧🇷 Brazil/);
   assert.match(html, /São Paulo/);
   assert.ok(html.includes(`href="/en/collections/${id}1"`));
-  assert.doesNotMatch(html, /Private|Archived|Unpublished|<script>/);
+  assert.doesNotMatch(html, /Private|Archived|Unpublished|HiddenDialect|Encyclopedia|<script>/);
   const detail = await fetch(origin + '/en/collections/' + id + '1');
   assert.equal(detail.status, 200);
   assert.match(await detail.text(), /&lt;script&gt;alert/);
@@ -59,11 +60,14 @@ test('filter before counting and paging, breaking name ties by stable ID', async
       'Wave','literature','📚','ASL','US','US-CA',1,true FROM generate_series(13,1,-1) n`);
   const path = '/en/?country=US&region=US-CA&language=ASL&kind=literature';
   const first = await (await fetch(origin + path)).text();
+  assert.match(first, /Clear filters/);
+  assert.match(first, /São Paulo .*BR-SP/);
   assert.match(first, /Collections \(14\)/);
   assert.equal(first.match(/<article>/g)?.length, 12);
   assert.match(first, /000000000011"/);
   assert.doesNotMatch(first, /000000000012"|Jardim/);
   const second = await (await fetch(origin + path + '&page=2')).text();
+  assert.ok(second.includes('/pt-BR/?country=US&amp;region=US-CA&amp;language=ASL&amp;kind=literature&amp;page=2'));
   assert.match(second, /000000000012"/);
   assert.equal(second.match(/<article>/g)?.length, 2);
   for (const filter of ['country=BR','region=BR-SP','language=Libras','kind=dictionary']) {
@@ -71,6 +75,19 @@ test('filter before counting and paging, breaking name ties by stable ID', async
     assert.match(filtered, /Collections \(1\)/);
     assert.doesNotMatch(filtered, /Ocean stories/);
   }
+});
+
+test('directory recovery keeps usable filters and distinguishes empty results from a missing page', async () => {
+  const empty = await fetch(origin + '/en/?country=BR&language=ASL');
+  assert.equal(empty.status, 200);
+  assert.match(await empty.text(), /No Collections match/);
+  const beyond = await fetch(origin + '/en/?country=BR&page=999');
+  assert.match(await beyond.text(), /href="\/en\/\?country=BR">First page/);
+  const invalid = await fetch(origin + '/pt-BR/?country=BR&kind=secret');
+  assert.equal(invalid.status, 422);
+  const html = await invalid.text();
+  assert.match(html, /href="\/pt-BR\/\?country=BR">Rever filtros/);
+  assert.doesNotMatch(html, /secret/);
 });
 
 test('visitors filter and switch interface locale without JavaScript', async (t) => {
@@ -144,12 +161,13 @@ test('invalid filter submissions return localized errors without reflecting inpu
 test('read failures return a localized 503 without diagnostics', async () => {
   await owner.query('REVOKE SELECT ON public_collections FROM health_probe');
   try {
-    const response = await fetch(origin + '/ar/');
+    const response = await fetch(origin + '/ar/?country=BR&token=secret');
     assert.equal(response.status, 503);
     const html = await response.text();
     assert.match(html, /lang="ar" dir="rtl"/);
     assert.match(html, /الخدمة غير متاحة/);
-    assert.doesNotMatch(html, /public_collections|health_probe/);
+    assert.match(html, /href="\/ar\/\?country=BR">إعادة المحاولة/);
+    assert.doesNotMatch(html, /public_collections|health_probe|secret/);
   } finally {
     await owner.query('GRANT SELECT ON public_collections, public_entries, legacy_ui TO health_probe');
   }
@@ -323,5 +341,63 @@ test('Entry editors retain their source across languages and send the edited pre
     assert.equal(page.url(), origin + collection.replace('/en/', '/ar/') + '/tools/' + display);
     assert.equal(await page.locator('textarea').inputValue(), edited);
     assert.ok(await page.locator('.print-page').count());
+  }
+});
+
+test('Orbit directory works across screen sizes and locales with and without scripts', async t => {
+  const name = 'Encyclopedia' + 'X'.repeat(80);
+  await owner.query(`INSERT INTO collections (name,kind,icon,language,country,public_level,published)
+    VALUES ($1,'encyclopedia','🌐',$2,'US',1,true)`, [name, 'L'.repeat(100)]);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const javaScriptEnabled of [false, true]) {
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      const page = await browser.newPage({ javaScriptEnabled, viewport: { width, height }, hasTouch: width < 1000 });
+      page.setDefaultTimeout(3000);
+      const fits = async () => assert.ok(await page.evaluate(() =>
+        document.documentElement.scrollWidth <= innerWidth), page.url() + ' at ' + width);
+      await page.goto(origin + '/en/');
+      await fits();
+      assert.ok(await page.getByRole('navigation', { name: 'Interface language' }).isVisible());
+      assert.ok(await page.evaluate(async () => (await document.fonts.load('700 16px Manrope')).length > 0));
+      await page.keyboard.press('Tab');
+      const focused = page.locator(':focus');
+      assert.equal(await focused.innerText(), 'SignPuddle');
+      assert.equal(await focused.evaluate(el => getComputedStyle(el).outlineStyle), 'solid');
+      const kind = page.getByRole('combobox', { name: 'Type' });
+      await kind.selectOption({ label: 'Encyclopedia' });
+      const filter = page.getByRole('button', { name: 'Filter' });
+      assert.ok((await filter.boundingBox()).height >= 44);
+      if (width < 1000) await filter.tap();
+      else await filter.press('Enter');
+      await page.getByRole('link', { name }).waitFor();
+      await fits();
+      await page.getByRole('link', { name: 'Português (Brasil)' }).click();
+      assert.equal(page.url(), origin + '/pt-BR/?kind=encyclopedia');
+      assert.equal(await page.getByLabel('Tipo').inputValue(), 'encyclopedia');
+      assert.ok(await page.getByLabel('Língua de sinais').isVisible());
+      await fits();
+      await page.getByRole('link', { name: 'Limpar filtros', exact: true }).click();
+      assert.equal(page.url(), origin + '/pt-BR/');
+      await page.getByRole('link', { name: /🇧🇷 Brasil/ }).click();
+      await page.getByRole('link', { name: 'العربية' }).click();
+      assert.equal(page.url(), origin + '/ar/?country=BR');
+      assert.equal(await page.evaluate(() => getComputedStyle(document.body).direction), 'rtl');
+      await fits();
+      await page.getByRole('link', { name: /Jardim/ }).click();
+      assert.equal(page.url(), origin + '/ar/collections/' + id + '1');
+      await page.goBack();
+      assert.equal(await page.getByLabel('البلد').inputValue(), 'BR');
+      await page.getByLabel('لغة الإشارة').selectOption('ASL');
+      await page.getByRole('button', { name: 'تصفية' }).click();
+      await page.getByRole('status').waitFor();
+      assert.match(await focused.innerText(), /لا توجد مجموعات/);
+      await fits();
+      await page.goto(origin + '/pt-BR/?page=0');
+      await page.getByRole('heading', { name: 'Filtros inválidos' }).waitFor();
+      assert.equal(await focused.innerText(), 'Filtros inválidos');
+      await fits();
+      await page.close();
+    }
   }
 });
