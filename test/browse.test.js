@@ -166,7 +166,7 @@ test('read failures return a localized 503 without diagnostics', async () => {
     const html = await response.text();
     assert.match(html, /lang="ar" dir="rtl"/);
     assert.match(html, /الخدمة غير متاحة/);
-    assert.match(html, /href="\/pt-BR\/" hreflang="pt-BR"/);
+    assert.match(html, /href="\/pt-BR\/\?country=BR" hreflang="pt-BR"/);
     assert.match(html, /href="\/ar\/\?country=BR">إعادة المحاولة/);
     assert.doesNotMatch(html, /public_collections|health_probe|secret/);
   } finally {
@@ -444,16 +444,18 @@ test('missing Collections, Entries and tools retain safe recovery links for GET 
       assert.equal(await head.text(), '');
     }
   }
-  const missing = await fetch(origin + '/pt-BR/retired%3Cunsafe%3E');
-  assert.equal(missing.status, 404);
-  const html = await missing.text();
-  assert.match(html, /Página não encontrada/);
-  assert.match(html, /href="\/ar\/" hreflang="ar"/);
-  assert.doesNotMatch(html, /unsafe/);
-  const head = await fetch(missing.url, { method: 'HEAD' });
-  assert.equal(head.status, 404);
-  assert.equal(head.headers.get('content-length'), missing.headers.get('content-length'));
-  assert.equal(await head.text(), '');
+  for (const invalid of ['%3Cunsafe%3E', '%ZZ']) {
+    const missing = await fetch(origin + '/pt-BR/retired' + invalid);
+    assert.equal(missing.status, 404);
+    const html = await missing.text();
+    assert.match(html, /Página não encontrada/);
+    assert.match(html, /href="\/ar\/" hreflang="ar"/);
+    assert.doesNotMatch(html, /unsafe|%ZZ/);
+    const head = await fetch(missing.url, { method: 'HEAD' });
+    assert.equal(head.status, 404);
+    assert.equal(head.headers.get('content-length'), missing.headers.get('content-length'));
+    assert.equal(await head.text(), '');
+  }
 
   for (const [target, query] of [
     ['/collections/' + id + '9/search', '?q=Flor&mode=prefix&page=2'],
@@ -494,9 +496,10 @@ test('Chromium can switch languages and browse from localized recovery pages', a
           ['ar', 'rtl', 'العربية', 'المجموعة غير موجودة', 'تصفح المجموعات'],
         ]) {
           const languageLink = page.getByRole('link', { name: language, exact: true });
-          if (width < 1000) await languageLink.tap();
-          else await languageLink.click();
-          assert.equal(page.url(), origin + '/' + locale + path);
+          await Promise.all([
+            page.waitForURL(origin + '/' + locale + path),
+            width < 1000 ? languageLink.tap() : languageLink.click(),
+          ]);
           assert.equal(await page.locator('html').getAttribute('dir'), dir);
           const heading = page.getByRole('heading', { name: feedback });
           await heading.waitFor();

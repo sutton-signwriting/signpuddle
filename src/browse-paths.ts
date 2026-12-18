@@ -199,8 +199,18 @@ export function toolPage(root: string, name: unknown, entry?: unknown) {
 
 export function toolLink(root: string, tool: typeof tools[number], entry?: unknown) {
   const entryParam = tool.kind === 'translation' ? undefined : entry;
-  const query = typeof entryParam === 'string' && isUuid(entryParam) ? '?entry=' + entryParam : '';
-  return { tool, entryParam, path: root + '/tools/' + tool.name + query };
+  const base = root + '/tools/' + tool.name;
+  const entryQuery = typeof entryParam === 'string' && isUuid(entryParam) ? '?entry=' + entryParam : '';
+  const missingEntryQuery = entryParam === undefined ? '' : '?entry=missing';
+  return {
+    tool, entryParam, path: base + entryQuery, switchPath: base + (entryQuery || missingEntryQuery),
+    missingEntryQuery,
+  };
+}
+
+export function missingPageQuery(path: string, tool?: ReturnType<typeof toolPage>) {
+  const query = new URLSearchParams(tool?.missingEntryQuery || destination(path)?.path.split('?')[1]);
+  return /[<>]/.test(query.get('q') ?? '') ? new URLSearchParams() : query;
 }
 
 export function destination(value: unknown, intent: Intent = 'sign-in'): Destination | undefined {

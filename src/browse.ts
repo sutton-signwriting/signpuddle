@@ -10,7 +10,7 @@ import { searchWords } from './word-search.js';
 import { levels } from './policy.js';
 import {
   tools, toolPage, toolLink, signText, browseLanguage, browsePage, supportedLocale, localized, switchLocale,
-  destination as parseDestination, signInLink, searchPage, searchForm, newEntryForm, pageContext,
+  missingPageQuery, signInLink, searchPage, searchForm, newEntryForm, pageContext,
 } from './browse-paths.js';
 import type { Challenge } from './auth.js';
 import { AuthorizationRequired, type SessionStore } from './session-store.js';
@@ -57,8 +57,10 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     const { filters, page, invalid } = browse;
     const directoryReturn = (locale: typeof locales[number]) => !cid && localized(locale, browse.path());
     function unavailable(context: ReturnType<typeof uiContext>) {
+      const recovery = !/[<>]/.test(filters.language ?? '') && directoryReturn(context.locale);
+      const switches = recovery && locales.map(tag => ({ tag, name: languages[tag], href: directoryReturn(tag) }));
       res.status(503).send(templates.render('error.njk', {
-        ...context, message: context.t.unavailable, recovery: directoryReturn(context.locale), recoveryLabel: context.t.tryAgain,
+        ...context, message: context.t.unavailable, recovery, recoveryLabel: context.t.tryAgain, switches,
       }));
     }
     const ui = req.query.ui;
@@ -125,11 +127,9 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     const entryUrl = (id: string, collection = cid) => collection && context.links.entry(collection, id);
     const destination = search?.path() ?? pageTool?.path ?? localized(locale, browse.path());
     const switchTo = cid && locales.find(tag => tag === req.query.switch);
-    // A malformed Entry selector stays missing after switching languages.
-    const missingSelector = pageTool?.entryParam !== undefined && !pageTool.path.includes('?');
-    const switchPath = missingSelector ? destination + '?entry=missing' : destination;
     if (!prefix || switchTo) {
-      res.vary('Accept-Language').redirect(switchTo ? switchLocale({ locale, path: switchPath }, switchTo) : destination);
+      const path = pageTool?.switchPath ?? destination;
+      res.vary('Accept-Language').redirect(switchTo ? switchLocale({ locale, path }, switchTo) : destination);
       return;
     }
     const offerSignIn = sessions && !principal?.id;
@@ -141,9 +141,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     }));
     const missing = (message = t.missing) => {
       // Keep validated options in relative links without echoing the resource path.
-      const safePath = /[<>]/.test(search?.q ?? '') ? undefined : parseDestination(switchPath)?.path;
-      const query = new URLSearchParams(safePath?.split('?')[1]);
-      if (pageTool?.entryParam !== undefined) query.set('entry', 'missing');
+      const query = missingPageQuery(destination, pageTool);
       const switches = locales.map(tag => {
         query.set('switch', tag);
         return { tag, name: languages[tag], href: '?' + query };
@@ -336,8 +334,9 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     if (!bytes) return res.status(503).type('text').send([t.noImage, t[field], value].join('\n'));
     res.type(format).send(bytes);
   });
-  routes.get('/:locale/*path', (req, res, next) => {
-    const locale = supportedLocale(req.params.locale);
+  routes.use((req, res, next) => {
+    if (!['GET', 'HEAD'].includes(req.method)) return next();
+    const locale = supportedLocale(/^\/([^/]+)\/.+/.exec(req.path)?.[1]);
     if (!locale) return next();
     const context = uiContext(locale);
     res.set('Cache-Control', 'no-store');

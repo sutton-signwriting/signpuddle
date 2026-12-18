@@ -268,9 +268,10 @@ test('Chromium follows a localized legacy destination and recovers from a missin
           assert.equal(await page.getByRole('main').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)');
           assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
           const switchLanguage = page.locator('[hreflang="' + locale + '"]');
-          if (width < 1000) await switchLanguage.tap();
-          else await switchLanguage.click();
-          assert.equal(page.url(), origin + '/' + locale + '/');
+          await Promise.all([
+            page.waitForURL(origin + '/' + locale + '/'),
+            width < 1000 ? switchLanguage.tap() : switchLanguage.click(),
+          ]);
         }
       } finally {
         await page.close();
