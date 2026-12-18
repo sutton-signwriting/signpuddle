@@ -109,7 +109,7 @@ test('visitors filter and switch interface locale without JavaScript', async (t)
   assert.equal(page.url(), origin + '/ar/collections/' + id + '1');
   assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
   assert.match(await page.locator('article').innerText(), /Libras/);
-  await page.locator('li a').click();
+  await page.locator('li a').first().click();
   const arabic = entry.replace('/en/', '/ar/');
   assert.equal(page.url(), origin + arabic);
   assert.equal(await page.locator('[rel=bookmark]').getAttribute('href'), arabic);
@@ -207,6 +207,7 @@ test('Collection links to active Entries with ordered terms and escaped public a
   const html = await (await fetch(origin + collection)).text();
   assert.match(html, /Entries \(1\)/);
   assert.ok(html.includes('href="' + entry + '"'));
+  assert.ok(html.includes('src="' + entry + '/sign.svg"'));
   const detail = await (await fetch(origin + entry)).text();
   for (const expected of [/Flor.*Flower/s, /A sample passage/, /Demonstration/, /Left and right lanes/,
     /&lt;b&gt;Writer&lt;\/b&gt;/, /<time/, /AS10011L520x520/, /\/ar\/collections\/.*\/entries\//]) {
@@ -281,7 +282,8 @@ test('Entry paging preserves locale links and keeps internal attribution private
   const path = '/en/collections/' + id + '2';
   const page = await (await fetch(origin + path + '?page=2')).text();
   assert.match(page, /Entries \(13\)/);
-  assert.equal(page.match(/<li>/g)?.length, 1);
+  assert.ok(page.includes('/entries/20000000-0000-4000-8000-000000000001"'));
+  assert.doesNotMatch(page, /entries\/20000000-0000-4000-8000-000000000002/);
   assert.ok(page.includes('/ar/collections/' + id + '2?page=2'));
   const item = await (await fetch(origin + path + '/entries/20000000-0000-4000-8000-000000000001')).text();
   assert.match(item, /M520x520/);
@@ -541,6 +543,99 @@ test('Chromium can switch languages and browse from localized recovery pages', a
       } finally {
         await page.close();
       }
+    }
+  }
+});
+
+test('Cards page active Entries, prefer tagged terms and keep ordered originals on fallback', async () => {
+  const { rows: [book] } = await owner.query(`INSERT INTO collections(name,kind,icon,language,country,public_level,published)
+    VALUES ('Tales','literature','📚','ASL','US',1,true) RETURNING id`);
+  const other = '/en/collections/' + book.id;
+  const passage = 'L520x520S10000490x490 R520x520S10011490x490';
+  await owner.query(`WITH added AS (
+    INSERT INTO entries (id,collection_id,signtext,updated_at,deleted_at)
+    SELECT ('30000000-0000-4000-8000-' || lpad(n::text,12,'0'))::uuid,$1,$2,now(),CASE WHEN n=14 THEN now() END
+    FROM generate_series(1,14) n RETURNING id,deleted_at
+  ) INSERT INTO terms(entry_id,ordinal,term,language)
+    SELECT id,1,'Original ' || right(id::text,2),CASE WHEN deleted_at IS NOT NULL THEN 'de' END FROM added`,
+  [book.id, passage]);
+  const last = '30000000-0000-4000-8000-000000000001';
+  await owner.query("INSERT INTO terms(entry_id,ordinal,term,language) VALUES ($1,2,'Onda','pt'),($1,3,'Wave','en')", [last]);
+  const first = await (await fetch(origin + other + '?spoken=pt')).text();
+  assert.match(first, /Entries \(13\)/);
+  assert.match(first, /Original 13/);
+  assert.match(first, /No term in/);
+  assert.match(first, /signtext\.svg/);
+  assert.match(first, /spoken=pt&amp;page=2/);
+  assert.match(first, /value="en"/);
+  assert.doesNotMatch(first, /Original 01|Original 14|value="de"|Private garden|HiddenDialect|entries\/new|\/admin/);
+  const previews = [...first.matchAll(/src="([^"]+signtext\.svg)"/g)].map(match => match[1]);
+  assert.equal(previews.length, 12);
+  const images = await Promise.all(previews.map(path => fetch(origin + path)));
+  assert.deepEqual(images.map(image => image.status), Array(12).fill(200));
+  const second = await (await fetch(origin + other + '?spoken=pt&selected=' + last + '&page=2')).text();
+  assert.match(second, /Onda.*Original 01.*Wave/s);
+  assert.ok(second.includes('/ar' + other.slice(3) + '?spoken=pt&amp;selected=' + last + '&amp;page=2'));
+  assert.match(second, /aria-current="true"/);
+  const english = await (await fetch(origin + other + '?page=2')).text();
+  assert.match(english, />Wave<.*Original 01.*Onda/s);
+  const original = await (await fetch(origin + other + '?spoken=ar&page=2')).text();
+  assert.match(original, /Original 01.*Onda.*Wave/s);
+  assert.match(original, /No term in/);
+  const foreign = entry.split('/').at(-1);
+  const missing = await fetch(origin + other + '?selected=' + foreign);
+  assert.equal(missing.status, 404);
+  assert.ok(!(await missing.text()).includes(foreign));
+  assert.equal((await fetch(origin + other + '?spoken=pt&spoken=en')).status, 422);
+  assert.match(await (await fetch(origin + other + '?page=9')).text(), /First page/);
+});
+
+test('Cards keep term choices across interface and signed language changes with or without scripts', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const javaScriptEnabled of [false, true]) {
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      const page = await browser.newPage({ javaScriptEnabled, viewport: { width, height }, hasTouch: width < 1000 });
+      page.setDefaultTimeout(4000);
+      const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.route('**/signtext.svg', route => route.abort());
+      await page.goto(origin + collection);
+      const sign = page.getByRole('img', { name: /Sign · AS10011/ });
+      await sign.scrollIntoViewIfNeeded();
+      await page.waitForFunction(() => document.querySelector('img[src$="/sign.svg"]').complete);
+      assert.ok(await sign.evaluate(image => image.naturalWidth > 0));
+      assert.ok(await page.getByAltText(/Passage · L520x520/).evaluate(image => !image.naturalWidth));
+      await fits();
+      await page.getByRole('link', { name: 'Select Entry' }).press('Enter');
+      await page.waitForURL(/selected=/);
+      const preference = page.getByLabel('Term language');
+      await preference.focus();
+      await preference.selectOption('pt');
+      await page.keyboard.press('Tab');
+      assert.equal(await page.locator(':focus').innerText(), 'Show terms');
+      assert.equal(await page.locator(':focus').evaluate(el => getComputedStyle(el).outlineStyle), 'solid');
+      await page.keyboard.press('Enter');
+      await page.waitForURL(/spoken=pt&selected=/);
+      for (const language of ['Português (Brasil)', 'العربية']) {
+        await page.getByRole('link', { name: language, exact: true }).click();
+        assert.equal(await page.getByRole('combobox').inputValue(), 'pt');
+        assert.match(await page.getByRole('listitem').innerText(), /Flor.*Flower/s);
+        assert.match(page.url(), /spoken=pt&selected=/);
+        await fits();
+      }
+      assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
+      const summary = page.locator('summary');
+      assert.ok((await summary.boundingBox()).height >= 44);
+      if (width < 1000) await summary.tap();
+      else await summary.press('Enter');
+      await fits();
+      await page.getByRole('link', { name: /ASL.*Ocean stories/ }).click();
+      assert.equal(page.url(), origin + '/ar/collections/' + id + '2?spoken=pt');
+      await page.goBack();
+      assert.match(page.url(), /spoken=pt&selected=/);
+      await page.goto(origin + collection.replace('/en/', '/pt-BR/') + '?spoken=bad_tag');
+      assert.equal(await page.locator(':focus').innerText(), 'Filtros inválidos');
+      await page.close();
     }
   }
 });

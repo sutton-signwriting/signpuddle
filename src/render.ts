@@ -1,4 +1,5 @@
 import type { Style, Columns } from './display.js';
+import { setTimeout as delay } from 'node:timers/promises';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { canonical, type Field } from './signwriting.js';
@@ -7,6 +8,29 @@ const worker = fileURLToPath(new URL('./render-child.js', import.meta.url));
 let running = 0;
 let windowStart = 0;
 let requests = 0;
+
+// A page can request both a sign and a passage for each of twelve Cards.
+// Queue before the route reads the session and Entry so waiting never extends access.
+const waiting: (() => void)[] = [];
+let available = 4;
+
+export async function withImageSlot(send: () => Promise<void>) {
+  if (available) available--;
+  else {
+    if (waiting.length >= 20) return false;
+    await new Promise<void>(resolve => waiting.push(resolve));
+  }
+  try {
+    const remaining = windowStart + 1000 - Date.now();
+    if (requests >= 20 && remaining > 0) await delay(remaining);
+    await send();
+    return true;
+  } finally {
+    const next = waiting.shift();
+    if (next) next();
+    else available++;
+  }
+}
 
 // Bound native rasterization with a process deadline and a service-wide budget.
 async function runWorker(field: Field, value: string, format: 'svg' | 'png' | 'pages', options?: Style | Columns) {

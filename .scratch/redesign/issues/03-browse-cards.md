@@ -23,3 +23,9 @@
 Use browse and navigation requests with tagged and untagged terms, a passage, missing image and restricted neighbor. Check paging and independent language changes as visitor and contributor.
 
 Use synthetic data only and isolate all test services. Check the localized flow in Playwright Chromium with JavaScript off and on, including pt-BR and RTL Arabic at phone, tablet and desktop sizes. Verify keyboard focus and readable feedback. Follow the [spec testing decisions](../spec.md#testing-decisions) and record the ticket check against the starting commit.
+
+## Verification evidence
+
+- The Codex session log reports `gpt-6.3-astra`. The starting commit was `8e68703aeb93245dce9a41b397a6eb9261a4f051`.
+- `test/browse.test.js` checks metadata, ordered and untagged originals, missing translations, deleted and foreign Entries, counts, paging, and twelve concurrent passage previews. Chromium checks real glyph images, blocked-image alternatives, keyboard focus, long labels, touch, Back, language changes and errors in English, pt-BR and RTL Arabic at 390 × 844, 768 × 1024 and 1440 × 900 with JavaScript off and on.
+- `test/navigation.test.js` checks validated term and selection state across paging, locale changes and sign-in. `test/admin.test.js` checks contributor paging, readable choices, empty Collections, six tools, four searches, Add, Manage and revocation. `test/exports.test.js` covers download links.

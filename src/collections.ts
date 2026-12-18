@@ -65,14 +65,39 @@ export function isUuid(id: string) {
   return /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id);
 }
 
+export async function collectionInfo(db: Pool, id: string, actor?: string) {
+  if (!isUuid(id)) return;
+  return (await db.query<Collection>(`${readScope(actor)} SELECT * FROM visible WHERE id=$2`, [actor, id])).rows[0];
+}
+
+type Card = {
+  id: string;
+  sign: string | null;
+  signtext: string | null;
+  terms: { term: string; language: string | null }[];
+};
+type Detail = Collection & {
+  entry_count: number;
+  entries: Card[];
+  languages: string[];
+  choices: Pick<Collection, 'id' | 'name' | 'kind' | 'language'>[];
+};
+
 export async function findCollection(db: Pool, id: string, page: number, actor?: string) {
   if (!isUuid(id)) return { items: [], hasNext: false };
-  type Detail = Collection & { entry_count: number; entries: { id: string; terms: string[] }[] };
   const { rows } = await db.query<Detail>(`
-    ${readScope(actor)}
+    ${readScope(actor)}, tagged AS NOT MATERIALIZED (
+      SELECT * FROM ${actor ? 'active_terms' : 'public_terms'} WHERE collection_id=$2
+    )
     SELECT c.*, (SELECT count(*)::int FROM readable WHERE collection_id=c.id) AS entry_count,
-      ARRAY(SELECT json_build_object('id', id, 'terms', terms) FROM readable
-        WHERE collection_id=c.id ORDER BY updated_at DESC, id DESC LIMIT $3 OFFSET $4) AS entries
+      ARRAY(SELECT DISTINCT language FROM tagged WHERE language IS NOT NULL ORDER BY language) AS languages,
+      ARRAY(SELECT row_to_json(choice) FROM (
+        SELECT id, name, kind, language FROM visible ORDER BY kind, language, name, id
+      ) choice) AS choices,
+      ARRAY(SELECT json_build_object('id', e.id, 'sign', sign, 'signtext', signtext,
+        'terms', ARRAY(SELECT json_build_object('term', term, 'language', language)
+          FROM tagged WHERE entry_id=e.id ORDER BY ordinal))
+        FROM readable e WHERE collection_id=c.id ORDER BY updated_at DESC, id DESC LIMIT $3 OFFSET $4) AS entries
     FROM visible c WHERE c.id=$2
   `, [actor, id, pageSize, (page - 1) * pageSize]);
   return { items: rows, hasNext: page * pageSize < rows[0]?.entry_count };

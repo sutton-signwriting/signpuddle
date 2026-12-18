@@ -240,3 +240,19 @@ test('media forms use the localized Entry but only the Entry itself is a return 
     for (const intent of ['sign-in', 'step-up', 'continue']) assert.equal(navigation.destination(path, intent), undefined);
   }
 });
+
+test('Cards keep a chosen term language and Entry through locale changes and sign-in', () => {
+  const path = collection + '?spoken=pt-BR&selected=' + eid + '&page=2';
+  const target = navigation.destination('/en' + path);
+  assert.deepEqual(target, { locale: 'en', path: '/en' + path });
+  assert.equal(navigation.switchLocale(target, 'ar'), '/ar' + path);
+  assert.equal(navigation.browsePage({ cid, params: { spoken: 'pt-BR', selected: eid, page: '2' } }).path(3),
+    collection + '?spoken=pt-BR&page=3');
+  for (const query of ['spoken=en&spoken=ar', 'spoken=bad_tag', 'spoken=//host', 'selected=12',
+    'selected=' + eid + '&selected=' + eid, 'spoken=en&returnTo=/']) {
+    assert.equal(navigation.destination(collection + '?' + query), undefined);
+  }
+  for (const path of ['/', entry, collection + '/search', collection + '/tools/signmaker']) {
+    assert.equal(navigation.destination(path + '?spoken=en'), undefined);
+  }
+});

@@ -559,3 +559,42 @@ test('a forbidden Collection action offers localized browse recovery in Chromium
     }
   }
 });
+
+test('Cards switch among readable Collections and offer actions at Add and Manage', async () => {
+  const { cookie, id } = await signIn();
+  await owner.query(`UPDATE collections SET kind='encyclopedia' WHERE legacy_sgn=44`);
+  await owner.query(`INSERT INTO collection_grants (collection_id,principal_id,level,grantor_id,origin)
+    SELECT id,$1,2,$1,'manual' FROM collections WHERE legacy_sgn IN (42,44)`, [id]);
+  const path = collection + '?spoken=pt';
+  const visitor = await (await get(path)).text();
+  assert.match(visitor, /Ocean stories/);
+  assert.doesNotMatch(visitor, /Private garden|Archived garden|Unpublished garden|entries\/new|\/admin/);
+  assert.ok(visitor.includes(encodeURIComponent(path)));
+  const add = await (await get(path, cookie)).text();
+  assert.match(add, /Encyclopedia.*Private garden/s);
+  assert.ok(add.includes(hidden + '?spoken=pt'));
+  assert.match(add, /entries\/new/);
+  assert.doesNotMatch(add, /\/admin/);
+  assert.match(add, /Flor.*Flower/s);
+  for (const tool of ['signmaker','signtext','customize','columnmaker','translate','fingerspell']) {
+    assert.ok(add.includes(collection + '/tools/' + tool));
+  }
+  for (const suffix of ['', '?type=sign', '?type=symbol', '?type=query']) {
+    assert.ok(add.includes(collection + '/search' + suffix + '"'));
+  }
+  await owner.query(`INSERT INTO entries(collection_id,sign)
+    SELECT $1,'M520x520S10000490x490' FROM generate_series(1,12)`, [collection.split('/').at(-1)]);
+  const selected = path + '&selected=' + entry.split('/').at(-1) + '&page=2';
+  const resumed = await (await get(selected.replace('/en/', '/ar/'), cookie)).text();
+  assert.match(resumed, /Flor.*Flower/s);
+  assert.ok(resumed.includes('/pt-BR' + selected.slice(3).replaceAll('&', '&amp;')));
+  assert.ok(resumed.includes(path.replace('/en/', '/ar/')));
+  await owner.query('UPDATE collection_grants SET level=4');
+  const empty = await (await get(hidden + '?spoken=pt', cookie)).text();
+  assert.match(empty, /No Entries yet/);
+  assert.ok(empty.includes(hidden + '/admin'));
+  assert.ok(empty.includes(hidden + '/entries/new'));
+  await owner.query('DELETE FROM collection_grants');
+  assert.doesNotMatch(await (await get(path, cookie)).text(), /Private garden|entries\/new/);
+  assert.equal((await get(hidden + '?spoken=pt', cookie)).status, 404);
+});

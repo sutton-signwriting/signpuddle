@@ -36,7 +36,17 @@ export function signInLink(path: string) {
 }
 
 function browseKeys(cid?: string, eid?: string) {
-  return eid ? [] : cid ? ['page'] : [...fields, 'page'];
+  return eid ? [] : cid ? ['spoken', 'selected', 'page'] : [...fields, 'page'];
+}
+
+export function termLanguage(value: unknown) {
+  if (typeof value !== 'string' || value.length > 100) return;
+  try {
+    const tag = new Intl.Locale(value);
+    if (tag.baseName === tag.toString()) return tag.baseName;
+  } catch {
+    return;
+  }
 }
 
 type BrowseRequest = { cid?: string; eid?: string; params?: Record<string, unknown> };
@@ -44,12 +54,16 @@ type BrowseRequest = { cid?: string; eid?: string; params?: Record<string, unkno
 export function browsePage({ cid, eid, params = {} }: BrowseRequest) {
   const selected = Object.fromEntries(browseKeys(cid, eid).map(key => [key, params[key]]));
   const state = parseBrowseQuery(selected);
+  const spoken = termLanguage(selected.spoken);
+  const selection = typeof selected.selected === 'string' && isUuid(selected.selected)
+    ? selected.selected.toLowerCase() : undefined;
+  if ((selected.spoken !== undefined && !spoken) || (selected.selected !== undefined && !selection)) state.invalid = true;
   const resource = (id: string) => isUuid(id) ? id : 'missing';
   const root = cid ? '/collections/' + resource(cid) : '/';
-  function path(page = state.page) {
-    return eid ? root + '/entries/' + resource(eid) : root + browseQuery(state.filters, page);
+  function path(page = state.page, entry = page === state.page ? selection : undefined) {
+    return eid ? root + '/entries/' + resource(eid) : root + browseQuery(state.filters, page, spoken, entry);
   }
-  return { ...state, root, path };
+  return { ...state, spoken, selection, root, path };
 }
 
 export const browseLanguage = /^[^\\\p{Cc}]{1,100}$/u;
@@ -74,8 +88,10 @@ function parseBrowseQuery(params: Record<string, unknown>) {
   return { filters, page: invalid ? 1 : Number(page), invalid };
 }
 
-function browseQuery(filters: Filters, page: number) {
+function browseQuery(filters: Filters, page: number, spoken?: string, entry?: string) {
   const params = new URLSearchParams(filters);
+  if (spoken) params.set('spoken', spoken);
+  if (entry) params.set('selected', entry);
   if (page > 1) params.set('page', String(page));
   return params.size ? '?' + params : '';
 }
@@ -210,6 +226,7 @@ export function toolLink(root: string, tool: typeof tools[number], entry?: unkno
 
 export function missingPageQuery(path: string, tool?: ReturnType<typeof toolPage>) {
   const query = new URLSearchParams(tool?.missingEntryQuery || destination(path)?.path.split('?')[1]);
+  query.delete('selected');
   return /[<>]/.test(query.get('q') ?? '') ? new URLSearchParams() : query;
 }
 

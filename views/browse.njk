@@ -26,7 +26,7 @@
   </p>
   {% endif %}
   {% endif %}
-  <section{% if not cid %} class="grid"{% endif %}>
+  <section class="{{ 'collection' if cid else 'grid' }}">
   {% for item in items %}
   <article>
     {% if cid %}<h1>{{ item.icon }} <bdi>{{ item.name }}</bdi></h1>
@@ -34,9 +34,19 @@
     <p><a href="{{ item.countryUrl }}">{{ item.place }}</a>{% if item.region %} · <bdi>{{ item.region_name }}</bdi>{% endif %}</p>
     <p>{{ t[item.kind] }} · <bdi>{{ item.language }}</bdi></p>
     <p><bdi>{{ item.description }}</bdi></p>
+    {% if cid %}
+    <details>
+      <summary>{{ t.switchCollection }} · {{ t.language }}</summary>
+      <nav aria-label="{{ t.switchCollection }}">
+        {% for choice in choices %}
+        <a href="{{ choice.href }}"{% if choice.id == item.id %} aria-current="page"{% endif %}>{{ t[choice.kind] }} · <bdi>{{ choice.language }}</bdi> · <bdi>{{ choice.name }}</bdi></a>
+        {% endfor %}
+      </nav>
+    </details>
+    {% if item.level >= levels.add %}<a class="primary" href="{{ newEntryForm(item.url) }}">{{ t.newEntry }}</a>{% endif %}
+    {% endif %}
     {% if item.level >= levels.manage %}<p><a href="{{ links.admin(item.id) }}">{{ t.settings }}</a></p>{% endif %}
     {% if not cid %}<p>{{ t.entries }} ({{ item.entry_count }})</p>{% endif %}
-  </article>
   {% if cid %}
   {% if media %}
   <p>{{ t.exports }}
@@ -54,17 +64,52 @@
     {% endif %}
   </p>
   {% endif %}
-  {% if item.level >= levels.add %}<a href="{{ newEntryForm(item.url) }}">{{ t.newEntry }}</a>{% endif %}
-  <p>{% for tool in tools %}
+  <nav aria-label="{{ t.tools }}">{% for tool in tools %}
     {{ toolAnchor(item.url, tool) }}
-  {% endfor %}</p>
-  <p>{% for type in ['word', 'symbol', 'sign', 'query'] %}
+  {% endfor %}</nav>
+  <nav aria-label="{{ t.search }}">{% for type in ['word', 'symbol', 'sign', 'query'] %}
     <a href="{{ searchForm(item.url, type) }}">{{ t[type + 'Search'] }}</a>
-  {% endfor %}</p>
+  {% endfor %}</nav>
+  {% endif %}
+  </article>
+  {% if cid %}
   <h2>{{ t.entries }} ({{ item.entry_count }})</h2>
-  <ul>
-    {% for row in item.entries %}
-    <li><a href="{{ entryUrl(row.id) }}"><bdi>{{ row.terms | join(" · ") or t.entry }}</bdi></a></li>
+  {% if languages.length %}
+  <form class="filters" method="get" action="{{ item.url }}">
+    <label>{{ t.spoken }}
+      <select name="spoken">
+        {% if not preferred %}<option disabled selected>{{ t.all }}</option>{% endif %}
+        {% for language in languages %}
+        <option value="{{ language.tag }}"{% if language.tag == preferred %} selected{% endif %}>{{ language.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% if selection %}<input type="hidden" name="selected" value="{{ selection }}">{% endif %}
+    {% if page > 1 %}<input type="hidden" name="page" value="{{ page }}">{% endif %}
+    <button>{{ t.showTerms }}</button>
+  </form>
+  {% endif %}
+  {% if not cards.length %}
+  <p role="status" tabindex="-1" autofocus>
+    {% if firstPage %}{{ t.emptyPage }} <a href="{{ firstPage }}">{{ t.firstPage }}</a>
+    {% else %}{{ t.emptyCollection }}{% endif %}
+  </p>
+  {% endif %}
+  <ul class="grid cards">
+    {% for row in cards %}
+    <li id="card-{{ row.id }}"><a href="{{ entryUrl(row.id) }}">
+      <span class="picture" dir="ltr">
+        {% for field in ['sign', 'signtext'] %}
+        {% if row[field] %}<img loading="lazy" src="{{ entryUrl(row.id) }}/{{ field }}.svg" alt="{{ t[field] }} · {{ row[field] }}">{% endif %}
+        {% endfor %}
+      </span>
+      {% for term in row.terms %}
+        {% if not loop.first %} · {% endif %}<bdi{% if term.tag %} lang="{{ term.tag }}"{% endif %}>{{ term.term }}</bdi>
+      {% else %}{{ t.entry }}{% endfor %}
+    </a>
+    {% if row.fallback %}<p>{{ t.noTerm }} <bdi>{{ row.fallback }}</bdi></p>{% endif %}
+    <a href="{{ row.select }}"{% if row.current %} aria-current="true" autofocus{% endif %}>{{ t.selectEntry }}</a>
+    </li>
     {% endfor %}
   </ul>
   {% endif %}

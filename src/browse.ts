@@ -9,14 +9,14 @@ import { rateLimit } from 'express-rate-limit';
 import { searchWords } from './word-search.js';
 import { levels } from './policy.js';
 import {
-  tools, toolPage, toolLink, signText, browseLanguage, browsePage, supportedLocale, localized, switchLocale,
+  tools, toolPage, toolLink, signText, termLanguage, browseLanguage, browsePage, supportedLocale, localized, switchLocale,
   missingPageQuery, signInLink, searchPage, searchForm, newEntryForm, pageContext,
 } from './browse-paths.js';
 import type { Challenge } from './auth.js';
 import { AuthorizationRequired, type SessionStore } from './session-store.js';
-import { render, renderDisplay } from './render.js';
+import { render, renderDisplay, withImageSlot } from './render.js';
 import { findEntry, preview } from './entries.js';
-import { fields, findCollection, listCollections } from './collections.js';
+import { fields, collectionInfo, findCollection, listCollections } from './collections.js';
 import { Router, urlencoded, type RequestHandler } from 'express';
 import type { Pool } from 'pg';
 import nunjucks from 'nunjucks';
@@ -153,7 +153,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     try {
       if (cid && pageTool) {
         const { tool, entryParam } = pageTool;
-        const [item] = (await findCollection(db, cid, 1, principal?.id)).items;
+        const item = await collectionInfo(db, cid, principal?.id);
         const source = item && typeof entryParam === 'string' ? await findEntry(db, cid, entryParam, principal?.id) : undefined;
         if (entryParam !== undefined && !source) {
           return missing(t.noEntry);
@@ -240,6 +240,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       }
       result = cid ? await findCollection(db, cid, page, principal?.id) : await listCollections(db, filters, page, principal?.id);
       if (cid && !result.items.length) return missing();
+      if (browse.selection && !('total' in result) &&
+          !result.items[0].entries.some(row => row.id === browse.selection)) return missing(t.noEntry);
       collectionDownloads = cid && await downloads(result.items[0]?.id);
     } catch (error) {
       if (translating && error instanceof AdminError) {
@@ -255,6 +257,20 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       }
       return unavailable(context);
     }
+    const detail = 'total' in result ? undefined : result.items[0];
+    const tags = new Set(detail?.languages.map(termLanguage).filter(tag => tag !== undefined));
+    const preferred = browse.spoken ?? [locale, locale.split('-')[0]].find(tag => tags.has(tag));
+    const names = new Intl.DisplayNames(locale, { type: 'language' });
+    const cards = detail?.entries.map(row => {
+      const terms = row.terms.map(({ term, language }) => ({ term, tag: termLanguage(language) }));
+      const matches = preferred ? terms.filter(term => term.tag === preferred) : [];
+      return {
+        ...row, terms: matches.length ? [...matches, ...terms.filter(term => term.tag !== preferred)] : terms,
+        fallback: preferred && !matches.length ? names.of(preferred) : null,
+        current: row.id === browse.selection,
+        select: localized(locale, browse.path(page, row.id)) + '#card-' + row.id,
+      };
+    });
     const items = result.items.map(item => ({
       ...item, place: place(item.country, locale),
       url: localized(locale, browsePage({ cid: item.id }).path()),
@@ -273,9 +289,14 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     res.send(templates.render('browse.njk', {
       ...context,
       signIn, switches: switches(),
+      choices: detail?.choices.map(choice => ({
+        ...choice, href: localized(locale, browsePage({ cid: choice.id, params: { spoken: browse.spoken } }).path()),
+      })),
+      cards, preferred: preferred && tags.has(preferred) ? preferred : null, selection: browse.selection, page,
+      languages: Array.from(tags, tag => ({ tag, label: names.of(tag) })),
       entryUrl, items, cid, canCreate, levels, controls, downloads: collectionDownloads, media, total: listing?.total,
-      firstPage: listing?.total && !items.length ? localized(locale, browse.path(1)) : null,
-      previous: page > 1 && (!listing || items.length) ? localized(locale, browse.path(page - 1)) : null,
+      firstPage: (listing?.total && !items.length) || (detail?.entry_count && !cards?.length) ? localized(locale, browse.path(1)) : null,
+      previous: page > 1 && (cards ?? items).length ? localized(locale, browse.path(page - 1)) : null,
       next: result.hasNext ? localized(locale, browse.path(page + 1)) : null,
     }));
   };
@@ -327,12 +348,18 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         (field !== 'sign' && field !== 'signtext') || (format !== 'svg' && format !== 'png')) {
       return res.status(404).type('text').send(t.noEntry);
     }
-    const principal = await sessions?.use(req, 'background');
-    const value = (await findEntry(db, cid, eid, principal?.id))?.[field];
-    if (!value) return res.status(404).type('text').send(t.noEntry);
-    const bytes = await render(field, value, format);
-    if (!bytes) return res.status(503).type('text').send([t.noImage, t[field], value].join('\n'));
-    res.type(format).send(bytes);
+    const served = await withImageSlot(async () => {
+      const principal = await sessions?.use(req, 'background');
+      const value = (await findEntry(db, cid, eid, principal?.id))?.[field];
+      if (!value) {
+        res.status(404).type('text').send(t.noEntry);
+        return;
+      }
+      const bytes = await render(field, value, format);
+      if (!bytes) res.status(503).type('text').send([t.noImage, t[field], value].join('\n'));
+      else res.type(format).send(bytes);
+    });
+    if (!served) res.status(503).type('text').send(t.noImage);
   });
   routes.use(localizedMissingPage);
   return routes;
