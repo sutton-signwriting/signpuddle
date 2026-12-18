@@ -2,6 +2,16 @@ import { convert, fsw } from '@sutton-signwriting/core/core.js';
 import font from '@sutton-signwriting/font-db';
 
 export type Field = 'sign' | 'signtext';
+function positionLimit(field: Field) {
+  return field === 'sign' ? 1 : 64;
+}
+
+export function matchAnchor(value: unknown) {
+  if (typeof value !== 'string') return;
+  const match = /^(sign|signtext)-([1-9]\d*)$/.exec(value);
+  if (match && Number(match[2]) <= positionLimit(match[1] as Field)) return value;
+}
+
 export const asSwu = convert.fsw2swu;
 export const inventory = await font.db.query('SELECT symkey, width, height FROM symbol');
 const glyphs = new Map(inventory.map(row => [row.symkey, row]));
@@ -15,7 +25,7 @@ export function canonical(field: Field, input: string, encoding = 'FSW') {
   const value = encoding === 'SWU' ? convert.swu2fsw(input) : input;
   if (encoding === 'SWU' && asSwu(value) !== input) invalid();
   const parts = value.split(' ');
-  if (parts.length > (field === 'sign' ? 1 : 64)) invalid();
+  if (parts.length > positionLimit(field)) invalid();
   const symbols = value.match(/S[0-9a-f]{5}/g) ?? [];
   if (symbols.length > 128 || symbols.some(key => key !== 'S00000' && !glyphs.has(key))) invalid();
   for (const [pair] of value.matchAll(new RegExp(fsw.re.coord, 'g'))) {

@@ -1,6 +1,7 @@
 import type { Intent } from './login.js';
 import { frequencyParams, frequencyQuery } from './frequency.js';
 import { signParams, signQuery } from './sign-search.js';
+import { matchAnchor } from './signwriting.js';
 import { wordQuery } from './word-search.js';
 import { fields, isUuid, type Filters } from './collections.js';
 import { locales, uiContext, type Locale } from './catalogs/v1/index.js';
@@ -184,8 +185,7 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
   const paging = parseBrowseQuery({ page: params.page });
   const state = frequencyQuery(params, search.submitted);
   const reading = readingOptions(params);
-  const hit = typeof params.hit === 'string' && /^(sign-1|signtext-([1-9]|[1-5]\d|6[0-4]))$/.test(params.hit)
-    ? params.hit : undefined;
+  const hit = matchAnchor(params.hit);
   const invalidHit = params.hit !== undefined && (!hit || !reading.selection || search.type === 'word');
   const invalidSelection = !!reading.selection && (!search.submitted || (!!state.level && !state.focus));
   const invalid = reading.invalid || (!!reading.spoken && !search.submitted) || invalidSelection || invalidHit

@@ -262,6 +262,7 @@ test('reading layouts and Split return through localized destinations with valid
   for (const suffix of [collection + '?' + options,
     search + '?q=Flor&mode=prefix&selected=' + eid + '&page=2&layout=columns',
     entry + '?from=browse&spoken=pt&page=2&layout=reader',
+    entry + '?from=search&type=symbol&q=100&hit=signtext-64',
     entry + '?from=search&type=symbol&q=100&page=2&layout=columns&hit=signtext-2']) {
     const path = '/pt-BR' + suffix;
     const target = navigation.destination(path);
