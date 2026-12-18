@@ -37,7 +37,7 @@ export function signInLink(path: string) {
 
 export const layouts = ['cards', 'reader', 'columns'] as const;
 const readingKeys = ['spoken', 'selected', 'page', 'layout'];
-const searchKeys = [...signParams, ...frequencyParams, ...readingKeys];
+const searchKeys = [...signParams, ...frequencyParams, ...readingKeys, 'hit'];
 
 function readingOptions(params: Record<string, unknown>) {
   const layout = layouts.find(name => name === params.layout) ?? 'cards';
@@ -72,8 +72,10 @@ export function browsePage({ cid, eid, params = {} }: BrowseRequest) {
   if (invalid) state.invalid = true;
   const resource = (id: string) => isUuid(id) ? id : 'missing';
   const root = cid ? '/collections/' + resource(cid) : '/';
-  function path(page = state.page, entry = page === state.page ? selection : undefined) {
-    return eid ? root + '/entries/' + resource(eid) : root + browseQuery(state.filters, page, spoken, entry, layout);
+  function path(page = state.page, entry = page === state.page ? selection : undefined, view = layout) {
+    if (eid) return root + '/entries/' + resource(eid);
+    const values = readingParams(state.filters, { page, spoken, entry, layout: view });
+    return values.size ? root + '?' + values : root;
   }
   return { ...state, spoken, selection, layout, root, path };
 }
@@ -100,13 +102,22 @@ function parseBrowseQuery(params: Record<string, unknown>) {
   return { filters, page: invalid ? 1 : Number(page), invalid };
 }
 
-function browseQuery(filters: Filters, page: number, spoken?: string, entry?: string, layout?: string) {
-  const params = new URLSearchParams(filters);
+type ReadingOptions = {
+  page: number;
+  spoken?: string;
+  entry?: string;
+  layout: typeof layouts[number];
+  hit?: string;
+};
+
+function readingParams(criteria: Filters | URLSearchParams, { page, spoken, entry, layout, hit }: ReadingOptions) {
+  const params = new URLSearchParams(criteria);
   if (spoken) params.set('spoken', spoken);
   if (entry) params.set('selected', entry);
   if (page > 1) params.set('page', String(page));
-  if (layout && layout !== 'cards') params.set('layout', layout);
-  return params.size ? '?' + params : '';
+  if (layout !== 'cards') params.set('layout', layout);
+  if (hit) params.set('hit', hit);
+  return params;
 }
 
 export function newEntryForm(root: string) {
@@ -173,7 +184,11 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
   const paging = parseBrowseQuery({ page: params.page });
   const state = frequencyQuery(params, search.submitted);
   const reading = readingOptions(params);
-  const invalid = reading.invalid || (!!reading.spoken && !search.submitted) || (!!reading.selection && (!search.submitted || (!!state.level && !state.focus)))
+  const hit = typeof params.hit === 'string' && /^(sign-1|signtext-([1-9]|[1-5]\d|6[0-4]))$/.test(params.hit)
+    ? params.hit : undefined;
+  const invalidHit = params.hit !== undefined && (!hit || !reading.selection || search.type === 'word');
+  const invalidSelection = !!reading.selection && (!search.submitted || (!!state.level && !state.focus));
+  const invalid = reading.invalid || (!!reading.spoken && !search.submitted) || invalidSelection || invalidHit
     || unexpected || paging.invalid || search.invalid || state.invalid;
   const { level, focus, returnPage } = state;
   // Switching the form back to exact can still submit checked structural options.
@@ -185,18 +200,16 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
     }
     if (search.type === 'word' && search.submitted) criteria.set('mode', search.mode);
   }
-  function link(page: number, view?: typeof level, selection?: string) {
-
+  function link(page: number, view?: typeof level, selection?: string, layout = reading.layout, entry?: string) {
     if (invalid) return base;
-    const values = new URLSearchParams(criteria);
-    if (page > 1) values.set('page', String(page));
+    const values = readingParams(criteria, {
+      page, layout, entry, spoken: reading.spoken, hit: entry === reading.selection ? hit : undefined,
+    });
     if (view) {
       values.set('frequency', view);
       values.set('returnPage', String(level ? returnPage : paging.page));
       if (selection) values.set('focus', selection);
     }
-    if (reading.layout !== 'cards') values.set('layout', reading.layout);
-    if (reading.spoken) values.set('spoken', reading.spoken);
     return values.size ? base + '?' + values : base;
   }
   const selection = (part: string, key: string) => part + '.' + key;
@@ -207,11 +220,9 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
     group: link(1, 'group'), base: link(1, 'base'), symbol: link(1, 'symbol'),
     clear: level && link(1, level), remove: crumbs.at(-2)?.href,
   };
-  const query = (page = paging.page) => {
-    const path = link(page, level, focus && selection(focus.part, focus.key));
-    return !invalid && page === paging.page && reading.selection ? path + '&selected=' + reading.selection : path;
-  };
-  return { ...search, frequency, query, invalid, ignored };
+  const query = (page = paging.page, entry = page === paging.page ? reading.selection : undefined, layout = reading.layout) =>
+    link(page, level, focus && selection(focus.part, focus.key), layout, entry);
+  return { ...search, frequency, query, hit, invalid, ignored };
 }
 
 export const signText = { name: 'signtext', title: 'SignText', kind: 'editor', field: 'signtext' } as const;
@@ -248,20 +259,20 @@ export function toolLink(root: string, tool: typeof tools[number], entry?: unkno
 export function missingPageQuery(path: string, tool?: ReturnType<typeof toolPage>) {
   const query = new URLSearchParams(tool?.missingEntryQuery || destination(path)?.path.split('?')[1]);
   query.delete('selected');
+  if (!query.has('from')) query.delete('hit');
   return /[<>]/.test(query.get('q') ?? '') ? new URLSearchParams() : query;
 }
 
 // A Split Entry carries flat result options. Its own path supplies both IDs.
 export function splitContext(cid: string, eid: string, params: Record<string, unknown>) {
-  const { from, hit, ...options } = params;
+  const { from, ...options } = params;
   if (from !== 'search' && from !== 'browse') return;
   const keys = from === 'search' ? searchKeys : readingKeys;
   if (Object.keys(options).some(key => key === 'selected' || !keys.includes(key))) return;
-  if (hit !== undefined && (from !== 'search' || !options.type || typeof hit !== 'string'
-    || !/^sign(text)?-[1-9]\d{0,3}$/.test(hit))) return;
   const selected = { ...options, selected: eid };
   const results = from === 'search' ? searchPage(cid, selected) : browsePage({ cid, params: selected });
   if (results.invalid || ('ignored' in results && results.ignored.some(key => key in options))) return;
+  const hit = 'hit' in results ? results.hit : undefined;
   const back = results.path();
   return { back, hit, path: splitPath(browsePage({ cid, eid }).path(), back, hit) };
 }
@@ -270,7 +281,7 @@ export function splitPath(entry: string, results: string, hit?: string) {
   const [path, query] = results.split('?');
   const values = new URLSearchParams({ from: path.endsWith('/search') ? 'search' : 'browse' });
   for (const [key, value] of new URLSearchParams(query)) {
-    if (key !== 'selected') values.set(key, value);
+    if (key !== 'selected' && key !== 'hit') values.set(key, value);
   }
   if (hit) values.set('hit', hit);
   return entry + '?' + values;
@@ -305,7 +316,7 @@ export function destination(value: unknown, intent: Intent = 'sign-in'): Destina
   if (!search && route !== '/' && (!cid || !isUuid(cid) || (eid && !isUuid(eid)))) return;
 
   if (!search && !eid && value.length > 2048) return;
-  const allowed = new Set<string>(search ? searchKeys : eid ? ['from', 'hit', ...searchKeys]
+  const allowed = new Set<string>(search ? searchKeys : eid ? ['from', ...searchKeys]
     : browseKeys(cid, eid));
   // URLSearchParams silently replaces malformed UTF-8 and accepts stray percent signs.
   if (query) {

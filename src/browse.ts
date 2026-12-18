@@ -112,7 +112,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       if (transfer.invalid) search.invalid = true;
       else search.q = transfer.fsw;
     }
-    const split = cid && eid && req.query.from !== undefined ? splitContext(cid, eid, req.query) : undefined;
+    const { switch: languageSwitch, ...options } = req.query;
+    const split = cid && eid && options.from !== undefined ? splitContext(cid, eid, options) : undefined;
     if (search?.invalid || invalid || (eid && req.query.from !== undefined && !split)) {
       const message = !search ? t.invalid : search.frequency.invalid ? t.invalidFrequency
         : search.type === 'word' ? t.invalidWord : t.invalidSearch;
@@ -129,7 +130,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     const translating = pageTool?.tool.kind === 'translation';
     const entryUrl = (id: string, collection = cid) => collection && context.links.entry(collection, id);
     const destination = search?.path() ?? pageTool?.path ?? localized(locale, split?.path ?? browse.path());
-    const switchTo = cid && locales.find(tag => tag === req.query.switch);
+    const switchTo = cid && locales.find(tag => tag === languageSwitch);
     if (!prefix || switchTo) {
       const path = pageTool?.switchPath ?? destination;
       res.vary('Accept-Language').redirect(switchTo ? switchLocale({ locale, path }, switchTo) : destination);
@@ -146,14 +147,13 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       const current = rows.find(row => row.id === browse.selection);
       const preview = browse.layout === 'reader' ? current ?? rows[0] : undefined;
       function resultLink(layout: typeof layouts[number], selected?: string) {
-        const params = { ...req.query, layout, selected };
-        const path = search && cid ? searchPage(cid, params, locale).path()
-          : localized(locale, browsePage({ cid, params }).path());
-        return path + (selected ? layout === 'reader' ? '#preview' : '#card-' + selected : '#results');
+        const path = search ? search.path(page, selected, layout) : localized(locale, browse.path(page, selected, layout));
+        const anchor = selected === browse.selection && search?.hit || 'card';
+        return path + (selected ? layout === 'reader' ? '#preview' : '#' + anchor + '-' + selected : '#results');
       }
       return {
         preview, layout: browse.layout, selection: browse.selection,
-        layouts: layouts.map(name => ({ name, href: resultLink(name, browse.selection) })),
+        layouts: layouts.map(name => ({ name, href: resultLink(name, browse.selection ?? preview?.id) })),
         select: (id: string) => resultLink(browse.layout, id),
         openEntry: (id: string, hit?: string) => splitPath(context.links.entry(cid!, id), destination, hit)
           + (hit ? '#' + hit : ''),
@@ -241,7 +241,10 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
           ? await searchWords(db, cid, search, page, principal?.id)
           : await searchSigns(db, cid, search, page, principal?.id);
         if (!result) return missing();
-        if (browse.selection && !result.items?.some(row => row.id === browse.selection)) return missing(t.noEntry);
+        const selected = result.items?.find(row => row.id === browse.selection);
+        if (browse.selection && !selected) return missing(t.noEntry);
+        if (search.hit && (!selected ||
+          !selected.positions?.some(pos => pos.field + '-' + pos.position === search.hit))) return missing(t.noEntry);
         const cards = result.items?.map(row => ({ ...row, terms: row.terms.map(term => ({ term })) }));
         res.send(templates.render('search.njk', {
           ...reading(cards ?? []), cards, spoken: browse.spoken,
@@ -264,7 +267,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
           csrf: sessions?.csrfToken(req), media: media && await attachments(db, cid, eid, principal?.id),
           termLanguages: [...new Set(terms.map(item => item.label).filter(Boolean))],
           ...context, terms, cid, levels, signIn, root, destination: entryUrl(eid), switches: switches(),
-          back: split && localized(locale, split.back) + '#card-' + entry.id, hit: split?.hit,
+          back: split && localized(locale, split.back) + '#' + (split.hit ?? 'card') + '-' + entry.id, hit: split?.hit,
         }));
         return;
       }

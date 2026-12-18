@@ -1,3 +1,4 @@
+import type { Field } from './signwriting.js';
 import type { Pool, PoolClient } from 'pg';
 
 export const pageSize = 12;
@@ -17,7 +18,14 @@ export async function searchSnapshot<T>(db: Pool, read: (client: PoolClient) => 
   }
 }
 
-export type SearchItem = { id: string; terms: string[]; sign: string | null; signtext: string | null };
+export type Position = { field: Field; position: number };
+export type SearchItem = {
+  id: string;
+  terms: string[];
+  sign: string | null;
+  signtext: string | null;
+  positions?: Position[];
+};
 
 // Attach writing only to the page of authorized hits, preserving matching terms and rank.
 export function searchItems(source: 'matches' | 'filtered', offset: string) {

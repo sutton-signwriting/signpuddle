@@ -1,9 +1,9 @@
 import { frequencyPage, type Frequency } from './frequency.js';
-import { type SearchItem, pageSize, searchSnapshot } from './search-db.js';
+import { type Position, type SearchItem, pageSize, searchSnapshot } from './search-db.js';
 import type { Pool } from 'pg';
 import { fswquery } from '@sutton-signwriting/core/core.js';
 import { isUuid, readScope } from './collections.js';
-import { canonical, inventory, type Field } from './signwriting.js';
+import { canonical, inventory } from './signwriting.js';
 
 const fills = [...'012345'];
 const rotations = [...'0123456789abcdef'];
@@ -92,7 +92,6 @@ function candidates(pattern: Pattern, values: string[]) {
   return part + (choices.length ? ' AND (' + choices.join(' OR ') + ')' : '');
 }
 
-type Position = { field: Field; position: number };
 type Candidate = Position & { entry_id: string; fsw: string };
 const limit = 5000;
 export class BroadSearch extends Error {}

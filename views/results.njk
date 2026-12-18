@@ -25,10 +25,10 @@
       {% if row.positions %}
       <div>{% for hit in row.positions %}
         {% set anchor = hit.field + "-" + hit.position %}
-        <a id="{{ anchor }}-{{ row.id }}" href="{{ openEntry(row.id, anchor) }}">{{ t[hit.field] }} {{ hit.position }}</a>
+        <a id="{{ anchor }}-{{ row.id }}" href="{{ openEntry(row.id, anchor) }}"{% if row.id == selection and search.hit == anchor %} autofocus{% endif %}>{{ t[hit.field] }} {{ hit.position }}</a>
       {% endfor %}</div>
       {% endif %}
-      <a href="{{ select(row.id) }}"{% if row.id == selection or row.id == preview.id %} aria-current="true"{% if selection %} autofocus{% endif %}{% endif %}>{{ t.selectEntry }}</a>
+      <a href="{{ select(row.id) }}"{% if row.id == selection or row.id == preview.id %} aria-current="true"{% if selection and not search.hit %} autofocus{% endif %}{% endif %}>{{ t.selectEntry }}</a>
     </li>
     {% endfor %}
   </ul>

@@ -470,6 +470,8 @@ test('missing Collections, Entries and tools retain safe recovery links for GET 
   }
 
   for (const [target, query] of [
+    [collection.slice(3) + '/entries/' + unknown, '?from=browse&layout=reader'],
+    [collection.slice(3) + '/entries/' + unknown, '?from=search&type=symbol&q=100&hit=sign-1'],
     ['/collections/' + id + '9/search', '?q=Flor&mode=prefix&page=2'],
     [collection.slice(3) + '/tools/signmaker', '?entry=' + unknown],
     [collection.slice(3) + '/tools/signmaker', '?entry=missing'],
@@ -756,6 +758,8 @@ test('Arabic literature reads down then right and keeps a textual passage when r
 test('Reader offers the same selected Entry in Columns and a contextual Split', async () => {
   const selected = entry.split('/').pop();
   const path = collection + '?selected=' + selected + '&layout=reader';
+  const initial = await (await fetch(origin + collection + '?layout=reader')).text();
+  assert.ok(initial.includes('href="' + collection + '?selected=' + selected + '&amp;layout=columns#card-' + selected + '"'));
   const html = await (await fetch(origin + path)).text();
   assert.ok(html.includes('href="' + path.replace('&', '&amp;').replace('reader', 'columns') + '#card-' + selected + '"'));
   assert.ok(html.includes('href="' + entry + '?from=browse&amp;layout=reader"'));
@@ -805,7 +809,11 @@ test('page two keeps its selection through Cards, Reader, Columns, Split and Bac
           if (width > 640) assert.ok((await panel.boundingBox()).x > (await rows.first().boundingBox()).x);
           await page.waitForFunction(() => document.querySelector('#preview img').naturalWidth > 0);
           assert.ok(await panel.locator('.surface').evaluate(el => el.scrollWidth > el.clientWidth));
-          await panel.locator('a').first().click();
+          if (javaScriptEnabled && width === 390) {
+            await panel.locator('.surface').press('Escape');
+            await page.waitForURL(/#card-/);
+            assert.ok(await rows.last().locator('[aria-current]').evaluate(el => el === document.activeElement));
+          } else await panel.locator('a').first().click();
           assert.ok(await rows.last().isVisible());
         }
         const open = rows.last().locator('a.open');
@@ -817,7 +825,7 @@ test('page two keeps its selection through Cards, Reader, Columns, Split and Bac
         await page.goBack();
         assert.deepEqual(await order(), ids);
         if (javaScriptEnabled) {
-          await page.waitForFunction(() => document.activeElement.matches('a.open'));
+          await page.waitForFunction(id => document.activeElement.closest('li')?.id === id && document.activeElement.matches('a.open'), ids[1]);
           assert.ok(Math.abs(await page.evaluate(() => scrollY) - y) < 3);
         }
         await open.click();
@@ -825,6 +833,19 @@ test('page two keeps its selection through Cards, Reader, Columns, Split and Bac
         assert.equal(new URL(page.url()).hash, '#' + ids[1]);
         assert.match(page.url(), /spoken=pt&selected=.*page=2/);
         await fits();
+      }
+      if (javaScriptEnabled && width === 1440) {
+        await page.goto(origin + '/en/collections/' + book.id + '?layout=reader');
+        const list = page.locator('.cards');
+        const last = rows.last().locator('a.open');
+        await last.focus();
+        const offset = await list.evaluate(el => el.scrollTop);
+        assert.ok(offset > 0);
+        await last.press('Enter');
+        await page.waitForURL(/entries\//);
+        await page.goBack();
+        await page.waitForFunction(() => document.activeElement.matches('li:last-child a.open'));
+        assert.equal(await list.evaluate(el => el.scrollTop), offset);
       }
       await page.goto(origin + '/ar/collections/' + book.id + '?layout=reader&selected=' + entry.split('/').pop());
       assert.equal(await page.locator(':focus').evaluate(el => el.tagName), 'H1');

@@ -287,6 +287,21 @@ test('structural search preserves sequence separators and options across pages',
   assert.equal(await page.locator('[name=mode]').inputValue(), 'structural');
   assert.ok(await page.locator('[name=sequence]').isChecked());
   await page.locator('[hreflang="en"]').click();
+  const last = rows.map(row => row.id).sort().at(-1);
+  await page.getByRole('link', { name: 'Sign 1' }).click();
+  assert.equal(await page.locator(':target').innerText(), sign);
+  await page.getByRole('link', { name: 'Back to results' }).click();
+  assert.equal(await page.locator(':target').innerText(), 'Sign 1');
+  for (const name of ['Reader', 'Columns', 'Cards']) {
+    await page.getByRole('link', { name, exact: true }).click();
+    const options = new URL(page.url()).searchParams;
+    assert.equal(options.get('selected'), last);
+    assert.equal(options.get('hit'), 'sign-1');
+    assert.equal(options.get('page'), '2');
+    assert.equal(options.get('returnPage'), '2');
+    assert.equal(options.get('focus'), 'spatial.S100');
+    assert.equal(options.get('q'), sign);
+  }
   await page.getByRole('link', { name: 'Back to search results' }).click();
   assert.equal(page.url(), original);
   await owner.query("UPDATE entries SET sign='M550x550S10011490x490' WHERE id=$1", [rows[0].id]);
@@ -397,7 +412,7 @@ test('unprefixed searches redirect to canonical forms and results in the negotia
 
 test('search previews belong to the active result set and restore the matched position', async () => {
   const eid = '10000000-0000-4000-8000-000000000001';
-  const query = '?type=symbol&q=100&layout=reader&selected=' + eid;
+  const query = '?type=symbol&q=100&selected=' + eid + '&layout=reader';
   const path = origin + collection + '/search';
   const headers = { 'x-forwarded-for': '192.0.2.71' };
   const response = await fetch(path + query, { headers });
@@ -405,7 +420,8 @@ test('search previews belong to the active result set and restore the matched po
   assert.ok(html.includes('/entries/' + eid + '/signtext.svg'));
   const href = html.match(/href="([^"]+#signtext-2)"/)[1].replaceAll('&amp;', '&');
   const detail = await (await fetch(origin + href)).text();
-  assert.ok(detail.includes('/search' + query.replaceAll('&', '&amp;') + '#card-' + eid));
+  assert.ok(detail.includes('/search' + query.replaceAll('&', '&amp;') + '&amp;hit=signtext-2#signtext-2-' + eid));
+  assert.equal((await fetch(path + query + '&hit=signtext-64', { headers })).status, 404);
   const missing = await fetch(path + '?q=absent&layout=reader&selected=' + eid, { headers });
   assert.equal(missing.status, 404);
   assert.ok(!(await missing.text()).includes(eid));

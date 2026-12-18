@@ -260,7 +260,7 @@ test('Cards keep a chosen term language and Entry through locale changes and sig
 test('reading layouts and Split return through localized destinations with validated context', () => {
   const options = 'spoken=pt&selected=' + eid + '&page=2&layout=reader';
   for (const suffix of [collection + '?' + options,
-    search + '?q=Flor&mode=prefix&page=2&layout=columns&selected=' + eid,
+    search + '?q=Flor&mode=prefix&selected=' + eid + '&page=2&layout=columns',
     entry + '?from=browse&spoken=pt&page=2&layout=reader',
     entry + '?from=search&type=symbol&q=100&page=2&layout=columns&hit=signtext-2']) {
     const path = '/pt-BR' + suffix;
@@ -271,7 +271,9 @@ test('reading layouts and Split return through localized destinations with valid
   }
   for (const path of [collection + '?layout=other', collection + '?layout=reader&layout=cards',
     search + '?selected=' + eid, entry + '?from=browse&q=x', entry + '?from=search',
-    entry + '?from=search&q=x&hit=sign-0', entry + '?from=browse&selected=' + cid,
+    entry + '?from=search&q=x&hit=sign-0',
+    entry + '?from=search&type=symbol&q=100&hit=sign-2', entry + '?from=search&type=symbol&q=100&hit=signtext-65',
+    entry + '?from=browse&switch=ar', search + '?type=symbol&q=100&hit=sign-1', entry + '?from=browse&selected=' + cid,
     entry + '?from=https://example.org', entry + '?from=browse&returnTo=/']) {
     assert.equal(navigation.destination(path), undefined, path);
   }
