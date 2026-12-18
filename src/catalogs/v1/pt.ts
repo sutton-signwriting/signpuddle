@@ -90,6 +90,7 @@ export default {
   saving: 'A salvar…', autosaveFailed: 'A gravação automática parou. Copie as alterações pendentes e abra o rascunho noutro separador.',
   recovered: 'Trabalho recuperado', restore: 'Usar esta versão',
   restoreHelp: 'Compare esta cópia com o rascunho. Ao usá-la, substitui o rascunho sem publicar.',
+  imageHelp: 'Imagem indisponível? Leia o FSW abaixo.',
   enlarge: 'Ampliar', close: 'Fechar', notes: 'Notas',
   share: 'Partilhar entrada', publish: 'Publicar', unsaved: 'Alterações por salvar',
   drafts: 'Os meus rascunhos', newEntry: 'Nova entrada', editEntry: 'Editar entrada', terms: 'Termos (um por linha)',

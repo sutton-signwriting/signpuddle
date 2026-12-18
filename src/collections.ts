@@ -84,13 +84,21 @@ type Detail = Collection & {
   choices: Pick<Collection, 'id' | 'name' | 'kind' | 'language'>[];
 };
 
+// Both Cards and Split read Entries as e in the selected Collection ($2).
+export function entryScope(actor?: string) {
+  return `${readScope(actor)}, tagged AS NOT MATERIALIZED (
+    SELECT * FROM ${actor ? 'active_terms' : 'public_terms'} WHERE collection_id=$2
+  )`;
+}
+
+export const orderedTerms = `ARRAY(SELECT json_build_object('term', term, 'language', language)
+  FROM tagged WHERE entry_id=e.id ORDER BY ordinal)`;
+
 export async function findCollection(db: Pool, id: string, page: number, actor?: string, selected?: string) {
   if (!isUuid(id)) return { items: [], hasNext: false };
   const cardOrder = 'updated_at DESC, id DESC';
   const { rows } = await db.query<Detail>(`
-    ${readScope(actor)}, tagged AS NOT MATERIALIZED (
-      SELECT * FROM ${actor ? 'active_terms' : 'public_terms'} WHERE collection_id=$2
-    )
+    ${entryScope(actor)}
     SELECT c.*, (SELECT count(*)::int FROM readable WHERE collection_id=c.id) AS entry_count,
       CASE WHEN $5::uuid IS NOT NULL THEN (
         SELECT ((position - 1) / $3 + 1)::int FROM (
@@ -103,8 +111,7 @@ export async function findCollection(db: Pool, id: string, page: number, actor?:
         SELECT id, name, kind, language FROM visible ORDER BY kind, language, name, id
       ) choice) AS choices,
       ARRAY(SELECT json_build_object('id', e.id, 'sign', sign, 'signtext', signtext,
-        'terms', ARRAY(SELECT json_build_object('term', term, 'language', language)
-          FROM tagged WHERE entry_id=e.id ORDER BY ordinal))
+        'terms', ${orderedTerms})
         FROM readable e WHERE collection_id=c.id ORDER BY ${cardOrder} LIMIT $3 OFFSET $4) AS entries
     FROM visible c WHERE c.id=$2
   `, [actor, id, pageSize, (page - 1) * pageSize, selected]);

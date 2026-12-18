@@ -665,16 +665,23 @@ test('Split keeps writing beside the meaning, enlarges by keyboard and shares wi
   for (const javaScriptEnabled of [false, true]) {
     const page = await browser.newPage({ javaScriptEnabled, hasTouch: true });
     page.setDefaultTimeout(3000);
-    for (const [locale, enlarge, share] of [
-      ['en', 'Enlarge Sign', 'Share Entry'], ['pt-BR', 'Ampliar Sinal', 'Compartilhar entrada'],
-      ['ar', 'تكبير إشارة', 'مشاركة المدخل'],
+    for (const [locale, field, enlarge, share] of [
+      ['en', 'Sign', 'Enlarge Sign', 'Share Entry'], ['pt-BR', 'Sinal', 'Ampliar Sinal', 'Compartilhar entrada'],
+      ['ar', 'إشارة', 'تكبير إشارة', 'مشاركة المدخل'],
     ]) {
       const path = entry.replace('/en/', '/' + locale + '/');
       await page.goto(origin + path + '#signtext-2');
       assert.equal(await page.locator(':target').innerText(), 'R520x520S10011490x490');
       assert.equal(await page.getByRole('link', { name: share }).getAttribute('href'), path);
+      assert.equal(await page.getByText('Flor', { exact: true }).getAttribute('lang'), 'pt');
+      assert.equal(await page.getByText('Flower', { exact: true }).getAttribute('lang'), 'en');
+      for (const format of ['SVG', 'PNG']) {
+        const downloads = page.getByRole('link', { name: format, exact: true });
+        assert.deepEqual(await downloads.evaluateAll(links => links.map(a => a.hasAttribute('download') && a.pathname)),
+          [path + '/sign.' + format.toLowerCase(), path + '/signtext.' + format.toLowerCase()]);
+      }
       const zoom = page.getByRole('button', { name: enlarge, exact: true });
-      const sign = page.getByRole('img', { name: /AS10011/ });
+      const sign = page.getByRole('region', { name: field, exact: true }).getByRole('img');
       for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
         await page.setViewportSize({ width, height });
         const heading = await page.getByRole('heading', { level: 1 }).boundingBox();
@@ -714,6 +721,15 @@ test('Arabic literature reads down then right and keeps a textual passage when r
   const passage = page.getByRole('region', { name: 'مقطع' });
   assert.ok(await passage.evaluate(node => getComputedStyle(node).direction === 'ltr' && node.scrollLeft === 0 &&
     node.scrollWidth > node.clientWidth && document.documentElement.scrollWidth <= innerWidth));
+  await page.getByRole('button', { name: 'تكبير مقطع' }).press('Enter');
+  const enlarged = page.getByRole('dialog');
+  assert.ok(await enlarged.evaluate(panel => {
+    const image = panel.querySelector('img');
+    const start = image.getBoundingClientRect();
+    panel.scrollLeft = panel.scrollWidth;
+    return start.left >= 0 && start.right > innerWidth && image.getBoundingClientRect().right <= innerWidth;
+  }));
+  await page.keyboard.press('Escape');
   const svg = await (await fetch(url + '/signtext.svg')).text();
   assert.match(svg, /<svg x="0" .*?translate\(60,20\).*?translate\(60,510\).*?<svg x="140" .*?translate\(60,20\)/s);
   const large = Array(40).fill('M749x749S10000250x250').join(' ');
@@ -721,9 +737,14 @@ test('Arabic literature reads down then right and keeps a textual passage when r
   const failed = await fetch(url + '/signtext.svg');
   assert.equal(failed.status, 503);
   assert.match(await failed.text(), /الصورة غير متوفرة/);
-  await page.reload();
-  assert.equal(await page.locator('[name=value]').inputValue(), large);
-  assert.ok(await passage.getByRole('img', { name: /مقطع · M749/ }).isVisible());
+  for (const reader of [page, await browser.newPage()]) {
+    await reader.goto(url);
+    assert.equal(await reader.getByRole('textbox', { name: 'مقطع' }).inputValue(), large);
+    const fallback = reader.getByRole('img', { name: /مقطع · الصورة غير متوفرة/ });
+    assert.ok(await fallback.isVisible());
+    assert.equal(await fallback.evaluate(img => img.naturalWidth), 0);
+    assert.match(await fallback.getAttribute('alt'), /FSW/);
+  }
   await owner.query('UPDATE entries SET deleted_at=now() WHERE id=$1', [story.id]);
   for (const suffix of ['', '/signtext.svg', '/signtext.png']) {
     const missing = await fetch(url + suffix);

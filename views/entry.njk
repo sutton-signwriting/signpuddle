@@ -11,12 +11,12 @@
       {% set url = destination + "/" + field %}
       <div class="writing">
         <div dir="ltr" class="surface" tabindex="0" role="region" aria-label="{{ t[field] }}">
-          <img class="{{ field }}" src="{{ url }}.svg" alt="{{ t[field] }} · {{ entry[field] }}">
+          <img class="{{ field }}" src="{{ url }}.svg" alt="{{ t[field] }} · {{ t.imageHelp }}" aria-describedby="notation-{{ field }}">
         </div>
         <button popovertarget="zoom-{{ field }}">{{ t.enlarge }} {{ t[field] }}</button>
-        <div popover id="zoom-{{ field }}" role="dialog" aria-label="{{ t[field] }}">
-          <button autofocus popovertarget="zoom-{{ field }}" popovertargetaction="hide">{{ t.close }}</button>
-          <div dir="ltr"><img src="{{ url }}.svg" alt="{{ t[field] }} · {{ entry[field] }}"></div>
+        <div popover dir="ltr" id="zoom-{{ field }}" role="dialog" aria-label="{{ t[field] }}">
+          <button autofocus dir="{{ dir }}" popovertarget="zoom-{{ field }}" popovertargetaction="hide">{{ t.close }}</button>
+          <img src="{{ url }}.svg" alt="{{ t[field] }} · {{ t.imageHelp }}" aria-describedby="notation-{{ field }}">
         </div>
         <nav aria-label="{{ t[field] }}">
           {% for tool in tools %}{% if tool.field == field %}{{ toolAnchor(root, tool, entry.id) }}{% endif %}{% endfor %}
@@ -57,7 +57,7 @@
     {% set active = result and result.field == field %}
     <section id="{{ field }}">
       <h2>{{ t[field] }}</h2>
-      <p dir="ltr">{% for token in entry[field].split(" ") %}<span id="{{ field }}-{{ loop.index }}">{{ token }}</span>{% if not loop.last %} {% endif %}{% endfor %}</p>
+      <p dir="ltr" id="notation-{{ field }}">{% for token in entry[field].split(" ") %}<span id="{{ field }}-{{ loop.index }}">{{ token }}</span>{% if not loop.last %} {% endif %}{% endfor %}</p>
       <form method="post" action="{{ destination }}/preview#input-{{ field }}">
         <input type="hidden" name="field" value="{{ field }}">
         <label>{{ t.encoding }}

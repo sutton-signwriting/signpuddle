@@ -97,9 +97,11 @@ test('a no-JS writer previews validated FSW, publishes ordered terms and edits t
   await submit('Publish');
   const url = page.url();
   assert.match(url, /entries\/[a-f0-9-]{36}$/);
-  const shared = await (await fetch(url)).text();
-  assert.match(shared, /Arvore · Árvore/);
-  assert.match(shared, /Synthetic artist/);
+  const visitor = await page.context().browser().newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
+  await visitor.goto(url);
+  assert.equal(await visitor.getByRole('heading', { level: 1 }).innerText(), 'Arvore · Árvore');
+  assert.ok(await visitor.getByText('Synthetic artist', { exact: true }).isVisible());
+  await visitor.close();
   assert.equal(await page.getByRole('link', { name: 'Share Entry' }).getAttribute('href'), new URL(url).pathname);
   assert.equal((await page.request.get(url + '/edit')).status(), 403);
   await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
