@@ -434,7 +434,7 @@ test('missing Collections, Entries and tools retain safe recovery links for GET 
     assert.equal(absent.status, 404, suffix);
     const html = await hidden.text();
     assert.equal(html, await absent.text());
-    assert.match(html, /href="\?switch=pt-BR"/);
+    assert.match(html, /(?:\?|&amp;)switch=pt-BR"/);
     assert.match(html, /href="\/ar\/">تصفح المجموعات/);
     assert.doesNotMatch(html, /foreign\.example|Private garden|returnTo=/);
     for (const response of [hidden, absent]) {
@@ -450,6 +450,33 @@ test('missing Collections, Entries and tools retain safe recovery links for GET 
   assert.match(html, /Página não encontrada/);
   assert.match(html, /href="\/ar\/" hreflang="ar"/);
   assert.doesNotMatch(html, /unsafe/);
+  const head = await fetch(missing.url, { method: 'HEAD' });
+  assert.equal(head.status, 404);
+  assert.equal(head.headers.get('content-length'), missing.headers.get('content-length'));
+  assert.equal(await head.text(), '');
+
+  for (const [target, query] of [
+    ['/collections/' + id + '9/search', '?q=Flor&mode=prefix&page=2'],
+    [collection.slice(3) + '/tools/signmaker', '?entry=' + unknown],
+    [collection.slice(3) + '/tools/signmaker', '?entry=missing'],
+  ]) {
+    const response = await fetch(origin + '/en' + target + query, { redirect: 'manual' });
+    assert.equal(response.status, 404);
+    const body = await response.text();
+    const link = /href="([^"]+)" hreflang="pt-BR"/.exec(body)[1].replaceAll('&amp;', '&');
+    const recovered = await fetch(new URL(link, response.url));
+    assert.equal(recovered.status, 404);
+    const recoveryQuery = query.startsWith('?entry=') ? '?entry=missing' : query;
+    assert.equal(recovered.url, origin + '/pt-BR' + target + recoveryQuery);
+  }
+  const tool = origin + collection + '/tools/signmaker?entry=';
+  const missingSources = await Promise.all([fetch(tool + unknown), fetch(tool + unknown.replace(/9$/, '8'))]);
+  assert.equal(missingSources[0].status, 404);
+  assert.equal(missingSources[1].status, 404);
+  assert.equal(await missingSources[0].text(), await missingSources[1].text());
+  const markup = await fetch(origin + '/en/collections/' + id + '9/search?q=%3Cunsafe%3E');
+  assert.equal(markup.status, 404);
+  assert.doesNotMatch(await markup.text(), /unsafe/);
 });
 
 test('Chromium can switch languages and browse from localized recovery pages', async t => {
@@ -466,7 +493,9 @@ test('Chromium can switch languages and browse from localized recovery pages', a
           ['pt-BR', 'ltr', 'Português (Brasil)', 'Coleção não encontrada', 'Explorar coleções'],
           ['ar', 'rtl', 'العربية', 'المجموعة غير موجودة', 'تصفح المجموعات'],
         ]) {
-          await page.getByRole('link', { name: language, exact: true }).click();
+          const languageLink = page.getByRole('link', { name: language, exact: true });
+          if (width < 1000) await languageLink.tap();
+          else await languageLink.click();
           assert.equal(page.url(), origin + '/' + locale + path);
           assert.equal(await page.locator('html').getAttribute('dir'), dir);
           const heading = page.getByRole('heading', { name: feedback });
@@ -482,6 +511,24 @@ test('Chromium can switch languages and browse from localized recovery pages', a
         await Promise.all([page.waitForURL(origin + '/ar/'), page.keyboard.press('Enter')]);
         await page.goBack();
         assert.equal(page.url(), origin + '/ar' + path);
+        for (const [locale, message, retry] of [
+          ['pt-BR', 'Serviço indisponível', 'Tentar novamente'],
+          ['ar', 'الخدمة غير متاحة', 'إعادة المحاولة'],
+        ]) {
+          const directory = origin + '/' + locale + '/?country=BR';
+          await owner.query('REVOKE SELECT ON public_collections FROM health_probe');
+          try {
+            assert.equal((await page.goto(directory + '&token=ignored')).status(), 503);
+            assert.equal(await page.locator(':focus').innerText(), message);
+            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+          } finally {
+            await owner.query('GRANT SELECT ON public_collections TO health_probe');
+          }
+          await page.keyboard.press('Tab');
+          assert.equal(await page.locator(':focus').innerText(), retry);
+          await Promise.all([page.waitForURL(directory), page.keyboard.press('Enter')]);
+          assert.equal(await page.locator('select[name="country"]').inputValue(), 'BR');
+        }
       } finally {
         await page.close();
       }

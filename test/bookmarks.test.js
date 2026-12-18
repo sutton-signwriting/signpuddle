@@ -50,6 +50,7 @@ before(async t => {
   await snapshot.run('--apply', 48, 2);
   await owner.query(await readFile('db/demo.sql', 'utf8'));
   await owner.query('GRANT SELECT ON legacy_ui, legacy_entry_keys TO health_probe');
+  await owner.query("INSERT INTO legacy_catalogs(ui,locale,messages) VALUES (10,'ar','{}')");
   await owner.query("INSERT INTO alphabet_mappings VALUES ($1,'f',1,$2)", [cid, eid]);
   const { exportWorker } = await import('../dist/export-worker.js');
   const work = exportWorker(db, root);
@@ -241,25 +242,60 @@ test('Chromium follows a localized legacy destination and recovers from a missin
   const browser = await chromium.launch();
   t.after(() => browser.close());
   for (const javaScriptEnabled of [false, true]) {
-    const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true });
-    page.setDefaultTimeout(5000);
-    try {
-      const entry = await page.goto(base + '/SignPuddle1.6/canvas.php?ui=8&sgn=47&sid=9');
-      assert.equal(entry.status(), 200);
-      assert.equal(new URL(page.url()).origin, origin);
-      assert.equal(await page.locator('html').getAttribute('lang'), 'pt-BR');
-      assert.match(await page.getByRole('heading', { level: 1 }).innerText(), /Flôr/);
-      const missing = await page.goto(base + '/sp20/?ui=7&sgn=44&next=https://foreign.example');
-      assert.equal(missing.status(), 404);
-      assert.match(await page.getByRole('heading', { level: 1 }).innerText(), /Este link não está disponível/);
-      assert.ok(await page.evaluate(async () => (await document.fonts.load('700 16px Manrope')).length > 0));
-      assert.equal(await page.getByRole('main').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)');
-      assert.equal(await page.getByRole('link', { name: 'Entrar', exact: true }).getAttribute('href'), origin + '/auth/sign-in');
-      await page.getByRole('link', { name: 'العربية' }).click();
-      assert.equal(page.url(), origin + '/ar/');
-      assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
-    } finally {
-      await page.close();
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      const page = await browser.newPage({ javaScriptEnabled, viewport: { width, height },
+        hasTouch: width < 1000, ignoreHTTPSErrors: true });
+      page.setDefaultTimeout(5000);
+      try {
+        const entry = await page.goto(base + '/SignPuddle1.6/canvas.php?ui=8&sgn=47&sid=9');
+        assert.equal(entry.status(), 200);
+        assert.equal(new URL(page.url()).origin, origin);
+        assert.equal(await page.locator('html').getAttribute('lang'), 'pt-BR');
+        assert.match(await page.getByRole('heading', { level: 1 }).innerText(), /Flôr/);
+        for (const [ui, dir, message, signIn, locale] of [
+          [7, 'ltr', /Este link não está disponível/, 'Entrar', 'ar'],
+          [10, 'rtl', /هذا الرابط غير متاح/, 'تسجيل الدخول', 'pt-BR'],
+        ]) {
+          const missing = await page.goto(base + '/sp20/?ui=' + ui + '&sgn=44&next=https://foreign.example');
+          assert.equal(missing.status(), 404);
+          assert.equal(await page.locator('html').getAttribute('dir'), dir);
+          const signInLink = page.getByRole('link', { name: signIn, exact: true });
+          assert.equal(await signInLink.getAttribute('href'), origin + '/auth/sign-in');
+          assert.match(await page.locator(':focus').innerText(), message);
+          await page.keyboard.press('Tab');
+          assert.equal(await page.locator(':focus').innerText(), signIn);
+          assert.ok(await page.evaluate(async () => (await document.fonts.load('700 16px Manrope')).length > 0));
+          assert.equal(await page.getByRole('main').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)');
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+          const switchLanguage = page.locator('[hreflang="' + locale + '"]');
+          if (width < 1000) await switchLanguage.tap();
+          else await switchLanguage.click();
+          assert.equal(page.url(), origin + '/' + locale + '/');
+        }
+      } finally {
+        await page.close();
+      }
     }
+  }
+});
+
+test('a Legacy Redirect lookup outage keeps localized recovery without caching the error', async () => {
+  await owner.query('REVOKE SELECT ON legacy_entry_keys FROM health_probe');
+  try {
+    const url = base + '/sp20/doc.php?ui=8&sgn=47&sid=9';
+    const response = await fetch(url, { redirect: 'manual' });
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    const html = await response.text();
+    assert.match(html, /Serviço indisponível/);
+    assert.ok(html.includes('href="' + origin + '/pt-BR/">Explorar coleções'));
+    assert.doesNotMatch(html, /legacy_entry_keys|sgn=47|sid=9/);
+    const head = await fetch(url, { method: 'HEAD', redirect: 'manual' });
+    assert.equal(head.status, 503);
+    assert.equal(head.headers.get('content-length'), response.headers.get('content-length'));
+    assert.equal(await head.text(), '');
+  } finally {
+    await owner.query('GRANT SELECT ON legacy_entry_keys TO health_probe');
   }
 });

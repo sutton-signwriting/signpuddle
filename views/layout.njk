@@ -1,3 +1,4 @@
+{% set shellHome = (origin or '') + (home or ('/' + locale + '/')) %}
 <!doctype html>
 <html lang="{{ locale }}" dir="{{ dir }}">
 <head>
@@ -7,7 +8,7 @@
   <title>{% block title %}{% endblock %} · SignPuddle</title>
 </head>
 <body>
-<header><a href="{{ (origin or '') + (home or ('/' + locale + '/')) }}">SignPuddle</a>
+<header><a href="{{ shellHome }}">SignPuddle</a>
   {% if switches.length %}
   <nav aria-label="{{ t.interfaceLanguage }}">
     {% for link in switches %}

@@ -3,9 +3,10 @@ import { searchQuery } from './browse-paths.js';
 import type { RequestHandler } from 'express';
 import type { Pool } from 'pg';
 import nunjucks from 'nunjucks';
-import { locales, uiContext } from './catalogs/v1/index.js';
+import { locales, uiContext, type Locale } from './catalogs/v1/index.js';
 
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
+export const bookmarkFont = 'orbit/manrope.woff2';
 const wordModes = new Map([['any', 'contains'], ['start', 'prefix'], ['exact', 'exact']]);
 const prefix = /^\/(?:sp20|(?:signpuddle|SignPuddle)(?:2\.0|1\.6))\//;
 
@@ -88,22 +89,31 @@ export function bookmarks(db: Pool, origin: string, media: boolean, status = '30
     const raw = req.url.slice(req.path.length);
     const params = new URLSearchParams(raw);
     const ids = params.getAll('ui');
-    const locale = (ids.length === 1 ? await legacyLocale(db, ids[0]) : undefined) ?? 'en';
-    const destination = !/%(?![0-9a-f]{2})/i.test(raw) && !params.toString().includes('%EF%BF%BD') &&
-      await resolve(db, page, params, origin, locale, media);
+    let locale: Locale = 'en';
+    let destination;
+    let unavailable = false;
+    try {
+      if (ids.length === 1) locale = await legacyLocale(db, ids[0]) ?? locale;
+      if (!/%(?![0-9a-f]{2})/i.test(raw) && !params.toString().includes('%EF%BF%BD')) {
+        destination = await resolve(db, page, params, origin, locale, media);
+      }
+    } catch {
+      unavailable = true;
+    }
     res.set('Referrer-Policy', 'no-referrer');
     if (status === '302' || !destination) res.set('Cache-Control', 'no-store');
     if (destination) return res.redirect(Number(status), destination);
-    failures.redirectMisses++;
+    if (!unavailable) failures.redirectMisses++;
     const assets = origin + '/assets/';
     res.set('Content-Security-Policy', [
       "default-src 'none'", "base-uri 'none'", "frame-ancestors 'none'",
       'style-src ' + assets + 'browse.css', 'img-src ' + assets + 'orbit/',
-      'font-src ' + assets + 'orbit/manrope.woff2',
+      'font-src ' + assets + bookmarkFont,
     ].join('; '));
     const context = uiContext(locale);
-    res.status(404).send(templates.render('error.njk', {
-      ...context, origin, message: context.t.missingBookmark, signIn: origin + '/auth/sign-in',
+    res.status(unavailable ? 503 : 404).send(templates.render('error.njk', {
+      ...context, origin, message: unavailable ? context.t.unavailable : context.t.missingBookmark,
+      signIn: !unavailable && origin + '/auth/sign-in',
     }));
   };
 }

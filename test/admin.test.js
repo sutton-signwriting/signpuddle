@@ -529,3 +529,33 @@ test('silent authorization preserves the selected Collection for recovery and re
   assert.equal((await get(location(resumed), cookie)).status, 404);
   assert.equal((await get(hidden, cookie)).status, 404);
 });
+
+test('a forbidden Collection action offers localized browse recovery in Chromium', async t => {
+  const { cookie } = await signIn();
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const javaScriptEnabled of [false, true]) {
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      const page = await browser.newPage({ javaScriptEnabled, viewport: { width, height }, ignoreHTTPSErrors: true });
+      try {
+        page.setDefaultTimeout(3000);
+        await page.context().addCookies([{ name: '__Host-signpuddle', value: cookie.split('=')[1], url: origin }]);
+        for (const [locale, message, browse] of [
+          ['pt-BR', 'Acesso negado.', 'Explorar coleções'],
+          ['ar', 'الوصول مرفوض.', 'تصفح المجموعات'],
+        ]) {
+          const settings = origin + '/' + locale + collection.slice(3) + '/admin';
+          assert.equal((await page.goto(settings)).status(), 403);
+          assert.equal(await page.locator(':focus').innerText(), message);
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+          await page.keyboard.press('Tab');
+          assert.equal(await page.locator(':focus').innerText(), browse);
+          await Promise.all([page.waitForURL(origin + '/' + locale + '/'), page.keyboard.press('Enter')]);
+          assert.match(await page.getByRole('heading', { level: 1 }).innerText(), /Coleções|المجموعات/);
+        }
+      } finally {
+        await page.close();
+      }
+    }
+  }
+});

@@ -10,7 +10,7 @@ import { searchWords } from './word-search.js';
 import { levels } from './policy.js';
 import {
   tools, toolPage, toolLink, signText, browseLanguage, browsePage, supportedLocale, localized, switchLocale,
-  signInLink, searchPage, searchForm, newEntryForm, pageContext,
+  destination as parseDestination, signInLink, searchPage, searchForm, newEntryForm, pageContext,
 } from './browse-paths.js';
 import type { Challenge } from './auth.js';
 import { AuthorizationRequired, type SessionStore } from './session-store.js';
@@ -125,8 +125,11 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     const entryUrl = (id: string, collection = cid) => collection && context.links.entry(collection, id);
     const destination = search?.path() ?? pageTool?.path ?? localized(locale, browse.path());
     const switchTo = cid && locales.find(tag => tag === req.query.switch);
+    // A malformed Entry selector stays missing after switching languages.
+    const missingSelector = pageTool?.entryParam !== undefined && !pageTool.path.includes('?');
+    const switchPath = missingSelector ? destination + '?entry=missing' : destination;
     if (!prefix || switchTo) {
-      res.vary('Accept-Language').redirect(switchTo ? switchLocale({ locale, path: destination }, switchTo) : destination);
+      res.vary('Accept-Language').redirect(switchTo ? switchLocale({ locale, path: switchPath }, switchTo) : destination);
       return;
     }
     const offerSignIn = sessions && !principal?.id;
@@ -136,11 +139,17 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       tag, name: languages[tag],
       href: switchLocale({ locale, path }, tag),
     }));
-    const missing = (message = t.missing) => res.status(404).send(templates.render('error.njk', {
-      ...context, message,
-      // Relative links keep hidden and absent responses byte-identical.
-      switches: locales.map(tag => ({ tag, name: languages[tag], href: '?switch=' + tag })),
-    }));
+    const missing = (message = t.missing) => {
+      // Keep validated options in relative links without echoing the resource path.
+      const safePath = /[<>]/.test(search?.q ?? '') ? undefined : parseDestination(switchPath)?.path;
+      const query = new URLSearchParams(safePath?.split('?')[1]);
+      if (pageTool?.entryParam !== undefined) query.set('entry', 'missing');
+      const switches = locales.map(tag => {
+        query.set('switch', tag);
+        return { tag, name: languages[tag], href: '?' + query };
+      });
+      return res.status(404).send(templates.render('error.njk', { ...context, message, switches }));
+    };
     let result;
     let collectionDownloads;
     try {
@@ -326,6 +335,14 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     const bytes = await render(field, value, format);
     if (!bytes) return res.status(503).type('text').send([t.noImage, t[field], value].join('\n'));
     res.type(format).send(bytes);
+  });
+  routes.get('/:locale/*path', (req, res, next) => {
+    const locale = supportedLocale(req.params.locale);
+    if (!locale) return next();
+    const context = uiContext(locale);
+    res.set('Cache-Control', 'no-store');
+    res.set('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+    res.status(404).send(templates.render('error.njk', { ...context, message: context.t.missingPage }));
   });
   return routes;
 }

@@ -1,7 +1,4 @@
-import nunjucks from 'nunjucks';
-import { supportedLocale } from './browse-paths.js';
-import { uiContext } from './catalogs/v1/index.js';
-import { bookmarks } from './bookmarks.js';
+import { bookmarks, bookmarkFont } from './bookmarks.js';
 import { privateExports } from './private-exports.js';
 import { imports } from './imports.js';
 import { publishMedia, withdrawal } from './media-publication.js';
@@ -20,8 +17,6 @@ import { LocalSessions } from './local-sessions.js';
 import { Sessions } from './sessions.js';
 import express from 'express';
 import type { Pool } from 'pg';
-
-const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
 export function createApp(db: Pool, env: NodeJS.ProcessEnv, additional: Withdraw = async () => {}) {
   const app = express();
@@ -42,7 +37,7 @@ export function createApp(db: Pool, env: NodeJS.ProcessEnv, additional: Withdraw
 
   app.use('/assets', express.static('public', {
     setHeaders(res, path) {
-      if (path.endsWith('/orbit/manrope.woff2')) res.setHeader('Access-Control-Allow-Origin', '*');
+      if (path.endsWith('/' + bookmarkFont)) res.setHeader('Access-Control-Allow-Origin', '*');
     },
   }));
   app.use('/assets/fonts', express.static('node_modules/@sutton-signwriting/font-ttf/font'));
@@ -65,14 +60,6 @@ export function createApp(db: Pool, env: NodeJS.ProcessEnv, additional: Withdraw
     app.use(administration(db, auth.registration, auth.sessions, auth.challenge, withdraw, publishCollectionMedia, !!media));
   }
   app.use(browse(db, auth?.sessions, auth?.challenge, !!media));
-  app.get('/:locale/*path', (req, res, next) => {
-    const locale = supportedLocale(req.params.locale);
-    if (!locale) return next();
-    const context = uiContext(locale);
-    res.set('Cache-Control', 'no-store');
-    res.set('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'");
-    res.status(404).send(templates.render('error.njk', { ...context, message: context.t.missingPage }));
-  });
   app.use((_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (res.headersSent) return res.destroy();
     res.status(503).send("Service unavailable");

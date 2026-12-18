@@ -9,6 +9,6 @@
     {% if recovery %}<a href="{{ recovery }}">{{ recoveryLabel }}</a>{% endif %}
     {% if retry %}<a href="{{ retry }}">{{ t.resume }}</a>{% endif %}
     {% if signIn %}<a href="{{ signIn }}">{{ t.signIn }}</a>{% endif %}
-    <a href="{{ (origin or '') + (home or ('/' + locale + '/')) }}">{{ t.browse }}</a>
+    <a href="{{ shellHome }}">{{ t.browse }}</a>
   </nav>
 {% endblock %}
