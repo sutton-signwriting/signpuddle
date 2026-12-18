@@ -4,8 +4,10 @@ import { isUuid, readScope } from './collections.js';
 
 type Entry = {
   level: number;
+  language: string;
+  collection_name: string;
   id: string;
-  terms: string[];
+  terms: { term: string; language: string | null }[];
   sign: string | null;
   signtext: string | null;
   text: string | null;
@@ -19,7 +21,11 @@ type Entry = {
 export async function findEntry(db: Pool, cid: string, eid: string, actor?: string) {
   if (!isUuid(cid) || !isUuid(eid)) return;
   const { rows } = await db.query<Entry>(
-    `${readScope(actor)} SELECT *, (SELECT level FROM visible WHERE id=$2) AS level FROM readable WHERE collection_id=$2 AND id=$3`, [actor, cid, eid]);
+    `${readScope(actor)} SELECT e.id, e.sign, e.signtext, e.text, e.source, e.detail,
+      e.attribution, e.created_at, e.updated_at, v.level, v.language, v.name AS collection_name,
+      ARRAY(SELECT json_build_object('term', term, 'language', language)
+        FROM ${actor ? 'active_terms' : 'public_terms'} WHERE entry_id=e.id ORDER BY ordinal) AS terms
+      FROM readable e JOIN visible v ON v.id=e.collection_id WHERE e.collection_id=$2 AND e.id=$3`, [actor, cid, eid]);
   return rows[0];
 }
 

@@ -209,6 +209,8 @@ test('Collection links to active Entries with ordered terms and escaped public a
   assert.ok(html.includes('href="' + entry + '"'));
   assert.ok(html.includes('src="' + entry + '/sign.svg"'));
   const detail = await (await fetch(origin + entry)).text();
+  assert.match(detail, /Libras/);
+  assert.match(detail, /Portuguese.*English/s);
   for (const expected of [/Flor.*Flower/s, /A sample passage/, /Demonstration/, /Left and right lanes/,
     /&lt;b&gt;Writer&lt;\/b&gt;/, /<time/, /AS10011L520x520/, /\/ar\/collections\/.*\/entries\//]) {
     assert.match(detail, expected);
@@ -287,6 +289,8 @@ test('Entry paging preserves locale links and keeps internal attribution private
   assert.ok(page.includes('/ar/collections/' + id + '2?page=2'));
   const item = await (await fetch(origin + path + '/entries/20000000-0000-4000-8000-000000000001')).text();
   assert.match(item, /M520x520/);
+  assert.match(item, /tools\/signmaker/);
+  assert.doesNotMatch(item, /tools\/signtext|tools\/columnmaker/);
   assert.ok(!item.includes(actor.id) && !item.includes('private-key'));
 });
 
@@ -652,5 +656,78 @@ test('Cards keep term choices across interface and signed language changes with 
       assert.equal(await page.locator(':focus').innerText(), 'Filtros inválidos');
       await page.close();
     }
+  }
+});
+
+test('Split keeps writing beside the meaning, enlarges by keyboard and shares without the reading position', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const javaScriptEnabled of [false, true]) {
+    const page = await browser.newPage({ javaScriptEnabled, hasTouch: true });
+    page.setDefaultTimeout(3000);
+    for (const [locale, enlarge, share] of [
+      ['en', 'Enlarge Sign', 'Share Entry'], ['pt-BR', 'Ampliar Sinal', 'Compartilhar entrada'],
+      ['ar', 'تكبير إشارة', 'مشاركة المدخل'],
+    ]) {
+      const path = entry.replace('/en/', '/' + locale + '/');
+      await page.goto(origin + path + '#signtext-2');
+      assert.equal(await page.locator(':target').innerText(), 'R520x520S10011490x490');
+      assert.equal(await page.getByRole('link', { name: share }).getAttribute('href'), path);
+      const zoom = page.getByRole('button', { name: enlarge, exact: true });
+      const sign = page.getByRole('img', { name: /AS10011/ });
+      for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+        await page.setViewportSize({ width, height });
+        const heading = await page.getByRole('heading', { level: 1 }).boundingBox();
+        const image = await sign.boundingBox();
+        if (width === 390) assert.ok(heading.y >= image.y + image.height);
+        else if (locale === 'ar') assert.ok(heading.x + heading.width <= image.x);
+        else assert.ok(heading.x >= image.x + image.width);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await zoom.press('Enter');
+        assert.ok((await page.getByRole('dialog').getByRole('img').boundingBox()).width > image.width);
+        await page.keyboard.press('Escape');
+        assert.ok(await zoom.evaluate(button => button === document.activeElement && getComputedStyle(button).outlineWidth !== '0px'));
+      }
+      await page.getByRole('link', { name: share }).tap();
+      await page.waitForURL(origin + path);
+      assert.equal(page.url(), origin + path);
+      await page.goBack();
+      assert.equal(page.url(), origin + path + '#signtext-2');
+    }
+    await page.close();
+  }
+});
+
+test('Arabic literature reads down then right and keeps a textual passage when rendering fails', async t => {
+  const sign = 'M520x520S10000490x490';
+  const { rows: [book] } = await owner.query(`INSERT INTO collections(name,kind,icon,language,country,public_level,published)
+    VALUES ('Stories','literature','📚','ASL','US',1,true) RETURNING id`);
+  const { rows: [story] } = await owner.query(`INSERT INTO entries(collection_id,signtext,attribution)
+    VALUES ($1,$2,$3) RETURNING id`, [book.id, Array(32).fill(sign).join(' '), 'Storyteller'.repeat(20)]);
+  const url = origin + '/ar/collections/' + book.id + '/entries/' + story.id;
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ javaScriptEnabled: false, viewport: { width: 390, height: 844 } });
+  await page.goto(url);
+  assert.equal(await page.getByRole('link', { name: 'SignMaker' }).count(), 0);
+  assert.equal(await page.getByRole('link', { name: 'SignText' }).count(), 1);
+  const passage = page.getByRole('region', { name: 'مقطع' });
+  assert.ok(await passage.evaluate(node => getComputedStyle(node).direction === 'ltr' && node.scrollLeft === 0 &&
+    node.scrollWidth > node.clientWidth && document.documentElement.scrollWidth <= innerWidth));
+  const svg = await (await fetch(url + '/signtext.svg')).text();
+  assert.match(svg, /<svg x="0" .*?translate\(60,20\).*?translate\(60,510\).*?<svg x="140" .*?translate\(60,20\)/s);
+  const large = Array(40).fill('M749x749S10000250x250').join(' ');
+  await owner.query('UPDATE entries SET signtext=$1 WHERE id=$2', [large, story.id]);
+  const failed = await fetch(url + '/signtext.svg');
+  assert.equal(failed.status, 503);
+  assert.match(await failed.text(), /الصورة غير متوفرة/);
+  await page.reload();
+  assert.equal(await page.locator('[name=value]').inputValue(), large);
+  assert.ok(await passage.getByRole('img', { name: /مقطع · M749/ }).isVisible());
+  await owner.query('UPDATE entries SET deleted_at=now() WHERE id=$1', [story.id]);
+  for (const suffix of ['', '/signtext.svg', '/signtext.png']) {
+    const missing = await fetch(url + suffix);
+    assert.equal(missing.status, 404);
+    assert.doesNotMatch(await missing.text(), /Storyteller|M749/);
   }
 });

@@ -1,27 +1,63 @@
 {% extends "layout.njk" %}
 {% from "tool-links.njk" import toolAnchor with context %}
-{% block title %}{{ entry.terms[0] or t.entry }}{% endblock %}
+{% block title %}{{ terms[0].term or t.entry }}{% endblock %}
 {% block content %}
-<a href="{{ root }}">{{ t.entries }}</a>
-<article>
-  <h1><bdi>{{ entry.terms | join(" · ") or t.entry }}</bdi></h1>
-  <nav>
-    <a rel="bookmark" href="{{ destination }}">{{ t.share }}</a>
-    {% if entry.level >= levels.edit %}<a href="{{ links.edit(cid, entry.id) }}">{{ t.editEntry }}</a>{% endif %}
-    {% if entry.level >= levels.manage %}<a href="{{ links.delete(cid, entry.id) }}">{{ t.deleteEntry }}</a>{% endif %}
-  </nav>
+<a href="{{ root }}">{{ t.entries }} · <bdi>{{ entry.collection_name }}</bdi></a>
+<article class="entry">
+  <div class="split">
+    <div>
+      {% for field in ["sign", "signtext"] %}
+      {% if entry[field] %}
+      {% set url = destination + "/" + field %}
+      <div class="writing">
+        <div dir="ltr" class="surface" tabindex="0" role="region" aria-label="{{ t[field] }}">
+          <img class="{{ field }}" src="{{ url }}.svg" alt="{{ t[field] }} · {{ entry[field] }}">
+        </div>
+        <button popovertarget="zoom-{{ field }}">{{ t.enlarge }} {{ t[field] }}</button>
+        <div popover id="zoom-{{ field }}" role="dialog" aria-label="{{ t[field] }}">
+          <button autofocus popovertarget="zoom-{{ field }}" popovertargetaction="hide">{{ t.close }}</button>
+          <div dir="ltr"><img src="{{ url }}.svg" alt="{{ t[field] }} · {{ entry[field] }}"></div>
+        </div>
+        <nav aria-label="{{ t[field] }}">
+          {% for tool in tools %}{% if tool.field == field %}{{ toolAnchor(root, tool, entry.id) }}{% endif %}{% endfor %}
+          <a href="{{ url }}.svg" download>SVG</a>
+          <a href="{{ url }}.png" download>PNG</a>
+        </nav>
+      </div>
+      {% endif %}
+      {% endfor %}
+    </div>
+    <div class="meaning">
+      <h1>{% for item in terms -%}
+        {% if not loop.first %} · {% endif %}<bdi{% if item.tag %} lang="{{ item.tag }}"{% endif %}>{{ item.term }}</bdi>
+      {%- else %}{{ t.entry }}{% endfor %}</h1>
+      {% if entry.text %}<p dir="auto">{{ entry.text }}</p>{% endif %}
+      {% if entry.attribution %}<p>{{ t.attribution }} · <bdi>{{ entry.attribution }}</bdi></p>{% endif %}
+      <nav>
+        <a rel="bookmark" href="{{ destination }}">{{ t.share }}</a>
+        {% if entry.level >= levels.edit %}<a href="{{ links.edit(cid, entry.id) }}">{{ t.editEntry }}</a>{% endif %}
+        {% if entry.level >= levels.manage %}<a href="{{ links.delete(cid, entry.id) }}">{{ t.deleteEntry }}</a>{% endif %}
+      </nav>
+      <dl>
+        <dt>{{ t.language }}</dt><dd><bdi>{{ entry.language }}</bdi></dd>
+        {% if termLanguages.length %}
+        <dt>{{ t.spoken }}</dt><dd>{{ termLanguages | join(" · ") }}</dd>
+        {% endif %}
+        {% if entry.detail %}<dt>{{ t.notes }}</dt><dd dir="auto">{{ entry.detail }}</dd>{% endif %}
+        {% if entry.source %}<dt>{{ t.source }}</dt><dd dir="auto">{{ entry.source }}</dd>{% endif %}
+        {% for key in ["created_at", "updated_at"] %}
+        <dt>{{ t[key] }}</dt><dd><time dir="ltr">{{ entry[key].toISOString() }}</time></dd>
+        {% endfor %}
+      </dl>
+    </div>
+  </div>
+  {% if media %}{% include "media.njk" %}{% endif %}
   {% for field in ["sign", "signtext"] %}
     {% if entry[field] %}
     {% set active = result and result.field == field %}
     <section id="{{ field }}">
       <h2>{{ t[field] }}</h2>
-      {% set url = destination + "/" + field %}
-      <img src="{{ url }}.svg" alt="{{ t[field] }} · {{ entry[field] }}">
       <p dir="ltr">{% for token in entry[field].split(" ") %}<span id="{{ field }}-{{ loop.index }}">{{ token }}</span>{% if not loop.last %} {% endif %}{% endfor %}</p>
-      <p>{% for tool in tools %}{% if tool.field == field %}
-        {{ toolAnchor(root, tool, entry.id) }} ·
-      {% endif %}{% endfor %}
-      <a href="{{ url }}.svg">SVG</a> · <a href="{{ url }}.png">PNG</a></p>
       <form method="post" action="{{ destination }}/preview#input-{{ field }}">
         <input type="hidden" name="field" value="{{ field }}">
         <label>{{ t.encoding }}
@@ -44,15 +80,6 @@
     </section>
     {% endif %}
   {% endfor %}
-  {% if media %}{% include "media.njk" %}{% endif %}
-  <dl>
-    {% for key in ["text", "source", "detail", "attribution"] %}
-      {% if entry[key] %}<dt>{{ t[key] }}</dt><dd dir="auto">{{ entry[key] }}</dd>{% endif %}
-    {% endfor %}
-    {% for key in ["created_at", "updated_at"] %}
-      <dt>{{ t[key] }}</dt><dd><time dir="ltr">{{ entry[key].toISOString() }}</time></dd>
-    {% endfor %}
-  </dl>
 </article>
 {% include "compose.njk" %}
 {% endblock %}

@@ -23,3 +23,9 @@
 Exercise browse and media requests for both kinds, failed rendering, hidden and deleted Entries. Verify share links, reading order in Arabic, video seeking and safe attribution.
 
 Use synthetic data only and isolate all test services. Check the localized flow in Playwright Chromium with JavaScript off and on, including pt-BR and RTL Arabic at phone, tablet and desktop sizes. Verify keyboard focus and readable feedback. Follow the [spec testing decisions](../spec.md#testing-decisions) and record the ticket check against the starting commit.
+
+## Verification evidence
+
+- The session log reports Codex model `gpt-6.3-astra`. The starting commit was `29e1534c686db05ec6311368f8d60b804042c809`.
+- `test/browse.test.js` covers ordinary and imported Entries, field-specific tools, ordered terms, languages, escaped credit, private identifiers, dates, previews, hidden and deleted Entries, SVG and PNG, and text recovery after failed rendering. Chromium checks Split positioning, zoom, Escape and focus return, canonical sharing, Back and position anchors in English, pt-BR and Arabic at 390 × 844, 768 × 1024 and 1440 × 900 with JavaScript off and on. A wide Arabic passage checks downward then rightward columns.
+- `test/media.test.js` checks image links, attachment actions, named video controls, private byte ranges, public nginx seeking and revoked access. The targeted browse and media run passed 51 tests.

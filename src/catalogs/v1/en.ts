@@ -90,6 +90,7 @@ export default {
   saving: 'Saving…', autosaveFailed: 'Autosave stopped. Copy any unsaved changes and reopen the draft in a new tab.',
   recovered: 'Recovered work', restore: 'Use this version',
   restoreHelp: 'Compare this copy with your draft. Using it replaces the draft without publishing.',
+  enlarge: 'Enlarge', close: 'Close', notes: 'Notes',
   share: 'Share Entry', publish: 'Publish', unsaved: 'Unsaved changes',
   drafts: 'My drafts', newEntry: 'New Entry', editEntry: 'Edit Entry', terms: 'Terms (one per line)',
   cancel: 'Cancel', saveDraft: 'Save draft', saved: 'Draft saved', resume: 'Resume draft',

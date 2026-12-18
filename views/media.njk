@@ -15,7 +15,7 @@
   {% set attachment = actions.file(file.id) %}
   {% set url = file.url or attachment.url %}
   <figure>
-    {% if file.video %}<video controls preload="metadata" src="{{ url }}"></video>
+    {% if file.video %}<video controls aria-label="{{ file.filename }}" preload="metadata" src="{{ url }}"></video>
     {% else %}<img src="{{ url }}" alt="{{ file.filename }}">{% endif %}
     <figcaption><a href="{{ url }}"><bdi>{{ file.filename }}</bdi></a></figcaption>
     {% if csrf and entry.level >= levels.edit %}

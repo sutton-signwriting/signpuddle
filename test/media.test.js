@@ -108,6 +108,7 @@ test('private video supports HEAD and single byte ranges without disclosing size
   const bytes = sample('mp4');
   assert.equal((await upload(bytes, 'movie.mp4', 'video/mp4')).status, 303);
   const path = await link();
+  assert.match(await (await get(entry)).text(), /<video[^>]*controls[^>]*aria-label="movie.mp4"/);
   const head = await get(path, { method: 'HEAD' });
   assert.equal(head.headers.get('content-length'), String(bytes.length));
   assert.equal(head.headers.get('accept-ranges'), 'bytes');
@@ -304,6 +305,7 @@ for (const javaScriptEnabled of [false, true]) test('a writer manages images wit
     await action.click();
     assert.equal(await page.locator('figure img').getAttribute('alt'), name);
     assert.equal(await page.locator('figure img').evaluate(img => img.naturalWidth), 16);
+    assert.equal(await page.getByRole("link", { name, exact: true }).getAttribute("href"), await link());
   };
   await submit('Attach file', 'test.png');
   await submit('Replace file', 'second.png');

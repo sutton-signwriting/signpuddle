@@ -184,3 +184,28 @@ dialog [role=alert] { color: #912f20; }
 .picture { display: flex; align-items: center; justify-content: center; min-height: 9rem; gap: .5rem; margin-bottom: .75rem; }
 .picture img { min-width: 0; max-width: 100%; max-height: 22rem; object-fit: contain; color: var(--ink); font: 1rem monospace; }
 .picture .sign { width: 5rem; height: 7rem; }
+
+.entry { border: 0; padding: 0; }
+.split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(1rem, 4vw, 4rem); }
+.meaning h1 { margin: 0 0 1rem; line-height: 1.2; }
+.meaning p { white-space: pre-wrap; font-size: 1.125rem; }
+.meaning dl { border-top: 1px solid #dcd9ee; padding-top: 1rem; }
+.entry nav { margin-top: .75rem; gap: .75rem; }
+.entry a { display: inline-flex; align-items: center; min-height: 44px; }
+.entry [rel="bookmark"] { background: var(--accent); color: white; padding-inline: 1rem; border-radius: .6rem; text-decoration: none; }
+.writing { text-align: center; }
+.writing + .writing { margin-top: 2rem; }
+.writing nav { justify-content: center; }
+.writing > button { margin: auto; color: var(--accent); background: white; font-weight: 700; }
+.surface { padding-block: 1rem; overflow: auto; background: white; }
+.surface img { margin: auto; max-height: none; }
+.surface .sign { width: 9rem; max-height: 14rem; object-fit: contain; }
+.surface .signtext { max-width: none; }
+.writing [popover] { max-width: 85vw; max-height: 80vh; padding: 1rem; border: 0; border-radius: 1rem; }
+.writing [popover]::backdrop { background: #211e42aa; }
+.writing [popover] button { position: sticky; inset-block-start: 0; inset-inline-start: 0; }
+.writing [popover] img { zoom: 3; max-height: none; max-width: none; min-width: 6rem; margin: auto; }
+.entry figure { margin-inline: 0; }
+@media (max-width: 40rem) {
+  .split { grid-template-columns: minmax(0, 1fr); }
+}

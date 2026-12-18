@@ -233,10 +233,16 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       if (cid && eid) {
         const entry = await findEntry(db, cid, eid, principal?.id);
         if (!entry) return missing(t.noEntry);
+        const names = new Intl.DisplayNames(locale, { type: 'language' });
+        const terms = entry.terms.map(({ term, language }) => {
+          const tag = termLanguage(language);
+          return { term, tag, label: tag && names.of(tag) };
+        });
         const previewResult = req.method === 'POST' ? preview(req.body) : null;
         res.status(previewResult?.invalid ? 422 : 200).send(await entryPage(entry, previewResult, {
           csrf: sessions?.csrfToken(req), media: media && await attachments(db, cid, eid, principal?.id),
-          ...context, cid, levels, signIn, root, destination, switches: switches(),
+          termLanguages: [...new Set(terms.map(item => item.label).filter(Boolean))],
+          ...context, terms, cid, levels, signIn, root, destination, switches: switches(),
         }));
         return;
       }
