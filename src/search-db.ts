@@ -16,3 +16,12 @@ export async function searchSnapshot<T>(db: Pool, read: (client: PoolClient) => 
     client.release();
   }
 }
+
+export type SearchItem = { id: string; terms: string[]; sign: string | null; signtext: string | null };
+
+// Attach writing only to the page of authorized hits, preserving matching terms and rank.
+export function searchItems(source: 'matches' | 'filtered', offset: string) {
+  return `SELECT page.id, page.terms, e.sign, e.signtext FROM (
+    SELECT id, terms, rank FROM ${source} ORDER BY rank, id LIMIT ${pageSize} OFFSET ${offset}
+  ) page JOIN readable e ON e.id=page.id AND e.collection_id=$2 ORDER BY page.rank, page.id`;
+}

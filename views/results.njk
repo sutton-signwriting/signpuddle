@@ -1,0 +1,44 @@
+{% macro terms(row) -%}
+  {% for term in row.terms -%}
+    {% if not loop.first %} · {% endif %}<bdi{% if term.tag %} lang="{{ term.tag }}"{% endif %}>{{ term.term }}</bdi>
+  {%- else %}{{ t.entry }}{% endfor %}
+{%- endmacro %}
+{% macro picture(row) %}
+  {% for field in ['sign', 'signtext'] %}
+    {% if row[field] %}<img class="{{ field }}" loading="lazy" src="{{ entryUrl(row.id) }}/{{ field }}.svg" alt="{{ t[field] }} · {{ row[field] }}">{% endif %}
+  {% endfor %}
+{% endmacro %}
+<nav id="results" class="layouts" aria-label="{{ t.readingLayout }}">
+  {% for option in layouts %}
+  <a href="{{ option.href }}"{% if layout == option.name %} aria-current="page"{% endif %}>{{ t[option.name] }}</a>
+  {% endfor %}
+</nav>
+<div class="results{% if layout != 'cards' %} {{ layout }}{% endif %}">
+  <ul class="grid cards">
+    {% for row in cards %}
+    <li id="card-{{ row.id }}">
+      <a class="open" id="open-{{ row.id }}" href="{{ openEntry(row.id) }}">
+        <span class="picture" dir="ltr">{{ picture(row) }}</span>
+        <span>{{ terms(row) }}</span>
+      </a>
+      {% if row.fallback %}<p>{{ t.noTerm }} <bdi>{{ row.fallback }}</bdi></p>{% endif %}
+      {% if row.positions %}
+      <div>{% for hit in row.positions %}
+        {% set anchor = hit.field + "-" + hit.position %}
+        <a id="{{ anchor }}-{{ row.id }}" href="{{ openEntry(row.id, anchor) }}">{{ t[hit.field] }} {{ hit.position }}</a>
+      {% endfor %}</div>
+      {% endif %}
+      <a href="{{ select(row.id) }}"{% if row.id == selection or row.id == preview.id %} aria-current="true"{% if selection %} autofocus{% endif %}{% endif %}>{{ t.selectEntry }}</a>
+    </li>
+    {% endfor %}
+  </ul>
+  {% if preview %}
+  <aside id="preview" tabindex="-1" aria-label="{{ t.preview }}">
+    <a href="#card-{{ preview.id }}">{{ t.returnResults }}</a>
+    <h3>{{ terms(preview) }}</h3>
+    <div class="surface" dir="ltr" tabindex="0" role="region" aria-label="{{ t.preview }}">{{ picture(preview) }}</div>
+    <a class="primary" id="read-{{ preview.id }}" href="{{ openEntry(preview.id) }}">{{ t.openEntry }}</a>
+  </aside>
+  {% endif %}
+</div>
+<script defer src="/assets/reading.js"></script>

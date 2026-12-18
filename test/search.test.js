@@ -33,13 +33,13 @@ test('a reader can search by exact term without JavaScript and share the localiz
   await page.getByLabel('Word').fill('  FLOWER ');
   await page.getByLabel('Match').selectOption('exact');
   await page.getByRole('button', { name: 'Search' }).click();
-  assert.equal(await page.locator('main li').innerText(), 'Flower');
+  assert.equal(await page.locator('main li a.open').innerText(), 'Flower');
   await page.locator('[hreflang="pt-BR"]').click();
   await page.reload();
   assert.match(await page.locator('h1').innerText(), /Pesquisar por palavra/);
   assert.equal(await page.getByLabel('Palavra').inputValue(), '  FLOWER ');
-  await page.locator('main li a').click();
-  assert.match(page.url(), /entries\/10000000-0000-4000-8000-000000000001$/);
+  await page.locator('main li a.open').click();
+  assert.match(new URL(page.url()).pathname, /entries\/10000000-0000-4000-8000-000000000001$/);
 });
 
 test('literal matches agree with a reference scan across modes and pages', async t => {
@@ -72,7 +72,7 @@ test('literal matches agree with a reference scan across modes and pages', async
     do {
       await page.goto(origin + url);
       assert.equal(await page.locator('h2').innerText(), 'Entries (' + expected.length + ')');
-      const links = page.locator('main li a');
+      const links = page.locator('main li a.open');
       assert.ok(await links.count() <= 12);
       if (!actual.length) assert.equal(await links.first().innerText(), spelling + ' · ' + q);
       assert.doesNotMatch(await page.locator('main').innerText(), /unrelated|outside|deleted/);
@@ -176,7 +176,7 @@ test('indexed FSW queries agree with a per-sign scan of passages', async () => {
     const response = await fetch(origin + ocean + '/search?type=query&q=' + q);
     assert.equal(response.status, 200, q);
     const html = await response.text();
-    assert.deepEqual([...html.matchAll(/entries\/([\da-f-]+#signtext-\d+)/g)].map(m => m[1]), expected.sort(), q);
+    assert.deepEqual([...html.matchAll(/entries\/([\da-f-]+)\?[^"]+(#signtext-\d+)/g)].map(m => m[1] + m[2]), expected.sort(), q);
     assert.ok(html.includes('Entries (' + new Set(expected.map(hit => hit.split('#')[0])).size + ')'));
   }
 });
@@ -230,7 +230,7 @@ test('search follows committed edits, reindexing, visibility changes and tombsto
   const lookup = async q => {
     const response = await fetch(origin + collection + '/search?type=query&q=' + q);
     assert.equal(response.status, 200);
-    return (await response.text()).includes(id + '#sign-1');
+    return (await response.text()).includes('id="sign-1-' + id + '"');
   };
   const old = 'QS10000460x460V0';
   const current = 'QS10011460x460V0';
@@ -345,7 +345,7 @@ test('drill from group to rotation and remove constraints without JavaScript', a
   await choose('S100', 3);
   await choose('0', 2);
   await choose('0', 2);
-  assert.equal(await page.locator('main li').innerText(), 'Flor · Flower');
+  assert.equal(await page.locator('main li a.open').innerText(), 'Flor · Flower');
   await follow('Remove Rotation');
   assert.equal(await page.locator('tbody tr').count(), 1);
   await follow('ISWA group G100');
@@ -393,4 +393,20 @@ test('unprefixed searches redirect to canonical forms and results in the negotia
     assert.equal(response.status, 302);
     assert.equal(response.headers.get('location'), '/pt-BR' + path + suffix);
   }
+});
+
+test('search previews belong to the active result set and restore the matched position', async () => {
+  const eid = '10000000-0000-4000-8000-000000000001';
+  const query = '?type=symbol&q=100&layout=reader&selected=' + eid;
+  const path = origin + collection + '/search';
+  const headers = { 'x-forwarded-for': '192.0.2.71' };
+  const response = await fetch(path + query, { headers });
+  const html = await response.text();
+  assert.ok(html.includes('/entries/' + eid + '/signtext.svg'));
+  const href = html.match(/href="([^"]+#signtext-2)"/)[1].replaceAll('&amp;', '&');
+  const detail = await (await fetch(origin + href)).text();
+  assert.ok(detail.includes('/search' + query.replaceAll('&', '&amp;') + '#card-' + eid));
+  const missing = await fetch(path + '?q=absent&layout=reader&selected=' + eid, { headers });
+  assert.equal(missing.status, 404);
+  assert.ok(!(await missing.text()).includes(eid));
 });

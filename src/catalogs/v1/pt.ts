@@ -126,6 +126,8 @@ export default {
   spoken: 'Idioma dos termos',
   showTerms: 'Mostrar termos',
   noTerm: 'Sem termo em',
+  readingLayout: 'Modo de leitura', cards: 'Cartões', reader: 'Leitor', columns: 'Colunas',
+  openEntry: 'Abrir entrada', returnResults: 'Voltar aos resultados',
   selectEntry: 'Selecionar entrada',
   emptyCollection: 'Ainda não há entradas.',
   switchCollection: 'Mudar de coleção',

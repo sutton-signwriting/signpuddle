@@ -35,8 +35,22 @@ export function signInLink(path: string) {
   return '/auth/sign-in?returnTo=' + encodeURIComponent(path);
 }
 
+export const layouts = ['cards', 'reader', 'columns'] as const;
+const readingKeys = ['spoken', 'selected', 'page', 'layout'];
+const searchKeys = [...signParams, ...frequencyParams, ...readingKeys];
+
+function readingOptions(params: Record<string, unknown>) {
+  const layout = layouts.find(name => name === params.layout) ?? 'cards';
+  const spoken = termLanguage(params.spoken);
+  const selection = typeof params.selected === 'string' && isUuid(params.selected)
+    ? params.selected.toLowerCase() : undefined;
+  const invalid = (params.layout !== undefined && params.layout !== layout)
+    || (params.spoken !== undefined && !spoken) || (params.selected !== undefined && !selection);
+  return { layout, spoken, selection, invalid };
+}
+
 function browseKeys(cid?: string, eid?: string) {
-  return eid ? [] : cid ? ['spoken', 'selected', 'page'] : [...fields, 'page'];
+  return eid ? [] : cid ? readingKeys : [...fields, 'page'];
 }
 
 export function termLanguage(value: unknown) {
@@ -54,16 +68,14 @@ type BrowseRequest = { cid?: string; eid?: string; params?: Record<string, unkno
 export function browsePage({ cid, eid, params = {} }: BrowseRequest) {
   const selected = Object.fromEntries(browseKeys(cid, eid).map(key => [key, params[key]]));
   const state = parseBrowseQuery(selected);
-  const spoken = termLanguage(selected.spoken);
-  const selection = typeof selected.selected === 'string' && isUuid(selected.selected)
-    ? selected.selected.toLowerCase() : undefined;
-  if ((selected.spoken !== undefined && !spoken) || (selected.selected !== undefined && !selection)) state.invalid = true;
+  const { spoken, selection, layout, invalid } = readingOptions(selected);
+  if (invalid) state.invalid = true;
   const resource = (id: string) => isUuid(id) ? id : 'missing';
   const root = cid ? '/collections/' + resource(cid) : '/';
   function path(page = state.page, entry = page === state.page ? selection : undefined) {
-    return eid ? root + '/entries/' + resource(eid) : root + browseQuery(state.filters, page, spoken, entry);
+    return eid ? root + '/entries/' + resource(eid) : root + browseQuery(state.filters, page, spoken, entry, layout);
   }
-  return { ...state, spoken, selection, root, path };
+  return { ...state, spoken, selection, layout, root, path };
 }
 
 export const browseLanguage = /^[^\\\p{Cc}]{1,100}$/u;
@@ -88,11 +100,12 @@ function parseBrowseQuery(params: Record<string, unknown>) {
   return { filters, page: invalid ? 1 : Number(page), invalid };
 }
 
-function browseQuery(filters: Filters, page: number, spoken?: string, entry?: string) {
+function browseQuery(filters: Filters, page: number, spoken?: string, entry?: string, layout?: string) {
   const params = new URLSearchParams(filters);
   if (spoken) params.set('spoken', spoken);
   if (entry) params.set('selected', entry);
   if (page > 1) params.set('page', String(page));
+  if (layout && layout !== 'cards') params.set('layout', layout);
   return params.size ? '?' + params : '';
 }
 
@@ -159,7 +172,9 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
   const unexpected = signParams.some(key => params[key] !== undefined && !allowed.includes(key));
   const paging = parseBrowseQuery({ page: params.page });
   const state = frequencyQuery(params, search.submitted);
-  const invalid = unexpected || paging.invalid || search.invalid || state.invalid;
+  const reading = readingOptions(params);
+  const invalid = reading.invalid || (!!reading.spoken && !search.submitted) || (!!reading.selection && (!search.submitted || (!!state.level && !state.focus)))
+    || unexpected || paging.invalid || search.invalid || state.invalid;
   const { level, focus, returnPage } = state;
   // Switching the form back to exact can still submit checked structural options.
   const ignored = search.type === 'sign' && search.mode === 'exact' ? search.flags : [];
@@ -171,7 +186,8 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
     if (search.type === 'word' && search.submitted) criteria.set('mode', search.mode);
   }
   function link(page: number, view?: typeof level, selection?: string) {
-    if (!criteria.size) return base;
+
+    if (invalid) return base;
     const values = new URLSearchParams(criteria);
     if (page > 1) values.set('page', String(page));
     if (view) {
@@ -179,7 +195,9 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
       values.set('returnPage', String(level ? returnPage : paging.page));
       if (selection) values.set('focus', selection);
     }
-    return base + '?' + values;
+    if (reading.layout !== 'cards') values.set('layout', reading.layout);
+    if (reading.spoken) values.set('spoken', reading.spoken);
+    return values.size ? base + '?' + values : base;
   }
   const selection = (part: string, key: string) => part + '.' + key;
   const select = (part: string, key: string) => link(1, level, selection(part, key));
@@ -189,7 +207,10 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
     group: link(1, 'group'), base: link(1, 'base'), symbol: link(1, 'symbol'),
     clear: level && link(1, level), remove: crumbs.at(-2)?.href,
   };
-  const query = (page = paging.page) => link(page, level, focus && selection(focus.part, focus.key));
+  const query = (page = paging.page) => {
+    const path = link(page, level, focus && selection(focus.part, focus.key));
+    return !invalid && page === paging.page && reading.selection ? path + '&selected=' + reading.selection : path;
+  };
   return { ...search, frequency, query, invalid, ignored };
 }
 
@@ -230,10 +251,35 @@ export function missingPageQuery(path: string, tool?: ReturnType<typeof toolPage
   return /[<>]/.test(query.get('q') ?? '') ? new URLSearchParams() : query;
 }
 
+// A Split Entry carries flat result options. Its own path supplies both IDs.
+export function splitContext(cid: string, eid: string, params: Record<string, unknown>) {
+  const { from, hit, ...options } = params;
+  if (from !== 'search' && from !== 'browse') return;
+  const keys = from === 'search' ? searchKeys : readingKeys;
+  if (Object.keys(options).some(key => key === 'selected' || !keys.includes(key))) return;
+  if (hit !== undefined && (from !== 'search' || !options.type || typeof hit !== 'string'
+    || !/^sign(text)?-[1-9]\d{0,3}$/.test(hit))) return;
+  const selected = { ...options, selected: eid };
+  const results = from === 'search' ? searchPage(cid, selected) : browsePage({ cid, params: selected });
+  if (results.invalid || ('ignored' in results && results.ignored.some(key => key in options))) return;
+  const back = results.path();
+  return { back, hit, path: splitPath(browsePage({ cid, eid }).path(), back, hit) };
+}
+
+export function splitPath(entry: string, results: string, hit?: string) {
+  const [path, query] = results.split('?');
+  const values = new URLSearchParams({ from: path.endsWith('/search') ? 'search' : 'browse' });
+  for (const [key, value] of new URLSearchParams(query)) {
+    if (key !== 'selected') values.set(key, value);
+  }
+  if (hit) values.set('hit', hit);
+  return entry + '?' + values;
+}
+
 export function destination(value: unknown, intent: Intent = 'sign-in'): Destination | undefined {
   if (value === undefined) value = intent === 'sign-in' ? '/' : '/auth/session';
   if (value === '/auth/session' && intent !== 'sign-in') return { locale: undefined, path: value };
-  if (typeof value !== 'string' || value.length > 2560 || /[\\#\s\p{Cc}]/u.test(value)) return;
+  if (typeof value !== 'string' || value.length > 4608 || /[\\#\s\p{Cc}]/u.test(value)) return;
   const [rawPath, query, extra] = value.split('?');
   if (extra !== undefined || (query !== undefined && query.split('&').some(pair => !/^[^=]+=[^=]*$/.test(pair)))) return;
   const locale = supportedLocale(/^\/([^/]+)\//.exec(rawPath)?.[1]);
@@ -252,13 +298,14 @@ export function destination(value: unknown, intent: Intent = 'sign-in'): Destina
   }
   const search = /^\/collections\/([^/]+)\/search$/.exec(route);
   // Percent encoding can expand a 256-unit search term to 2304 bytes.
-  if (search ? !isUuid(search[1]) : value.length > 2048) return;
+  if (search && !isUuid(search[1])) return;
   const detail = /^\/collections\/([^/]+)(?:\/entries\/([^/]+))?$/.exec(route);
   const cid = detail?.[1];
   const eid = detail?.[2];
   if (!search && route !== '/' && (!cid || !isUuid(cid) || (eid && !isUuid(eid)))) return;
 
-  const allowed = new Set<string>(search ? [...signParams, ...frequencyParams, 'page']
+  if (!search && !eid && value.length > 2048) return;
+  const allowed = new Set<string>(search ? searchKeys : eid ? ['from', 'hit', ...searchKeys]
     : browseKeys(cid, eid));
   // URLSearchParams silently replaces malformed UTF-8 and accepts stray percent signs.
   if (query) {
@@ -269,6 +316,11 @@ export function destination(value: unknown, intent: Intent = 'sign-in'): Destina
     if (!allowed.delete(key) || unsafeReturnValue(key, data)) return;
   }
   const values = Object.fromEntries(params);
+  if (cid && eid && query) {
+    const split = splitContext(cid, eid, values);
+    if (!split) return;
+    return { locale, path: locale ? localized(locale, split.path) : split.path };
+  }
   if (search) {
     const parsed = searchPage(search[1], values, locale);
     if (parsed.invalid || parsed.ignored.some(key => params.has(key))) return;

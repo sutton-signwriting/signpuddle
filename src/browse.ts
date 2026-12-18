@@ -10,7 +10,7 @@ import { searchWords } from './word-search.js';
 import { levels } from './policy.js';
 import {
   tools, toolPage, toolLink, signText, termLanguage, browseLanguage, browsePage, supportedLocale, localized, switchLocale,
-  missingPageQuery, signInLink, searchPage, searchForm, newEntryForm, pageContext,
+  layouts, splitContext, splitPath, missingPageQuery, signInLink, searchPage, searchForm, newEntryForm, pageContext,
 } from './browse-paths.js';
 import type { Challenge } from './auth.js';
 import { AuthorizationRequired, type SessionStore } from './session-store.js';
@@ -112,7 +112,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       if (transfer.invalid) search.invalid = true;
       else search.q = transfer.fsw;
     }
-    if (search?.invalid || invalid) {
+    const split = cid && eid && req.query.from !== undefined ? splitContext(cid, eid, req.query) : undefined;
+    if (search?.invalid || invalid || (eid && req.query.from !== undefined && !split)) {
       const message = !search ? t.invalid : search.frequency.invalid ? t.invalidFrequency
         : search.type === 'word' ? t.invalidWord : t.invalidSearch;
       const recovery = cid && !eid && !search && !req.params.tool
@@ -127,7 +128,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     if (req.params.tool && !pageTool) return next();
     const translating = pageTool?.tool.kind === 'translation';
     const entryUrl = (id: string, collection = cid) => collection && context.links.entry(collection, id);
-    const destination = search?.path() ?? pageTool?.path ?? localized(locale, browse.path());
+    const destination = search?.path() ?? pageTool?.path ?? localized(locale, split?.path ?? browse.path());
     const switchTo = cid && locales.find(tag => tag === req.query.switch);
     if (!prefix || switchTo) {
       const path = pageTool?.switchPath ?? destination;
@@ -139,8 +140,25 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     const signIn = signInFor(destination);
     const switches = (path = destination) => locales.map(tag => ({
       tag, name: languages[tag],
-      href: switchLocale({ locale, path }, tag),
+      href: switchLocale({ locale, path }, tag) + (split?.hit ? '#' + split.hit : ''),
     }));
+    const reading = (rows: { id: string }[]) => {
+      const current = rows.find(row => row.id === browse.selection);
+      const preview = browse.layout === 'reader' ? current ?? rows[0] : undefined;
+      function resultLink(layout: typeof layouts[number], selected?: string) {
+        const params = { ...req.query, layout, selected };
+        const path = search && cid ? searchPage(cid, params, locale).path()
+          : localized(locale, browsePage({ cid, params }).path());
+        return path + (selected ? layout === 'reader' ? '#preview' : '#card-' + selected : '#results');
+      }
+      return {
+        preview, layout: browse.layout, selection: browse.selection,
+        layouts: layouts.map(name => ({ name, href: resultLink(name, browse.selection) })),
+        select: (id: string) => resultLink(browse.layout, id),
+        openEntry: (id: string, hit?: string) => splitPath(context.links.entry(cid!, id), destination, hit)
+          + (hit ? '#' + hit : ''),
+      };
+    };
     const missing = (message = t.missing) => {
       // Keep validated options in relative links without echoing the resource path.
       const query = missingPageQuery(destination, pageTool);
@@ -223,7 +241,10 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
           ? await searchWords(db, cid, search, page, principal?.id)
           : await searchSigns(db, cid, search, page, principal?.id);
         if (!result) return missing();
+        if (browse.selection && !result.items?.some(row => row.id === browse.selection)) return missing(t.noEntry);
+        const cards = result.items?.map(row => ({ ...row, terms: row.terms.map(term => ({ term })) }));
         res.send(templates.render('search.njk', {
+          ...reading(cards ?? []), cards, spoken: browse.spoken,
           ...context, search, result, root, entryUrl, signIn, switches: switches(),
           previous: page > 1 ? search.path(page - 1) : null,
           next: result.hasNext ? search.path(page + 1) : null,
@@ -242,7 +263,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         res.status(previewResult?.invalid ? 422 : 200).send(await entryPage(entry, previewResult, {
           csrf: sessions?.csrfToken(req), media: media && await attachments(db, cid, eid, principal?.id),
           termLanguages: [...new Set(terms.map(item => item.label).filter(Boolean))],
-          ...context, terms, cid, levels, signIn, root, destination, switches: switches(),
+          ...context, terms, cid, levels, signIn, root, destination: entryUrl(eid), switches: switches(),
+          back: split && localized(locale, split.back) + '#card-' + entry.id, hit: split?.hit,
         }));
         return;
       }
@@ -278,8 +300,6 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       return {
         ...row, terms: matches.length ? [...matches, ...terms.filter(term => term.tag !== preferred)] : terms,
         fallback: preferred && !matches.length ? names.of(preferred) : null,
-        current: row.id === browse.selection,
-        select: localized(locale, browse.path(page, row.id)) + '#card-' + row.id,
       };
     });
     const items = result.items.map(item => ({
@@ -303,7 +323,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       choices: detail?.choices.map(choice => ({
         ...choice, href: localized(locale, browsePage({ cid: choice.id, params: { spoken: browse.spoken } }).path()),
       })),
-      cards, preferred, selection: browse.selection, page,
+      ...reading(cards ?? []), cards, preferred, page,
       unavailableLanguage: preferred && !tags.has(preferred) ? names.of(preferred) : null,
       languages: Array.from(tags, tag => ({ tag, label: names.of(tag) })),
       entryUrl, items, cid, canCreate, levels, controls, downloads: collectionDownloads, media, total: listing?.total,

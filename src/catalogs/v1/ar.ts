@@ -126,6 +126,8 @@ export default {
   spoken: 'لغة المصطلحات',
   showTerms: 'عرض المصطلحات',
   noTerm: 'لا يوجد مصطلح باللغة',
+  readingLayout: 'طريقة القراءة', cards: 'بطاقات', reader: 'قارئ', columns: 'أعمدة',
+  openEntry: 'فتح المدخل', returnResults: 'العودة إلى النتائج',
   selectEntry: 'تحديد المدخل',
   emptyCollection: 'لا توجد مدخلات بعد.',
   switchCollection: 'تبديل المجموعة',

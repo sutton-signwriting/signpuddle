@@ -111,10 +111,10 @@ test('visitors filter and switch interface locale without JavaScript', async (t)
   assert.match(await page.locator('article').innerText(), /Libras/);
   await page.locator('li a').first().click();
   const arabic = entry.replace('/en/', '/ar/');
-  assert.equal(page.url(), origin + arabic);
+  assert.equal(page.url(), origin + arabic + '?from=browse');
   assert.equal(await page.locator('[rel=bookmark]').getAttribute('href'), arabic);
   assert.equal(await page.locator('#sign form').getAttribute('action'), arabic + '/preview#input-sign');
-  await page.locator('main > a').click();
+  await page.locator('[rel=up]').click();
   await page.locator('article a[href*="country="]').click();
   assert.equal(page.url(), origin + '/ar/?country=BR');
   await page.goto(origin + '/en/collections/' + id + '3');
@@ -206,7 +206,7 @@ test('Collection links to active Entries with ordered terms and escaped public a
   await owner.query("UPDATE entries SET attribution='<b>Writer</b>' WHERE legacy_sid=1");
   const html = await (await fetch(origin + collection)).text();
   assert.match(html, /Entries \(1\)/);
-  assert.ok(html.includes('href="' + entry + '"'));
+  assert.ok(html.includes('href="' + entry + '?from=browse"'));
   assert.ok(html.includes('src="' + entry + '/sign.svg"'));
   const detail = await (await fetch(origin + entry)).text();
   assert.match(detail, /Libras/);
@@ -284,7 +284,7 @@ test('Entry paging preserves locale links and keeps internal attribution private
   const path = '/en/collections/' + id + '2';
   const page = await (await fetch(origin + path + '?page=2')).text();
   assert.match(page, /Entries \(13\)/);
-  assert.ok(page.includes('/entries/20000000-0000-4000-8000-000000000001"'));
+  assert.ok(page.includes('/entries/20000000-0000-4000-8000-000000000001?from=browse&amp;page=2"'));
   assert.doesNotMatch(page, /entries\/20000000-0000-4000-8000-000000000002/);
   assert.ok(page.includes('/ar/collections/' + id + '2?page=2'));
   const item = await (await fetch(origin + path + '/entries/20000000-0000-4000-8000-000000000001')).text();
@@ -750,5 +750,85 @@ test('Arabic literature reads down then right and keeps a textual passage when r
     const missing = await fetch(url + suffix);
     assert.equal(missing.status, 404);
     assert.doesNotMatch(await missing.text(), /Storyteller|M749/);
+  }
+});
+
+test('Reader offers the same selected Entry in Columns and a contextual Split', async () => {
+  const selected = entry.split('/').pop();
+  const path = collection + '?selected=' + selected + '&layout=reader';
+  const html = await (await fetch(origin + path)).text();
+  assert.ok(html.includes('href="' + path.replace('&', '&amp;').replace('reader', 'columns') + '#card-' + selected + '"'));
+  assert.ok(html.includes('href="' + entry + '?from=browse&amp;layout=reader"'));
+  const detail = await (await fetch(origin + entry + '?from=browse&layout=reader')).text();
+  assert.ok(detail.includes('href="' + path.replace('&', '&amp;') + '#card-' + selected + '"'));
+  assert.ok(detail.includes('rel="bookmark" href="' + entry + '"'));
+  assert.equal((await fetch(origin + entry + '?from=browse&layout=reader&layout=columns')).status, 422);
+});
+
+test('page two keeps its selection through Cards, Reader, Columns, Split and Back', async t => {
+  const { rows: [book] } = await owner.query(`INSERT INTO collections(name,kind,icon,language,country,public_level,published)
+    VALUES ('Reading','literature','📚','ASL','US',1,true) RETURNING id`);
+  const passage = Array(60).fill('M520x520S10000490x490').join(' ');
+  await owner.query(`WITH added AS (
+    INSERT INTO entries(collection_id,signtext,updated_at)
+    SELECT $1,CASE WHEN n=1 THEN $2 ELSE 'M520x520S10000490x490' END,now()+n*interval '1 day'
+    FROM generate_series(1,14) n RETURNING id
+  ) INSERT INTO terms(entry_id,ordinal,term,language)
+    SELECT id,1,repeat('Wave',22),'pt' FROM added`, [book.id, passage]);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const javaScriptEnabled of [false, true]) {
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      const page = await browser.newPage({ javaScriptEnabled, viewport: { width, height }, hasTouch: width < 1000 });
+      page.setDefaultTimeout(4000);
+      await page.goto(origin + '/en/collections/' + book.id + '?spoken=pt');
+      await page.locator('[rel=next]').click();
+      const rows = page.locator('.cards li');
+      const order = () => rows.evaluateAll(items => items.map(item => item.id));
+      const ids = await order();
+      assert.equal(ids.length, 2);
+      await rows.last().locator('a:last-child').press('Enter');
+      await page.waitForURL(/selected=.*page=2/);
+      const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      for (const [index, locale] of [[1, 'pt-BR'], [2, 'ar'], [0, 'en']]) {
+        await page.locator('[hreflang="' + locale + '"]').click();
+        await page.locator('.layouts a').nth(index).press('Enter');
+        await page.waitForURL(index === 1 ? /#preview$/ : /#card-/);
+        assert.equal(await page.locator('.layouts a').nth(index).getAttribute('aria-current'), 'page');
+        assert.deepEqual(await order(), ids);
+        assert.equal(await rows.last().locator('[aria-current]').count(), 1);
+        await fits();
+        if (index === 1) {
+          const panel = page.locator('#preview');
+          assert.ok(await panel.isVisible());
+          assert.equal(await rows.first().isVisible(), width > 640);
+          if (width > 640) assert.ok((await panel.boundingBox()).x > (await rows.first().boundingBox()).x);
+          await page.waitForFunction(() => document.querySelector('#preview img').naturalWidth > 0);
+          assert.ok(await panel.locator('.surface').evaluate(el => el.scrollWidth > el.clientWidth));
+          await panel.locator('a').first().click();
+          assert.ok(await rows.last().isVisible());
+        }
+        const open = rows.last().locator('a.open');
+        await open.focus();
+        const y = await page.evaluate(() => scrollY);
+        await open.press('Enter');
+        await page.waitForURL(/entries\//);
+        assert.ok(!(await page.locator('[rel=bookmark]').getAttribute('href')).includes('?'));
+        await page.goBack();
+        assert.deepEqual(await order(), ids);
+        if (javaScriptEnabled) {
+          await page.waitForFunction(() => document.activeElement.matches('a.open'));
+          assert.ok(Math.abs(await page.evaluate(() => scrollY) - y) < 3);
+        }
+        await open.click();
+        await page.locator('[rel=up]').click();
+        assert.equal(new URL(page.url()).hash, '#' + ids[1]);
+        assert.match(page.url(), /spoken=pt&selected=.*page=2/);
+        await fits();
+      }
+      await page.goto(origin + '/ar/collections/' + book.id + '?layout=reader&selected=' + entry.split('/').pop());
+      assert.equal(await page.locator(':focus').evaluate(el => el.tagName), 'H1');
+      await page.close();
+    }
   }
 });

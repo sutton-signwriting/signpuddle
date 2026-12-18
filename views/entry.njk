@@ -2,6 +2,7 @@
 {% from "tool-links.njk" import toolAnchor with context %}
 {% block title %}{{ terms[0].term or t.entry }}{% endblock %}
 {% block content %}
+{% if back %}<a rel="up" href="{{ back }}">{{ t.returnResults }}</a> · {% endif %}
 <a href="{{ root }}">{{ t.entries }} · <bdi>{{ entry.collection_name }}</bdi></a>
 <article class="entry">
   <div class="split">
@@ -57,7 +58,7 @@
     {% set active = result and result.field == field %}
     <section id="{{ field }}">
       <h2>{{ t[field] }}</h2>
-      <p dir="ltr" id="notation-{{ field }}">{% for token in entry[field].split(" ") %}<span id="{{ field }}-{{ loop.index }}">{{ token }}</span>{% if not loop.last %} {% endif %}{% endfor %}</p>
+      <p dir="ltr" id="notation-{{ field }}">{% for token in entry[field].split(" ") %}<span id="{{ field }}-{{ loop.index }}"{% if hit == field + "-" + loop.index %} tabindex="-1" autofocus{% endif %}>{{ token }}</span>{% if not loop.last %} {% endif %}{% endfor %}</p>
       <form method="post" action="{{ destination }}/preview#input-{{ field }}">
         <input type="hidden" name="field" value="{{ field }}">
         <label>{{ t.encoding }}

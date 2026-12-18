@@ -1,5 +1,5 @@
 import { frequencyPage, type Frequency } from './frequency.js';
-import { pageSize, searchSnapshot } from './search-db.js';
+import { type SearchItem, searchItems, pageSize, searchSnapshot } from './search-db.js';
 import type { Pool } from 'pg';
 import { caseFold } from 'unicode-case-folding';
 import { isUuid, readScope } from './collections.js';
@@ -16,7 +16,7 @@ export function wordQuery(params: Record<string, unknown>) {
   return { type: 'word' as const, submitted: !!key, q, key, mode, modes, invalid };
 }
 
-type Result = { name: string; total: number; items: { id: string; terms: string[] }[] };
+type Result = { name: string; total: number; items: SearchItem[] };
 
 export async function searchWords(db: Pool, cid: string, search: WordSearch & { frequency: Frequency }, page: number, actor?: string) {
   if (!isUuid(cid)) return;
@@ -44,7 +44,7 @@ export async function searchWords(db: Pool, cid: string, search: WordSearch & { 
     const { rows: [result] } = await client.query<Result>(sql + `
     SELECT name, (SELECT count(*)::int FROM matches) AS total,
       ARRAY(SELECT row_to_json(item) FROM (
-        SELECT id, terms FROM matches ORDER BY rank, id LIMIT ${pageSize} OFFSET $${values.length + 1}
+        ${searchItems('matches', '$' + (values.length + 1))}
       ) item) AS items FROM visible WHERE id=$2
     `, [...values, (page - 1) * pageSize]);
     if (result) return { ...result, hasNext: page * pageSize < result.total };

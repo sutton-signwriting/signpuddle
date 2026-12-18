@@ -86,6 +86,7 @@
         {% endfor %}
       </select>
     </label>
+    {% if layout != 'cards' %}<input type="hidden" name="layout" value="{{ layout }}">{% endif %}
     {% if selection %}<input type="hidden" name="selected" value="{{ selection }}">{% endif %}
     {% if page > 1 %}<input type="hidden" name="page" value="{{ page }}">{% endif %}
     <button>{{ t.showTerms }}</button>
@@ -98,23 +99,7 @@
     {% else %}{{ t.emptyCollection }}{% endif %}
   </p>
   {% endif %}
-  <ul class="grid cards">
-    {% for row in cards %}
-    <li id="card-{{ row.id }}"><a href="{{ entryUrl(row.id) }}">
-      <span class="picture" dir="ltr">
-        {% for field in ['sign', 'signtext'] %}
-        {% if row[field] %}<img class="{{ field }}" loading="lazy" src="{{ entryUrl(row.id) }}/{{ field }}.svg" alt="{{ t[field] }} · {{ row[field] }}">{% endif %}
-        {% endfor %}
-      </span>
-      {% for term in row.terms %}
-        {% if not loop.first %} · {% endif %}<bdi{% if term.tag %} lang="{{ term.tag }}"{% endif %}>{{ term.term }}</bdi>
-      {% else %}{{ t.entry }}{% endfor %}
-    </a>
-    {% if row.fallback %}<p>{{ t.noTerm }} <bdi>{{ row.fallback }}</bdi></p>{% endif %}
-    <a href="{{ row.select }}"{% if row.current %} aria-current="true" autofocus{% endif %}>{{ t.selectEntry }}</a>
-    </li>
-    {% endfor %}
-  </ul>
+  {% include "results.njk" %}
   {% endif %}
   {% endfor %}
   </section>

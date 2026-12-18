@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg';
 import { fsw } from '@sutton-signwriting/core/core.js';
 import { inventory } from './signwriting.js';
-import { pageSize } from './search-db.js';
+import { type SearchItem, searchItems, pageSize } from './search-db.js';
 
 const groups = fsw.group.map(start => start.toString(16)).reverse();
 const hierarchy = ['group', 'base', 'fill', 'rotation'] as const;
@@ -44,7 +44,7 @@ export function frequencyQuery(params: Record<string, unknown>, submitted: boole
 export type Frequency = ReturnType<typeof frequencyQuery>;
 
 type Counts = { part: string; code: string; occurrences: number; entries: number };
-type Result = { name: string; total: number; counts: Counts[]; items?: { id: string; terms: string[] }[] };
+type Result = { name: string; total: number; counts: Counts[]; items?: SearchItem[] };
 
 // Descending ISWA boundaries assign each base to the first group it reaches.
 const groupCode = "CASE " + groups.map(start => `WHEN base >= '${start}' THEN 'G${start}'`).join(' ') + " END";
@@ -79,7 +79,7 @@ export async function frequencyPage(client: PoolClient, matches: string, values:
         SELECT * FROM counts ORDER BY occurrences DESC, code, part DESC ${focus ? '' : paging}
       ) item) AS counts
       ${focus ? `, ARRAY(SELECT row_to_json(item) FROM (
-        SELECT id, terms FROM filtered ORDER BY rank, id ${paging}
+        ${searchItems('filtered', offset)}
       ) item) AS items` : ''}
     FROM visible WHERE id=$2`, values);
   if (!result) return;

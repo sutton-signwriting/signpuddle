@@ -4,6 +4,8 @@
   <a href="{{ root }}"><bdi>{{ result.name }}</bdi></a>
   <h1>{{ t[search.type + "Search"] }}</h1>
   <form method="get" action="{{ searchForm(root) }}">
+    {% if layout != 'cards' %}<input type="hidden" name="layout" value="{{ layout }}">{% endif %}
+    {% if spoken %}<input type="hidden" name="spoken" value="{{ spoken }}">{% endif %}
     {% if search.type == "symbol" %}
     <input type="hidden" name="type" value="symbol">
     <label>{{ t.base }} <input name="q" dir="ltr" value="{{ search.q }}" placeholder="100" required maxlength="4"></label>
@@ -49,13 +51,7 @@
   {% if result.items %}
   <h2>{{ t.entries }} ({{ result.total }})</h2>
   {% if not result.items.length %}<p>{{ t.noMatches }}</p>{% endif %}
-  <ul>
-    {% for row in result.items %}
-    <li><a href="{{ entryUrl(row.id) }}"><bdi>{{ row.terms | join(" · ") or t.entry }}</bdi></a>
-      {% for hit in row.positions %}<a href="{{ entryUrl(row.id) }}#{{ hit.field }}-{{ hit.position }}">{{ t[hit.field] }} {{ hit.position }}</a> {% endfor %}
-    </li>
-    {% endfor %}
-  </ul>
+  {% include "results.njk" %}
   {% endif %}
   {% include "pagination.njk" %}
   {% endif %}
