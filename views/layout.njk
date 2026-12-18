@@ -3,18 +3,19 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="stylesheet" href="/assets/browse.css">
+  <link rel="stylesheet" href="{{ origin or '' }}/assets/browse.css">
   <title>{% block title %}{% endblock %} · SignPuddle</title>
 </head>
 <body>
-<header><a href="{{ home or ('/' + locale + '/') }}">SignPuddle</a>
+<header><a href="{{ (origin or '') + (home or ('/' + locale + '/')) }}">SignPuddle</a>
   {% if switches.length %}
   <nav aria-label="{{ t.interfaceLanguage }}">
     {% for link in switches %}
-    <a href="{{ link.href }}" hreflang="{{ link.tag }}" lang="{{ link.tag }}" dir="auto"{% if link.tag == locale %} aria-current="page"{% endif %}>{{ link.name }}</a>
+    <a href="{{ (origin or '') + link.href }}" hreflang="{{ link.tag }}" lang="{{ link.tag }}" dir="auto"{% if link.tag == locale %} aria-current="page"{% endif %}>{{ link.name }}</a>
     {% endfor %}
   </nav>
   {% endif %}
+  {% block account %}
   {% if canContinue or signedIn or signIn %}
   <nav aria-label="{{ t.account }}">
     {% if canContinue %}<a href="/auth/session">{{ t.continueSession }}</a>{% endif %}
@@ -23,6 +24,7 @@
     {% if signIn %}<a href="{{ signIn }}">{{ t.signIn }}</a>{% endif %}
   </nav>
   {% endif %}
+  {% endblock %}
 </header>
 <main>
   {% block content %}{% endblock %}

@@ -95,7 +95,12 @@ export function bookmarks(db: Pool, origin: string, media: boolean, status = '30
     if (status === '302' || !destination) res.set('Cache-Control', 'no-store');
     if (destination) return res.redirect(Number(status), destination);
     failures.redirectMisses++;
-    res.set('Content-Security-Policy', "default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+    const assets = origin + '/assets/';
+    res.set('Content-Security-Policy', [
+      "default-src 'none'", "base-uri 'none'", "frame-ancestors 'none'",
+      'style-src ' + assets + 'browse.css', 'img-src ' + assets + 'orbit/',
+      'font-src ' + assets + 'orbit/manrope.woff2',
+    ].join('; '));
     const context = uiContext(locale);
     res.status(404).send(templates.render('error.njk', {
       ...context, origin, message: context.t.missingBookmark, signIn: origin + '/auth/sign-in',

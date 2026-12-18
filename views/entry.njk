@@ -1,9 +1,7 @@
 {% extends "layout.njk" %}
 {% from "tool-links.njk" import toolAnchor with context %}
-{% block title %}{% if entry %}{{ entry.terms[0] or t.entry }}{% else %}{{ t.noEntry }}{% endif %}{% endblock %}
+{% block title %}{{ entry.terms[0] or t.entry }}{% endblock %}
 {% block content %}
-{% if not entry %}<h1>{{ t.noEntry }}</h1>
-{% else %}
 <a href="{{ root }}">{{ t.entries }}</a>
 <article>
   <h1><bdi>{{ entry.terms | join(" · ") or t.entry }}</bdi></h1>
@@ -56,6 +54,5 @@
     {% endfor %}
   </dl>
 </article>
-{% endif %}
-{% if entry %}{% include "compose.njk" %}{% endif %}
+{% include "compose.njk" %}
 {% endblock %}

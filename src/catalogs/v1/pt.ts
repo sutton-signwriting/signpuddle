@@ -1,4 +1,5 @@
 export default {
+  missingPage: "Página não encontrada",
   missingBookmark: "Este link não está disponível. Explore as coleções ou entre para continuar.",
   verifiedFiles: 'Arquivos verificados',
   exportStatus: { queued: 'Na fila', running: 'Processando', succeeded: 'Pronto', failed: 'Falhou' },

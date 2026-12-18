@@ -1,10 +1,9 @@
 {% extends "layout.njk" %}
 {% from "tool-links.njk" import toolAnchor with context %}
-{% block title %}{% if missing %}{{ t.missing }}{% elif cid %}{{ items[0].name }}{% else %}{{ t.collections }}{% endif %}{% endblock %}
+{% block title %}{% if cid %}{{ items[0].name }}{% else %}{{ t.collections }}{% endif %}{% endblock %}
 {% block content %}
   {% if cid %}<a href="{{ home }}">{{ t.browse }}</a>{% endif %}
-  {% if missing %}<h1>{{ t.missing }}</h1>
-  {% elif not cid %}<h1>{{ t.collections }} ({{ total }})</h1>
+  {% if not cid %}<h1>{{ t.collections }} ({{ total }})</h1>
   {% if canCreate %}<p><a href="{{ links.newCollection }}">{{ t.createCollection }}</a></p>{% endif %}
   <form class="filters" method="get" action="{{ home }}">
     {% for control in controls %}
@@ -71,7 +70,5 @@
   {% endif %}
   {% endfor %}
   </section>
-  {% if not missing %}
   {% include "pagination.njk" %}
-  {% endif %}
 {% endblock %}

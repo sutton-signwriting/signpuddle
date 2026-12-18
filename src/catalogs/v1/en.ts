@@ -1,4 +1,5 @@
 export default {
+  missingPage: "Page not found",
   missingBookmark: "This bookmark is unavailable. Browse Collections or sign in to continue.",
   verifiedFiles: 'Files verified',
   exportStatus: { queued: 'Queued', running: 'Processing', succeeded: 'Ready', failed: 'Failed' },

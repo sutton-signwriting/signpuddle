@@ -18,7 +18,7 @@ before(async (t) => {
   owner = new Client({ connectionString: service.ownerUrl });
   await owner.connect();
   await owner.query(await readFile('db/demo.sql', 'utf8'));
-  await owner.query('GRANT SELECT ON public_collections, public_entries, legacy_ui TO health_probe');
+  await owner.query('GRANT SELECT ON public_collections, public_entries, public_terms, legacy_ui TO health_probe');
 });
 
 test('Collection geography requires a real subdivision of its country', async () => {
@@ -166,6 +166,7 @@ test('read failures return a localized 503 without diagnostics', async () => {
     const html = await response.text();
     assert.match(html, /lang="ar" dir="rtl"/);
     assert.match(html, /الخدمة غير متاحة/);
+    assert.match(html, /href="\/pt-BR\/" hreflang="pt-BR"/);
     assert.match(html, /href="\/ar\/\?country=BR">إعادة المحاولة/);
     assert.doesNotMatch(html, /public_collections|health_probe|secret/);
   } finally {
@@ -415,6 +416,75 @@ test('Orbit directory works across screen sizes and locales with and without scr
       assert.equal(await focused.innerText(), 'Filtros inválidos');
       await fits();
       await page.close();
+    }
+  }
+});
+
+test('missing Collections, Entries and tools retain safe recovery links for GET and HEAD', async () => {
+  const unknown = '10000000-0000-4000-8000-000000000009';
+  for (const suffix of ['', '/entries/' + unknown, '/search?q=Flor', '/tools/signmaker', '/tools/customize',
+    '/tools/signmaker?entry=' + unknown]) {
+    const hiddenPath = '/ar/collections/' + id + '3' + suffix;
+    const absentPath = '/ar/collections/' + id + '9' + suffix;
+    const extra = suffix.includes('?') ? '&' : '?';
+    const read = path => fetch(origin + path + extra + 'token=https://foreign.example');
+    const hidden = await read(hiddenPath);
+    const absent = await read(absentPath);
+    assert.equal(hidden.status, 404, suffix);
+    assert.equal(absent.status, 404, suffix);
+    const html = await hidden.text();
+    assert.equal(html, await absent.text());
+    assert.match(html, /href="\?switch=pt-BR"/);
+    assert.match(html, /href="\/ar\/">تصفح المجموعات/);
+    assert.doesNotMatch(html, /foreign\.example|Private garden|returnTo=/);
+    for (const response of [hidden, absent]) {
+      const head = await fetch(response.url, { method: 'HEAD' });
+      assert.equal(head.status, 404);
+      assert.equal(head.headers.get('content-length'), response.headers.get('content-length'));
+      assert.equal(await head.text(), '');
+    }
+  }
+  const missing = await fetch(origin + '/pt-BR/retired%3Cunsafe%3E');
+  assert.equal(missing.status, 404);
+  const html = await missing.text();
+  assert.match(html, /Página não encontrada/);
+  assert.match(html, /href="\/ar\/" hreflang="ar"/);
+  assert.doesNotMatch(html, /unsafe/);
+});
+
+test('Chromium can switch languages and browse from localized recovery pages', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const path = '/collections/' + id + '9';
+  for (const javaScriptEnabled of [false, true]) {
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      const page = await browser.newPage({ javaScriptEnabled, viewport: { width, height }, hasTouch: width < 1000 });
+      try {
+        page.setDefaultTimeout(3000);
+        assert.equal((await page.goto(origin + '/en' + path)).status(), 404);
+        for (const [locale, dir, language, feedback, browse] of [
+          ['pt-BR', 'ltr', 'Português (Brasil)', 'Coleção não encontrada', 'Explorar coleções'],
+          ['ar', 'rtl', 'العربية', 'المجموعة غير موجودة', 'تصفح المجموعات'],
+        ]) {
+          await page.getByRole('link', { name: language, exact: true }).click();
+          assert.equal(page.url(), origin + '/' + locale + path);
+          assert.equal(await page.locator('html').getAttribute('dir'), dir);
+          const heading = page.getByRole('heading', { name: feedback });
+          await heading.waitFor();
+          assert.equal(await page.locator(':focus').innerText(), feedback);
+          const recovery = page.getByRole('link', { name: browse, exact: true });
+          await page.keyboard.press('Tab');
+          assert.equal(await page.locator(':focus').innerText(), browse);
+          assert.equal(await recovery.evaluate(el => getComputedStyle(el).outlineStyle), 'solid');
+          assert.ok((await recovery.boundingBox()).height >= 44);
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        }
+        await Promise.all([page.waitForURL(origin + '/ar/'), page.keyboard.press('Enter')]);
+        await page.goBack();
+        assert.equal(page.url(), origin + '/ar' + path);
+      } finally {
+        await page.close();
+      }
     }
   }
 });

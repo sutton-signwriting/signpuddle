@@ -1,4 +1,6 @@
-import { grantWebAccess } from '../support/login.js';
+import express from 'express';
+import { chromium } from 'playwright';
+import { grantWebAccess, httpsFixture } from '../support/login.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -11,7 +13,7 @@ import { Pool } from 'pg';
 import { createApp } from '../dist/app.js';
 import { docker, startDatabase } from '../support/service.js';
 
-const origin = 'https://puddle.example';
+let origin;
 const cid = '00000000-0000-4000-8000-000000000001';
 const eid = '10000000-0000-4000-8000-000000000001';
 const collection = '/en/collections/' + cid;
@@ -52,7 +54,12 @@ before(async t => {
   const { exportWorker } = await import('../dist/export-worker.js');
   const work = exportWorker(db, root);
   while (await work()) { /* Drain the synthetic public export queue. */ }
-  canonical = await listen(t, createServer(app()));
+  const https = await httpsFixture(t);
+  const secureApp = express();
+  origin = await https('127.0.0.1', secureApp);
+  const handler = app();
+  secureApp.use(handler);
+  canonical = await listen(t, createServer(handler));
   base = await proxy(t, canonical);
 });
 
@@ -95,9 +102,15 @@ test('only an unambiguous live public Entry resolves', async () => {
       const response = await get(path);
       assert.equal(response.status, 404, path);
       const html = await response.text();
+      const head = await fetch(response.url, { method: 'HEAD', redirect: 'manual' });
+      assert.equal(head.status, 404, path);
+      assert.equal(head.headers.get('content-length'), response.headers.get('content-length'));
+      assert.equal(head.headers.get('cache-control'), 'no-store');
+      assert.equal(await head.text(), '');
       missing ??= html;
       assert.equal(html, missing);
     }
+    assert.ok(missing.includes('<header><a href="' + origin + '/en/"'));
     assert.ok(missing.includes(origin + '/auth/sign-in') && missing.includes(origin + '/en/'));
     assert.match(await (await get('?ui=7&sgn=44')).text(), /lang="pt-BR"/);
   } finally {
@@ -195,7 +208,7 @@ for (const status of [302, 301]) test('nginx bookmark matrix with ' + status, as
         });
         assert.equal(response.status, status, link);
         assert.equal(response.headers.get('location'), origin + path);
-        if (status === 302) assert.equal(response.headers.get('cache-control'), 'no-store');
+        assert.equal(response.headers.get('cache-control'), status === 302 ? 'no-store' : null);
         if (method === 'HEAD') assert.equal(await response.text(), '');
       }
       const target = await fetch((path.startsWith('/exports/') ? edge : upstream) + path, { redirect: 'manual' });
@@ -221,5 +234,32 @@ for (const status of [302, 301]) test('nginx bookmark matrix with ' + status, as
   assert.equal((await fetch(edge + '/sp20/', { method: 'POST' })).status, 405);
   for (const path of ['?sgn=44', 'doc.php?sid=1&sid=1', 'Canvas.php?sid=1', 'delete.php?sid=1']) {
     assert.equal((await fetch(edge + '/sp20/' + path)).status, 404);
+  }
+});
+
+test('Chromium follows a localized legacy destination and recovers from a missing bookmark', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const javaScriptEnabled of [false, true]) {
+    const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true });
+    page.setDefaultTimeout(5000);
+    try {
+      const entry = await page.goto(base + '/SignPuddle1.6/canvas.php?ui=8&sgn=47&sid=9');
+      assert.equal(entry.status(), 200);
+      assert.equal(new URL(page.url()).origin, origin);
+      assert.equal(await page.locator('html').getAttribute('lang'), 'pt-BR');
+      assert.match(await page.getByRole('heading', { level: 1 }).innerText(), /Flôr/);
+      const missing = await page.goto(base + '/sp20/?ui=7&sgn=44&next=https://foreign.example');
+      assert.equal(missing.status(), 404);
+      assert.match(await page.getByRole('heading', { level: 1 }).innerText(), /Este link não está disponível/);
+      assert.ok(await page.evaluate(async () => (await document.fonts.load('700 16px Manrope')).length > 0));
+      assert.equal(await page.getByRole('main').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)');
+      assert.equal(await page.getByRole('link', { name: 'Entrar', exact: true }).getAttribute('href'), origin + '/auth/sign-in');
+      await page.getByRole('link', { name: 'العربية' }).click();
+      assert.equal(page.url(), origin + '/ar/');
+      assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
+    } finally {
+      await page.close();
+    }
   }
 });

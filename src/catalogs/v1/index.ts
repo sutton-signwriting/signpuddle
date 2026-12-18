@@ -12,6 +12,8 @@ export const messages = {
   en, pt: { ...en, ...pt }, 'pt-BR': { ...en, ...pt, ...ptBR }, ar: { ...en, ...ar },
 };
 
+const directoryLanguages = locales.map(tag => ({ tag, name: languages[tag], href: '/' + tag + '/' }));
+
 export function uiContext(locale: Locale) {
-  return { locale, t: messages[locale], dir: locale === 'ar' ? 'rtl' : 'ltr' };
+  return { locale, directoryLanguages, t: messages[locale], dir: locale === 'ar' ? 'rtl' : 'ltr' };
 }

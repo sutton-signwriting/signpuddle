@@ -30,7 +30,7 @@ function place(country: string, locale: string) {
 }
 
 async function entryPage(
-  entry: Awaited<ReturnType<typeof findEntry>>,
+  entry: NonNullable<Awaited<ReturnType<typeof findEntry>>>,
   result: ReturnType<typeof preview> | null,
   context: object,
 ) {
@@ -132,26 +132,32 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     const offerSignIn = sessions && !principal?.id;
     const signInFor = (path: string) => offerSignIn ? signInLink(path) : null;
     const signIn = signInFor(destination);
-    const switches = (missing: boolean, path = destination) => locales.map(tag => ({
+    const switches = (path = destination) => locales.map(tag => ({
       tag, name: languages[tag],
+      href: switchLocale({ locale, path }, tag),
+    }));
+    const missing = (message = t.missing) => res.status(404).send(templates.render('error.njk', {
+      ...context, message,
       // Relative links keep hidden and absent responses byte-identical.
-      href: missing ? '?switch=' + tag : switchLocale({ locale, path }, tag),
+      switches: locales.map(tag => ({ tag, name: languages[tag], href: '?switch=' + tag })),
     }));
     let result;
+    let collectionDownloads;
     try {
       if (cid && pageTool) {
         const { tool, entryParam } = pageTool;
         const [item] = (await findCollection(db, cid, 1, principal?.id)).items;
         const source = item && typeof entryParam === 'string' ? await findEntry(db, cid, entryParam, principal?.id) : undefined;
         if (entryParam !== undefined && !source) {
-          return res.status(404).send(templates.render('error.njk', { ...context, message: t.noEntry }));
+          return missing(t.noEntry);
         }
+        if (tool.kind === 'display') res.set('Cache-Control', 'private, no-store');
+        if (!item) return missing(tool.kind === 'display' ? t.noEntry : t.missing);
         if (tool.kind === 'display') {
           const field = tool.field;
           const columns = field === 'signtext';
-          res.set('Cache-Control', 'private, no-store');
-          if (!item || (source && !source[field])) {
-            return res.status(404).send(templates.render('error.njk', { ...context, message: t.noEntry }));
+          if (source && !source[field]) {
+            return missing(t.noEntry);
           }
           const body = req.method === 'POST' ? req.body ?? {} : {};
           const value = source?.[field] ?? (typeof body.value === 'string' ? body.value : '');
@@ -173,17 +179,17 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
             ...context, root, item, destination, tool: tool.name, field, value, source, options: options ?? parseOptions({}), error,
             printing: !error && action === 'print',
             pages: output?.pages, overflow: output?.overflow,
-            signIn, switches: switches(false),
+            signIn, switches: switches(),
           }));
         }
         let input = req.body;
-        if (item && translating) {
+        if (translating) {
           const body = req.method === 'POST' ? req.body : undefined;
           const actor = principal?.id;
           const state = await searchSnapshot(db, client => translation(client, item.id, tool.name, body, actor));
           if (body?.action !== 'signtext') {
             res.send(templates.render('translate.njk', {
-              ...context, ...state, item, root, entryUrl, destination, signIn, switches: switches(false),
+              ...context, ...state, item, root, entryUrl, destination, signIn, switches: switches(),
               csrf: sessions?.csrfToken(req), canWrite: actor && item.level >= levels.add,
             }));
             return;
@@ -193,13 +199,13 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         const editor = tool.kind === 'translation' ? signText : tool;
         const editorPath = toolLink(root, editor, entryParam).path;
         const field = editor.field;
-        const result = item && req.method === 'POST' ? preview({ ...input, field }) : null;
-        const status = !item ? 404 : result?.invalid ? 422 : 200;
+        const result = req.method === 'POST' ? preview({ ...input, field }) : null;
+        const status = result?.invalid ? 422 : 200;
         const image = result && !result.invalid ? await render(field, result.fsw, 'svg') : null;
         res.status(status).send(templates.render('tool.njk', {
-          ...context, downloads: field === 'sign' && await downloads(item?.id), entryUrl, item, root, destination: editorPath,
+          ...context, downloads: field === 'sign' && await downloads(item.id), entryUrl, item, root, destination: editorPath,
           field, source, result, image: image?.toString('base64'),
-          signIn: item && signInFor(editorPath), switches: switches(!item, editorPath),
+          signIn: signInFor(editorPath), switches: switches(editorPath),
         }));
         return;
       }
@@ -207,26 +213,31 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         const result = search.type === 'word'
           ? await searchWords(db, cid, search, page, principal?.id)
           : await searchSigns(db, cid, search, page, principal?.id);
-        res.status(result ? 200 : 404).send(templates.render('search.njk', {
-          ...context, search, result, root, entryUrl, signIn: result && signIn, switches: switches(!result),
+        if (!result) return missing();
+        res.send(templates.render('search.njk', {
+          ...context, search, result, root, entryUrl, signIn, switches: switches(),
           previous: page > 1 ? search.path(page - 1) : null,
-          next: result?.hasNext ? search.path(page + 1) : null,
+          next: result.hasNext ? search.path(page + 1) : null,
         }));
         return;
       }
       if (cid && eid) {
         const entry = await findEntry(db, cid, eid, principal?.id);
-        const previewResult = entry && req.method === 'POST' ? preview(req.body) : null;
-        res.status(!entry ? 404 : previewResult?.invalid ? 422 : 200).send(await entryPage(entry, previewResult, {
-          csrf: sessions?.csrfToken(req), media: media && entry && await attachments(db, cid, eid, principal?.id),
-          ...context, cid, levels, signIn: entry && signIn, root, destination, switches: switches(!entry),
+        if (!entry) return missing(t.noEntry);
+        const previewResult = req.method === 'POST' ? preview(req.body) : null;
+        res.status(previewResult?.invalid ? 422 : 200).send(await entryPage(entry, previewResult, {
+          csrf: sessions?.csrfToken(req), media: media && await attachments(db, cid, eid, principal?.id),
+          ...context, cid, levels, signIn, root, destination, switches: switches(),
         }));
         return;
       }
       result = cid ? await findCollection(db, cid, page, principal?.id) : await listCollections(db, filters, page, principal?.id);
+      if (cid && !result.items.length) return missing();
+      collectionDownloads = cid && await downloads(result.items[0]?.id);
     } catch (error) {
       if (translating && error instanceof AdminError) {
-        const message = error.status === 404 ? t.missing : error.status === 409 ? t.conflict : t.invalidTranslation;
+        if (error.status === 404) return missing();
+        const message = error.status === 409 ? t.conflict : t.invalidTranslation;
         res.status(error.status).send(templates.render('error.njk', { ...context, message }));
         return;
       }
@@ -252,11 +263,10 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
           : field === 'kind' ? t[value as keyof typeof t] : value,
       })),
     }));
-    const missing = cid && !items.length;
-    res.status(missing ? 404 : 200).send(templates.render('browse.njk', {
+    res.send(templates.render('browse.njk', {
       ...context,
-      signIn: !missing && signIn, switches: switches(!!missing),
-      entryUrl, items, cid, missing, canCreate, levels, controls, downloads: cid && await downloads(items[0]?.id), media, total: listing?.total,
+      signIn, switches: switches(),
+      entryUrl, items, cid, canCreate, levels, controls, downloads: collectionDownloads, media, total: listing?.total,
       firstPage: listing?.total && !items.length ? localized(locale, browse.path(1)) : null,
       previous: page > 1 && (!listing || items.length) ? localized(locale, browse.path(page - 1)) : null,
       next: result.hasNext ? localized(locale, browse.path(page + 1)) : null,

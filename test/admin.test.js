@@ -259,6 +259,12 @@ test('delegation is cumulative, local, revisioned and protects the last admin', 
     assert.equal(settings.status, level >= 4 ? 200 : 403);
     const html = await settings.text();
     assert.equal(html.includes('name="account"'), level === 5);
+    if (level < 4) {
+      assert.match(html, /Access denied/);
+      assert.match(html, /href="\/en\/">Browse Collections/);
+      assert.match(html, /href="\/pt-BR\/" hreflang="pt-BR"/);
+      assert.doesNotMatch(html, /\/auth\/sign-in|Private garden/);
+    }
     if (level === 4) {
       provider.response.profile.sub = other.sub;
       const fields = { csrf: other.csrf, revision: revisionOf(html) };

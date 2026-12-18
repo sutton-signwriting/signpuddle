@@ -1,19 +1,14 @@
-<!doctype html>
-<html lang="{{ locale }}" dir="{{ dir }}">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ message }} · SignPuddle</title>
-  {% if not origin %}<link rel="stylesheet" href="/assets/browse.css">{% endif %}
-</head>
-<body>
-<main>
+{% extends "layout.njk" %}
+{% block title %}{{ message }}{% endblock %}
+{% set switches = switches or directoryLanguages %}
+{% block account %}{% endblock %}
+{% block content %}
   <h1 tabindex="-1" autofocus>{{ message }}</h1>
-  {% if recovery %}<a href="{{ recovery }}">{{ recoveryLabel }}</a>{% endif %}
   {% if held %}<p>{{ t.retained }}</p>{% endif %}
-  {% if retry %}<a href="{{ retry }}">{{ t.resume }}</a>{% endif %}
-  {% if signIn %}<a href="{{ signIn }}">{{ t.signIn }}</a>{% endif %}
-  <a href="{{ origin or '' }}/{{ locale }}/">{{ t.browse }}</a>
-</main>
-</body>
-</html>
+  <nav>
+    {% if recovery %}<a href="{{ recovery }}">{{ recoveryLabel }}</a>{% endif %}
+    {% if retry %}<a href="{{ retry }}">{{ t.resume }}</a>{% endif %}
+    {% if signIn %}<a href="{{ signIn }}">{{ t.signIn }}</a>{% endif %}
+    <a href="{{ (origin or '') + (home or ('/' + locale + '/')) }}">{{ t.browse }}</a>
+  </nav>
+{% endblock %}

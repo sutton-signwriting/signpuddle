@@ -1,9 +1,7 @@
 {% extends "layout.njk" %}
 {% set title = "SignMaker" if field == "sign" else "SignText" %}
-{% block title %}{{ title if item else t.missing }}{% endblock %}
+{% block title %}{{ title }}{% endblock %}
 {% block content %}
-{% if not item %}<h1>{{ t.missing }}</h1>
-{% else %}
 <a href="{{ root }}">{{ item.name }}</a>
 <h1>{{ title }}</h1>
 {% if source %}<a href="{{ entryUrl(source.id) }}">{{ t.entry }}</a>{% endif %}
@@ -48,5 +46,4 @@
   {% endif %}
 </article>
 {% include "compose.njk" %}
-{% endif %}
 {% endblock %}

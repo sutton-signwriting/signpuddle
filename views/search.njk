@@ -1,8 +1,6 @@
 {% extends "layout.njk" %}
-{% block title %}{% if result %}{{ t[search.type + "Search"] }}{% else %}{{ t.missing }}{% endif %}{% endblock %}
+{% block title %}{{ t[search.type + "Search"] }}{% endblock %}
 {% block content %}
-  {% if not result %}<h1>{{ t.missing }}</h1>
-  {% else %}
   <a href="{{ root }}"><bdi>{{ result.name }}</bdi></a>
   <h1>{{ t[search.type + "Search"] }}</h1>
   <form method="get" action="{{ searchForm(root) }}">
@@ -61,6 +59,5 @@
   {% endif %}
   {% include "pagination.njk" %}
   {% endif %}
-  {% endif %}
-  {% if result and search.type == "sign" %}{% include "compose.njk" %}{% endif %}
+  {% if search.type == "sign" %}{% include "compose.njk" %}{% endif %}
 {% endblock %}
