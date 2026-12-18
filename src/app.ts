@@ -9,7 +9,7 @@ import { writing } from './writer.js';
 import { administration } from './admin.js';
 import type { Withdraw } from './administration.js';
 import { backchannelLogout } from './backchannel.js';
-import { browse } from './browse.js';
+import { browse, localizedMissingPage } from './browse.js';
 import { configureLogin, localOrigin } from './login.js';
 import { authentication } from './auth.js';
 import { localAuthentication } from './local-auth.js';
@@ -60,9 +60,13 @@ export function createApp(db: Pool, env: NodeJS.ProcessEnv, additional: Withdraw
     app.use(administration(db, auth.registration, auth.sessions, auth.challenge, withdraw, publishCollectionMedia, !!media));
   }
   app.use(browse(db, auth?.sessions, auth?.challenge, !!media));
-  app.use((_error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  app.use((error: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (res.headersSent) return res.destroy();
-    res.status(503).send("Service unavailable");
+    const unavailable = () => res.status(503).send("Service unavailable");
+    if (error instanceof URIError && 'status' in error && error.status === 400) {
+      return localizedMissingPage(req, res, unavailable);
+    }
+    unavailable();
   });
   return app;
 }

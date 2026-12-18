@@ -334,14 +334,16 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     if (!bytes) return res.status(503).type('text').send([t.noImage, t[field], value].join('\n'));
     res.type(format).send(bytes);
   });
-  routes.use((req, res, next) => {
-    if (!['GET', 'HEAD'].includes(req.method)) return next();
-    const locale = supportedLocale(/^\/([^/]+)\/.+/.exec(req.path)?.[1]);
-    if (!locale) return next();
-    const context = uiContext(locale);
-    res.set('Cache-Control', 'no-store');
-    res.set('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'");
-    res.status(404).send(templates.render('error.njk', { ...context, message: context.t.missingPage }));
-  });
+  routes.use(localizedMissingPage);
   return routes;
 }
+
+export const localizedMissingPage: RequestHandler = (req, res, next) => {
+  if (!['GET', 'HEAD'].includes(req.method)) return next();
+  const locale = supportedLocale(/^\/([^/]+)\/.+/.exec(req.path)?.[1]);
+  if (!locale) return next();
+  const context = uiContext(locale);
+  res.set('Cache-Control', 'no-store');
+  res.set('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+  res.status(404).send(templates.render('error.njk', { ...context, message: context.t.missingPage }));
+};

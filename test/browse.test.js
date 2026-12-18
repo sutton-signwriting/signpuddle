@@ -169,6 +169,12 @@ test('read failures return a localized 503 without diagnostics', async () => {
     assert.match(html, /href="\/pt-BR\/\?country=BR" hreflang="pt-BR"/);
     assert.match(html, /href="\/ar\/\?country=BR">إعادة المحاولة/);
     assert.doesNotMatch(html, /public_collections|health_probe|secret/);
+
+    const unsafe = await fetch(origin + '/ar/?language=%3Cunsafe%3E');
+    assert.equal(unsafe.status, 503);
+    const recovery = await unsafe.text();
+    assert.match(recovery, /href="\/pt-BR\/" hreflang="pt-BR"/);
+    assert.doesNotMatch(recovery, /unsafe/);
   } finally {
     await owner.query('GRANT SELECT ON public_collections, public_entries, legacy_ui TO health_probe');
   }
@@ -444,8 +450,8 @@ test('missing Collections, Entries and tools retain safe recovery links for GET 
       assert.equal(await head.text(), '');
     }
   }
-  for (const invalid of ['%3Cunsafe%3E', '%ZZ']) {
-    const missing = await fetch(origin + '/pt-BR/retired' + invalid);
+  for (const path of ['/retired%3Cunsafe%3E', '/retired%ZZ', '/collections/%ZZ']) {
+    const missing = await fetch(origin + '/pt-BR' + path);
     assert.equal(missing.status, 404);
     const html = await missing.text();
     assert.match(html, /Página não encontrada/);
