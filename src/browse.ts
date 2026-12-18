@@ -9,7 +9,7 @@ import { rateLimit } from 'express-rate-limit';
 import { searchWords } from './word-search.js';
 import { levels } from './policy.js';
 import {
-  tools, toolPage, toolLink, signText, browsePage, supportedLocale, localized, switchLocale,
+  tools, toolPage, toolLink, signText, browseLanguage, browsePage, supportedLocale, localized, switchLocale,
   signInLink, searchPage, searchForm, newEntryForm, pageContext,
 } from './browse-paths.js';
 import type { Challenge } from './auth.js';
@@ -56,6 +56,11 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     const browse = browsePage({ cid, eid, params: req.query });
     const { filters, page, invalid } = browse;
     const directoryReturn = (locale: typeof locales[number]) => !cid && localized(locale, browse.path());
+    function unavailable(context: ReturnType<typeof uiContext>) {
+      res.status(503).send(templates.render('error.njk', {
+        ...context, message: context.t.unavailable, recovery: directoryReturn(context.locale), recoveryLabel: context.t.tryAgain,
+      }));
+    }
     const ui = req.query.ui;
     let mapped;
     const accepted = req.acceptsLanguages(...locales);
@@ -82,11 +87,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         }
       }
     } catch {
-      const context = uiContext(prefix ?? mapped ?? fallback);
-      res.status(503).send(templates.render('error.njk', {
-        ...context, message: context.t.unavailable, recovery: directoryReturn(context.locale), recoveryLabel: context.t.tryAgain,
-      }));
-      return;
+      return unavailable(uiContext(prefix ?? mapped ?? fallback));
     }
     const uiLocale = prefix ?? mapped ?? principal?.locale ?? fallback;
     const context = {
@@ -234,10 +235,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         res.status(422).send(templates.render('error.njk', { ...context, message }));
         return;
       }
-      res.status(503).send(templates.render('error.njk', {
-        ...context, message: t.unavailable, recovery: directoryReturn(locale), recoveryLabel: t.tryAgain,
-      }));
-      return;
+      return unavailable(context);
     }
     const items = result.items.map(item => ({
       ...item, place: place(item.country, locale),
@@ -245,6 +243,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       countryUrl: localized(locale, browsePage({ params: { country: item.country } }).path()),
     }));
     const listing = 'total' in result ? result : null;
+    // Imported metadata may contain a backslash, which cannot travel in a Localized Destination.
+    if (listing) listing.language = listing.language.filter(value => browseLanguage.test(value));
     const controls = !listing ? [] : fields.map(field => ({
       field, selected: filters[field],
       options: field === 'region' ? listing.region : listing[field].map(value => ({

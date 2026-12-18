@@ -52,12 +52,14 @@ export function browsePage({ cid, eid, params = {} }: BrowseRequest) {
   return { ...state, root, path };
 }
 
+export const browseLanguage = /^[^\\\p{Cc}]{1,100}$/u;
+
 function parseBrowseQuery(params: Record<string, unknown>) {
   const filters: Filters = {};
   const rules = {
     country: /^[A-Z]{2}$/,
     region: /^[A-Z]{2}-[A-Z0-9]{1,3}$/,
-    language: /^[^\\\p{Cc}]{1,100}$/u,
+    language: browseLanguage,
     kind: /^(dictionary|literature|encyclopedia)$/,
   };
   let invalid = false;

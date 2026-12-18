@@ -112,7 +112,9 @@ test('the global creation link caches applicable Site Grants per session for at 
   assert.match(directory, link);
   assert.ok(directory.includes('href="/en/drafts"'));
   assert.ok(directory.includes('href="/auth/session"'));
-  assert.doesNotMatch(await (await get('/en/')).text(), /My drafts|Create Collection/);
+  const visitorPage = await (await get('/en/')).text();
+  assert.doesNotMatch(visitorPage, link);
+  assert.ok(!visitorPage.includes('href="/en/drafts"'));
   provider.response.profile.site_grants = [];
   const second = await signIn(sub);
   assert.doesNotMatch(await (await get('/en/', second.cookie)).text(), link);

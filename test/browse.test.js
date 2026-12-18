@@ -30,7 +30,7 @@ test('Collection geography requires a real subdivision of its country', async ()
 
 const id = '00000000-0000-4000-8000-00000000000';
 test('only published public Collections appear and direct links escape metadata', async () => {
-  await owner.query("UPDATE collections SET language='HiddenDialect', kind='encyclopedia' WHERE legacy_sgn IN (44,45,46)");
+  await owner.query("UPDATE collections SET region='BR-RJ', language='HiddenDialect', kind='encyclopedia' WHERE legacy_sgn IN (44,45,46)");
   await owner.query("UPDATE collections SET description='<script>alert(1)</script>' WHERE legacy_sgn=42");
   const browse = await fetch(origin + '/en/');
   assert.equal(browse.status, 200);
@@ -40,7 +40,7 @@ test('only published public Collections appear and direct links escape metadata'
   assert.match(html, /🇧🇷 Brazil/);
   assert.match(html, /São Paulo/);
   assert.ok(html.includes(`href="/en/collections/${id}1"`));
-  assert.doesNotMatch(html, /Private|Archived|Unpublished|HiddenDialect|Encyclopedia|<script>/);
+  assert.doesNotMatch(html, /Private|Archived|Unpublished|BR-RJ|Rio de Janeiro|HiddenDialect|Encyclopedia|<script>/);
   const detail = await fetch(origin + '/en/collections/' + id + '1');
   assert.equal(detail.status, 200);
   assert.match(await detail.text(), /&lt;script&gt;alert/);
@@ -344,6 +344,18 @@ test('Entry editors retain their source across languages and send the edited pre
   }
 });
 
+test('directory offers only usable language filters while keeping every readable Collection', async t => {
+  await owner.query('UPDATE collections SET language=$1 WHERE legacy_sgn=43', ['CoastalDialect\\West']);
+  t.after(() => owner.query("UPDATE collections SET language='ASL' WHERE legacy_sgn=43"));
+  // Options cover all readable Collections, even when their cards are filtered out.
+  const filtered = await (await fetch(origin + '/en/?country=BR')).text();
+  assert.match(filtered, /Libras/);
+  assert.doesNotMatch(filtered, /CoastalDialect/);
+  const directory = await (await fetch(origin + '/en/')).text();
+  assert.match(directory, /Ocean stories/);
+  assert.match(directory, /CoastalDialect/);
+});
+
 test('Orbit directory works across screen sizes and locales with and without scripts', async t => {
   const name = 'Encyclopedia' + 'X'.repeat(80);
   await owner.query(`INSERT INTO collections (name,kind,icon,language,country,public_level,published)
@@ -360,6 +372,11 @@ test('Orbit directory works across screen sizes and locales with and without scr
       await fits();
       assert.ok(await page.getByRole('navigation', { name: 'Interface language' }).isVisible());
       assert.ok(await page.evaluate(async () => (await document.fonts.load('700 16px Manrope')).length > 0));
+      const artwork = await page.evaluate(() => performance.getEntriesByType('resource')
+        .filter(entry => entry.decodedBodySize > 0).map(entry => new URL(entry.name).pathname));
+      assert.ok(artwork.includes('/assets/orbit/mark.svg'));
+      assert.ok(artwork.includes('/assets/orbit/sky.svg'));
+      assert.equal(await page.getByRole('main').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)');
       await page.keyboard.press('Tab');
       const focused = page.locator(':focus');
       assert.equal(await focused.innerText(), 'SignPuddle');
