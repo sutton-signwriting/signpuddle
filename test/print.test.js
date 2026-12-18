@@ -19,7 +19,7 @@ before(async t => {
   owner = new Client({ connectionString: service.ownerUrl });
   await owner.connect();
   await owner.query(await readFile('db/demo.sql', 'utf8'));
-  await owner.query('GRANT SELECT ON public_collections, public_entries TO health_probe');
+  await owner.query('GRANT SELECT ON public_collections, public_entries, public_terms TO health_probe');
 });
 
 function submit(path, params) {
@@ -90,7 +90,7 @@ test('Collection and Entry tools print in Chromium with and without JavaScript',
   for (const javaScriptEnabled of [false, true]) {
     const page = await browser.newPage({ javaScriptEnabled });
     page.setDefaultTimeout(3000);
-    await page.goto(root);
+    assert.equal((await page.goto(root)).status(), 200);
     await page.getByRole('link', { name: 'Customize' }).click();
     await page.locator('textarea').fill(sign);
     await page.locator('[name=scale]').fill('2');
