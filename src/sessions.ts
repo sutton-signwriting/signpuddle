@@ -183,7 +183,7 @@ export class Sessions extends SessionStore {
         INSERT INTO partner_session_status (session_id) SELECT id FROM opened
       `, [this.login.issuer, sub, locale, previous && digest(previous), new Date(Date.now()),
         digest(value), this.login.clientId, sid, authTime, accessToken, expiresAt, remembered, absolute, id, ciphertext, expires]);
-      if (!result.rowCount) throw Error('Expired Login authorization');
+      if (!result.rowCount) throw new AuthorizationRequired();
       return { value, locale, maxAge: remembered ? absolute * 1000 - Date.now() : undefined };
     });
   }

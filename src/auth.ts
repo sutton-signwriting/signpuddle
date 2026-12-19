@@ -2,7 +2,7 @@ import { destination, localized, resolveDestination, signedInDestination, sessio
 import { entryReference } from './entries.js';
 import { parseCookie } from 'cookie';
 import type { Sessions } from './sessions.js';
-import { digest, sessionName, type SessionStore } from './session-store.js';
+import { AuthorizationRequired, digest, sessionName, type SessionStore } from './session-store.js';
 import { exchange, recentAge, type Intent, type Login } from './login.js';
 import nunjucks from 'nunjucks';
 import { Router, urlencoded, type ErrorRequestHandler, type RequestHandler, type Response } from 'express';
@@ -81,6 +81,7 @@ export function browserRoutes(login: { origin: string; issuer?: string; isNexus?
     res.redirect(303, await signedOut(res.locals.explicitLocale));
   });
   const unavailable: ErrorRequestHandler = (error, _req, res, _next) => {
+    if (error instanceof AuthorizationRequired) return failure(res, 400);
     failure(res, error?.status === 413 ? 413 : 503);
   };
   return { routes, throttle, form, protect, unavailable };

@@ -19,11 +19,12 @@ test('browse destinations retain only their own state across paging, locale chan
     assert.equal(page.path(1), first);
     assert.equal(page.path(), current);
     const target = navigation.destination(current);
-    assert.deepEqual(target, { locale: undefined, path: current });
+    const resource = row ? { entry: { cid, eid } } : {};
+    assert.deepEqual(target, { locale: undefined, path: current, ...resource });
     const localized = navigation.resolveDestination(target, 'pt-BR');
     assert.equal(localized, '/pt-BR' + current);
     const explicit = navigation.destination(localized);
-    assert.deepEqual(explicit, { locale: 'pt-BR', path: localized });
+    assert.deepEqual(explicit, { locale: 'pt-BR', path: localized, ...resource });
     assert.equal(navigation.resolveDestination(explicit, 'en'), localized);
     assert.equal(navigation.switchLocale(explicit, 'ar'), '/ar' + current);
   }
@@ -188,7 +189,8 @@ test('ordinary sign-in and step-up share localized pages but allow different ret
   ]) {
     assert.equal(path, '/pt-BR' + route);
     const target = { locale: 'pt-BR', path };
-    assert.deepEqual(navigation.destination(path), signIn ? target : undefined, path);
+    const ordinary = route === entry ? { ...target, entry: { cid, eid } } : target;
+    assert.deepEqual(navigation.destination(path), signIn ? ordinary : undefined, path);
     assert.deepEqual(navigation.destination(path, 'step-up'), stepUp ? target : undefined, path);
     assert.equal(navigation.destination(route, 'step-up'), undefined);
     if (route !== entry) assert.equal(navigation.destination(route), undefined);
@@ -269,7 +271,9 @@ test('reading layouts and Split return through localized destinations with valid
     entry + '?from=search&type=symbol&q=100&page=2&layout=columns&hit=signtext-2']) {
     const path = '/pt-BR' + suffix;
     const target = navigation.destination(path);
-    assert.deepEqual(target, { locale: 'pt-BR', path });
+    const hit = suffix.split('&hit=')[1];
+    const resource = suffix.startsWith(entry) ? { entry: { cid, eid, hit } } : {};
+    assert.deepEqual(target, { locale: 'pt-BR', path, ...resource });
     assert.equal(navigation.switchLocale(target, 'ar'), '/ar' + suffix);
     assert.equal(navigation.destination(new URL(navigation.signInLink(path), 'https://example.org').searchParams.get('returnTo')).path, path);
   }
@@ -290,7 +294,8 @@ test('Collection topics and sorting survive paging, language switches, Split and
   for (const path of ['/ar' + cards.path(2), '/ar' + entry + '?from=browse&' + options + '&page=2&layout=reader']) {
     const afterLogin = new URL(navigation.signInLink(path), 'https://example.org').searchParams.get('returnTo');
     const target = navigation.destination(afterLogin);
-    assert.deepEqual(target, { locale: 'ar', path });
+    const resource = path.startsWith('/ar' + entry) ? { entry: { cid, eid, hit: undefined } } : {};
+    assert.deepEqual(target, { locale: 'ar', path, ...resource });
     assert.equal(navigation.switchLocale(target, 'pt-BR'), '/pt-BR' + path.slice(3));
   }
   for (const query of ['sort=bad', 'sort=asc&sort=desc', 'topic=bird&topic=tree', 'topic=%0A', 'topic=' + 'a'.repeat(101)]) {

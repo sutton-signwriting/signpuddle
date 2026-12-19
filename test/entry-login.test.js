@@ -37,6 +37,7 @@ before(async t => {
   await owner.query('DELETE FROM schema_migrations WHERE version=24');
   migrate();
   await grantWebAccess(owner);
+  await owner.query('REVOKE ALL ON entries FROM health_probe; GRANT SELECT (id, entry_reference) ON entries TO health_probe');
   const db = new Pool({ connectionString: webUrl });
   const listen = await httpsFixture(t);
   provider = await login(async (host, app) => {
@@ -160,22 +161,33 @@ test('existing and new Entries keep distinct decimal references across edits and
   assert.equal(provider.pushes.length, count);
 });
 
-async function rejected(flow, status, ...cookies) {
-  const result = await flow.finish(...cookies);
+async function attempt(path = split, cookie = '', origin = base) {
+  return authorize(await start(path, cookie, origin), cookie, origin);
+}
+
+async function sessionState() {
+  return (await owner.query(`SELECT s.id, st.closing_at FROM partner_sessions s
+    LEFT JOIN partner_session_status st ON st.session_id=s.id ORDER BY s.id`)).rows;
+}
+
+async function rejected(flow, status, cookie, expected) {
+  expected ??= await sessionState();
+  const result = await flow.finish(cookie);
   assert.equal(result.status, status);
   assert.equal(location(result), null);
   assert.equal(sessionCookie(result), undefined);
   assert.equal((await flow.finish()).status, 400);
+  assert.deepEqual(await sessionState(), expected);
 }
 
 test('a pushed callback rejects ambiguity, swapped browsers, mismatched UserInfo and expired authorization', async () => {
   for (const key of ['state', 'iss', 'code', 'error']) {
-    const flow = await authorize(await start());
+    const flow = await attempt();
     flow.callback.searchParams.append(key, 'other');
     await rejected(flow, 400);
   }
-  const flow = await authorize(await start());
-  const other = await authorize(await start());
+  const flow = await attempt();
+  const other = await attempt();
   assert.equal((await flow.finish('', other.binding)).status, 400);
   provider.response.profile = { sub: '9a3efced-f923-4646-8453-21ea37760e27' };
   try {
@@ -189,18 +201,19 @@ test('a pushed callback rejects ambiguity, swapped browsers, mismatched UserInfo
 });
 
 test('an Entry attempt cannot change destination or replace a session closed during UserInfo', async () => {
-  const visitor = await authorize(await start());
-  const cookie = sessionCookie(await (await authorize(await start())).finish()).split(';')[0];
+  const prior = await sessionState();
+  const visitor = await attempt();
+  const cookie = sessionCookie(await (await attempt()).finish()).split(';')[0];
   await rejected(visitor, 403, cookie);
-  const swapped = await authorize(await start(entry, cookie), cookie);
+  const swapped = await attempt(entry, cookie);
   await rejected(swapped, 403, '');
 
-  const changed = await authorize(await start());
+  const changed = await attempt();
   await owner.query(`UPDATE auth_transactions SET return_path='/en/'
     WHERE state_digest=sha256(convert_to($1, 'UTF8'))`, [changed.callback.searchParams.get('state')]);
   await rejected(changed, 403);
 
-  const pending = await authorize(await start(entry, cookie), cookie);
+  const pending = await attempt(entry, cookie);
   const page = await fetch(base + '/auth/session', { headers: { cookie } });
   const csrf = /name="csrf" value="([\w-]+)"/.exec(await page.text())[1];
   provider.response.onUserInfo = async () => {
@@ -210,7 +223,7 @@ test('an Entry attempt cannot change destination or replace a session closed dur
     assert.equal(logout.status, 303);
   };
   try {
-    await rejected(pending, 403);
+    await rejected(pending, 403, cookie, prior);
     assert.equal((await fetch(base + '/auth/session', { headers: { cookie } })).status, 401);
   } finally {
     delete provider.response.onUserInfo;
@@ -220,7 +233,7 @@ test('an Entry attempt cannot change destination or replace a session closed dur
 test('success and cancellation restore the local reading anchor only after checking the response issuer and state', async () => {
   const path = entry + '?from=search&type=symbol&q=100&layout=reader&hit=signtext-2';
   const cancel = async () => {
-    const flow = await authorize(await start(path));
+    const flow = await attempt(path);
     flow.callback.searchParams.delete('code');
     flow.callback.searchParams.set('error', 'access_denied');
     return flow;
@@ -233,14 +246,32 @@ test('success and cancellation restore the local reading anchor only after check
   const wrong = await cancel();
   wrong.callback.searchParams.set('iss', localIssuer);
   await rejected(wrong, 400);
+  const prior = await sessionState();
   const cancelled = await cancel();
   const response = await cancelled.finish();
   assert.equal(sessionCookie(response), undefined);
   assert.equal(location(response), path + '#signtext-2');
   assert.equal((await cancelled.finish()).status, 400);
-  const success = await (await authorize(await start(path))).finish();
+  assert.deepEqual(await sessionState(), prior);
+  const success = await (await attempt(path)).finish();
   assert.equal(location(success), path + '#signtext-2');
   assert.ok(sessionCookie(success));
+});
+
+test('a Saved Split hit keeps its anchor but drops a visit-only selection from both Back links', async () => {
+  const origin = await partner();
+  const other = '10000000-0000-4000-8000-000000000099';
+  const query = '?from=search&type=symbol&q=100&list=saved&frequency=base&returnPage=1';
+  const focus = '&focus=spatial.S100&hit=sign-1';
+  const flow = await attempt(entry + query + '&returnSelected=' + other + '&returnHit=sign-1' + focus, '', origin);
+  const result = await flow.finish();
+  assert.equal(location(result), entry + query + focus + '#sign-1');
+  const headers = { cookie: sessionCookie(result).split(';')[0] };
+  const detail = await fetch(origin + location(result), { headers });
+  const back = (await detail.text()).match(/rel="up" href="([^"]+)"/)[1].replaceAll('&amp;', '&');
+  const report = await fetch(origin + back, { headers });
+  assert.equal(report.status, 200);
+  assert.doesNotMatch(await report.text(), new RegExp(other));
 });
 
 const renewal = { OIDC_ALLOW_RENEWAL: 'true', PARTNER_TOKEN_KEY: randomBytes(32).toString('base64url') };
@@ -253,7 +284,7 @@ test('only approved renewal requests consent and the authenticated grant determi
       ['openid profile remember_session_extra', false, false],
       ['openid profile remember_session offline_access', true, true],
     ]) {
-      const flow = await authorize(await start(entry, '', origin), '', origin);
+      const flow = await attempt(entry, '', origin);
       assert.equal(provider.pushes.at(-1).scope, 'openid profile remember_session offline_access');
       assert.equal(provider.pushes.at(-1).prompt, 'consent');
       provider.response.scope = scope;
@@ -334,4 +365,40 @@ test('localized readers keep visit bookmarks through cancellation and return sig
       await page.close();
     }
   }
+});
+
+test('a private Entry requires a current Collection Grant before each push', async t => {
+  const origin = await partner();
+  const cookie = sessionCookie(await (await attempt(entry, '', origin)).finish()).split(';')[0];
+  const page = await fetch(origin + '/auth/session', { headers: { cookie } });
+  const actor = /<bdi>([a-f0-9-]{36})<\/bdi>/.exec(await page.text())[1];
+  await owner.query('UPDATE collections SET public_level=0 WHERE id=$1', [cid]);
+  t.after(() => owner.query('UPDATE collections SET public_level=1 WHERE id=$1', [cid]));
+  await owner.query(`INSERT INTO collection_grants (collection_id, principal_id, level, grantor_id, origin)
+    VALUES ($1, $2, 1, $2, 'manual')`, [cid, actor]);
+  const count = provider.pushes.length;
+  assert.equal((await start(entry, '', origin)).status, 404);
+  assert.equal((await start(entry, cookie, origin)).status, 303);
+  assert.equal(provider.pushes.at(-1).signpuddle, 'read:1');
+  await owner.query('DELETE FROM collection_grants WHERE collection_id=$1 AND principal_id=$2', [cid, actor]);
+  assert.equal((await start(entry, cookie, origin)).status, 404);
+  assert.equal(provider.pushes.length, count + 1);
+});
+
+test('authorization expiring during UserInfo rolls back rotation and keeps the initiating session usable', async t => {
+  const origin = await partner();
+  const cookie = sessionCookie(await (await attempt(entry, '', origin)).finish()).split(';')[0];
+  const flow = await attempt(entry, cookie, origin);
+  const { rows: [deadline] } = await owner.query(`UPDATE auth_transactions
+    SET expires_at=clock_timestamp()+interval '1 second' WHERE state_digest=sha256(convert_to($1, 'UTF8'))
+    RETURNING expires_at`, [flow.callback.searchParams.get('state')]);
+  let reachedUserInfo = false;
+  provider.response.onUserInfo = async () => {
+    reachedUserInfo = true;
+    await owner.query('SELECT pg_sleep_until($1)', [deadline.expires_at]);
+  };
+  t.after(() => { delete provider.response.onUserInfo; });
+  await rejected(flow, 400);
+  assert.ok(reachedUserInfo);
+  assert.equal((await fetch(origin + '/auth/session', { headers: { cookie } })).status, 200);
 });

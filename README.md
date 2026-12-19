@@ -135,10 +135,11 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 023 and grant the web role the following additional permissions.
+migrations through 024 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
+GRANT SELECT (id, entry_reference) ON entries TO signpuddle;
 GRANT SELECT, INSERT, UPDATE (locale) ON principals TO signpuddle;
 GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, first_activity, refresh_ciphertext,
   access_token, access_expires_at, recent_auth_time, additional_sids) ON partner_sessions TO signpuddle;
@@ -171,8 +172,14 @@ per instance. Keep proxy logs free of query strings, cookies, headers and
 bodies, disable database parameter logging and bypass caching on auth routes
 and personalized pages.
 
-Use **Sign in** on a Collection. Login offers eligible writers a device
-choice. The default session ends after eight hours or two hours idle.
+Use **Sign in** on a Collection or Entry. For the three registrations above,
+Login must advertise a same-origin pushed authorization request endpoint.
+SignPuddle sends Login the read action and decimal Entry number. Reading
+state stays on SignPuddle. A failed push stops sign-in. Independent OIDC
+registrations keep ordinary sign-in without Entry context.
+
+Login offers eligible readers and writers a device choice. The default
+session ends after eight hours or two hours idle.
 A granted `remember_session` changes those limits to seven days and
 24 hours idle. The persistent cookie expires at the original absolute
 deadline. **My session** offers **Confirm recent sign-in** for a 15-minute

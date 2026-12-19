@@ -22,29 +22,35 @@ export function switchLocale(target: Destination, locale: Locale) {
   return localized(locale, route);
 }
 
+function destinationPath(target: Destination, fallback: Locale) {
+  return target.locale ? target.path : switchLocale(target, fallback);
+}
+
+function anchored(path: string, hit?: string) {
+  return hit ? path + '#' + hit : path;
+}
+
 export function resolveDestination(target: Destination, fallback: Locale) {
-  const path = target.locale ? target.path : switchLocale(target, fallback);
-  return target.entry?.hit ? path + '#' + target.entry.hit : path;
+  return anchored(destinationPath(target, fallback), target.entry?.hit);
 }
 
 // A visit selection can still be read after sign-in, even with no account saves.
 // Keep the visit's result options on Split without importing its list.
 export function signedInDestination(target: Destination, fallback: Locale) {
-  const path = resolveDestination(target, fallback);
-  if (target.entry) return path;
+  const path = destinationPath(target, fallback);
   const [base, query] = path.split('?');
   const options = new URLSearchParams(query);
-  if (options.get('list') !== 'saved') return path;
+  if (options.get('list') !== 'saved') return anchored(path, target.entry?.hit);
   // A frequency report may point back to a different visit-only selection.
   options.delete('returnSelected');
   options.delete('returnHit');
   const results = base + '?' + options;
   const selected = options.get('selected');
-  if (!selected) return results;
+  if (!selected) return anchored(results, target.entry?.hit);
   const cid = base.split('/')[3];
   const entry = protectedPages(target.locale ?? fallback).entry(cid, selected);
   const hit = options.get('hit') ?? undefined;
-  return splitPath(entry, results, hit) + (hit ? '#' + hit : '');
+  return anchored(splitPath(entry, results, hit), hit);
 }
 
 function unsafeReturnValue(key: string, data: string) {
