@@ -7,9 +7,29 @@ import { release } from '../support/release.js';
 import assert from 'node:assert/strict';
 import { createInterface } from 'node:readline';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { docker } from '../support/service.js';
+
+const forwarded = [
+  '__Host-signpuddle=abc', '__Host-signpuddle-login=xyz', '__Host-signpuddle-visit=visit',
+  '__Host-signpuddle-reader=reader', '__Host-signpuddle-window=attempt', '__Host-signpuddle-focus=focus',
+  '__Host-signpuddle-media=' + 'a'.repeat(43), '__Host-signpuddle-deleted=' + 'b'.repeat(43),
+  '__Host-signpuddle-grant=' + 'c'.repeat(43), '__Host-signpuddle-publication=' + 'd'.repeat(43),
+  '__Host-signpuddle-reassigned=12.' + 'e'.repeat(43),
+];
+const standalone = ['__Host-signpuddle-local=local'];
+
+test('each SignPuddle cookie has a forwarding or filtering case in the nginx test', async () => {
+  const covered = new Set([...forwarded, ...standalone].map(pair => pair.split('=')[0]));
+  for (const file of await readdir('src', { recursive: true })) {
+    if (!file.endsWith('.ts')) continue;
+    const source = await readFile('src/' + file, 'utf8');
+    for (const [, name] of source.matchAll(/['"`](__Host-signpuddle[\w-]*)['"`]/g)) {
+      assert.ok(covered.has(name), `Add an nginx case for ${name} from ${file}`);
+    }
+  }
+});
 
 for (const [frozen, access] of [[false, 'off'], [true, 'off'], [false, 'env'], [true, 'flag']]) {
   test(`nginx isolates projections and rewrites headers, freeze=${frozen}, Access=${access}`, t => exerciseOrigin(t, frozen, access));
@@ -19,8 +39,6 @@ async function exerciseOrigin(t, frozen, access) {
   const root = await mkdtemp('/tmp/nexus-nginx-');
   t.after(() => rm(root, { recursive: true }));
   const uuid = '00000000-0000-4000-8000-000000000001';
-  const notice = '__Host-signpuddle-media=' + 'a'.repeat(43) + '; __Host-signpuddle-deleted=' + 'b'.repeat(43) +
-    '; __Host-signpuddle-grant=' + 'c'.repeat(43);
   const media = '/' + uuid + '/' + uuid + '/' + uuid + '.gif';
   const entry = '/' + uuid + '/entries.json';
   let config = '';
@@ -61,7 +79,7 @@ async function exerciseOrigin(t, frozen, access) {
       'x-forwarded-host': 'wrong.test', 'x-forwarded-proto': 'http', 'x-forwarded-for': '192.0.2.1',
       forwarded: 'for=wrong', 'x-real-ip': 'wrong', origin: 'https://' + host,
       'x-login-window': 'attempt',
-      cookie: 'CF_Authorization=gate; __Host-signpuddle=abc; __Host-signpuddle-login=xyz; __Host-signpuddle-visit=visit; __Host-signpuddle-reader=reader; __Host-signpuddle-window=attempt; __Host-signpuddle-focus=focus; ' + notice,
+      cookie: ['CF_Authorization=gate', ...standalone, ...forwarded].join('; '),
     };
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
       const response = await send('/en/collections/new', {
@@ -90,6 +108,12 @@ async function exerciseOrigin(t, frozen, access) {
       method: 'POST', headers: { ...headers, 'cf-access-jwt-assertion': 'synthetic' },
     });
     assert.equal(logout.status, 200);
+    const malformed = await send('/healthz', { headers: {
+      ...headers, 'cf-access-jwt-assertion': 'synthetic',
+      cookie: '__Host-signpuddle-publication=short; __Host-signpuddle-reassigned=12x' + 'e'.repeat(43),
+    } });
+    assert.equal(malformed.status, 200);
+    assert.doesNotMatch(malformed.body, /__Host-signpuddle/);
     for (const path of paths) {
       const anonymous = await send(path, { headers });
       assert.equal(anonymous.status, stage && access !== 'off' ? 403 : path.startsWith('/oidc') ? 404 : 200);
@@ -102,7 +126,7 @@ async function exerciseOrigin(t, frozen, access) {
       if (path.startsWith('/oidc')) assert.equal(response.status, 404);
       else if (path.includes(uuid)) assert.equal(response.body, stage ? 'staging' : 'production');
       else assert.equal(response.body, (stage ? '3201' : '3200') +
-        '|' + host + '|' + host + '|192.0.2.33|https||||||__Host-signpuddle=abc; __Host-signpuddle-login=xyz; __Host-signpuddle-visit=visit; __Host-signpuddle-reader=reader; __Host-signpuddle-window=attempt; __Host-signpuddle-focus=focus; ' + notice + '|attempt|https://' + host);
+        '|' + host + '|' + host + '|192.0.2.33|https||||||' + forwarded.join('; ') + '|attempt|https://' + host);
     }
   }
 }
