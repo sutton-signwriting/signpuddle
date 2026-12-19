@@ -285,7 +285,13 @@ test('only a current Admin can inspect same-issuer members by Global Account UUI
   const own = await (await get(members + '?member=' + actor.sub, actor.cookie)).text();
   assert.match(own, /Your access is read-only/);
   assert.doesNotMatch(own, /Update grant/);
-  const missing = async id => (await get(members + '?member=' + id, actor.cookie)).text();
+  const missing = async id => {
+    const response = await get(members + '?member=' + id, actor.cookie);
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.ok(body.includes('value="' + id + '"'));
+    return body.replace('value="' + id + '"', 'value=""');
+  };
   const empty = await missing(randomUUID());
   assert.match(empty, /No matching account/);
   assert.equal(await missing(foreign), empty);
@@ -393,16 +399,21 @@ test('inspection separates explicit grants, public defaults and private denial f
   assert.equal((await submit({ action: 'grant', subject: regional.sub, level: 2 })).status, 303);
   assert.match(await inspect(), /Explicit grant.*Add.*Collection access.*Edit/s);
   const before = revisionOf(await inspect());
-  const denial = await submit({ action: 'grant', subject: actor.sub, level: 1 });
-  assert.equal(denial.status, 409);
-  assert.doesNotMatch(await denial.text(), new RegExp(actor.sub + '|' + regional.sub));
-  assert.equal(revisionOf(await inspect()), before);
-  assert.match(await (await get(admin + '/members?member=' + actor.sub, actor.cookie)).text(), /Explicit grant.*Admin/s);
+  for (const [status, fields] of [
+    [409, { subject: actor.sub, level: 1 }],
+    [422, { subject: regional.id, level: 1 }],
+    [422, { subject: actor.sub, account: regional.id, level: 4 }],
+  ]) {
+    const denial = await submit({ action: 'grant', ...fields });
+    assert.equal(denial.status, status);
+    assert.doesNotMatch(await denial.text(), new RegExp([actor.sub, actor.id, regional.sub, regional.id].join('|')));
+    const unchanged = await inspect();
+    assert.equal(revisionOf(unchanged), before);
+    assert.match(unchanged, /Explicit grant.*Add.*Collection access.*Edit/s);
+    assert.match(await (await get(admin + '/members?member=' + actor.sub, actor.cookie)).text(), /Explicit grant.*Admin/s);
+  }
   assert.deepEqual((await owner.query("SELECT new_policy->'grant'->>'principal_id' AS target FROM audit_events WHERE action='grant'")).rows,
     [{ target: regional.id }]);
-  assert.equal((await submit({ action: 'grant', subject: regional.id, level: 1 })).status, 422);
-  assert.equal((await submit({ action: 'grant', subject: actor.sub, account: regional.id, level: 4 })).status, 422);
-  assert.match(await inspect(), /Explicit grant.*Add.*Collection access.*Edit/s);
 });
 
 test('an Admin cannot change their own grant even with another Admin', async () => {
@@ -821,7 +832,7 @@ test('Split A keeps the member page, selection and localized focus with or witho
         assert.ok(page.url().startsWith(roster + '?page=2'));
         assert.ok(await row.evaluate(link => link === document.activeElement));
         const input = page.getByLabel(label);
-        const partial = person.sub.slice(0, -1);
+        const partial = person.sub.slice(0, -1) + (javaScriptEnabled ? '' : 'g');
         await input.fill(partial);
         await Promise.all([page.waitForURL(roster + '?page=2&member=' + partial), input.press('Enter')]);
         assert.ok((await page.locator(':focus').innerText()).includes(invalid));

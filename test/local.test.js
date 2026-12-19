@@ -322,14 +322,16 @@ test('only explicit grants open private content, even for recovery and an identi
   assert.ok(access.includes(creator.id) && access.includes(recovery.id));
   assert.doesNotMatch(access, /Global Account|Login|Site Grants|\/admin\/grants|Creator|Recovery/);
   assert.match(await (await get(members + account, creator.cookie)).text(), /No matching account/);
-  assert.equal((await post(path + '/admin', creator.cookie, {
-    csrf: creator.csrf, action: 'grant', subject: localAccount.subject, level: '1', revision: '2',
-  })).status, 422);
-  assert.equal((await fetch(partner + path, { headers })).status, 404);
+  for (const fields of [{ subject: localAccount.subject, level: '1' }, { account, level: '5' }]) {
+    const denied = await post(path + '/admin', creator.cookie, {
+      csrf: creator.csrf, action: 'grant', revision: '2', ...fields,
+    });
+    assert.equal(denied.status, 422);
+    assert.doesNotMatch(await denied.text(), new RegExp([creator.id, recovery.id, localAccount.subject, account].join('|')));
+    assert.match(await (await get(members + creator.id, creator.cookie)).text(), /Explicit grant.*Admin/s);
+    assert.equal((await fetch(partner + path, { headers })).status, 404);
+  }
   assert.equal((await get(path, cookie)).status, 404);
-  assert.equal((await post(path + '/admin', creator.cookie, {
-    csrf: creator.csrf, action: 'grant', account, level: '5', revision: '2',
-  })).status, 422);
   assert.equal((await get(path, creator.cookie)).status, 200);
   assert.equal(cli(['reset', 'Creator'], 'synthetic replacement'), 0);
   assert.equal((await get(path, creator.cookie)).status, 404);

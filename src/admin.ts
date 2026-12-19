@@ -78,7 +78,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
           ...context, ...result, cid, roles, csrf, path, local: !login.issuer, switches,
           privileges: login.isNexus && login.issuer + localized(locale, '/admin/grants'),
           onPage: result.members.some(person => person.account === member),
-          page, invalid, correction, missing: member !== undefined && !result.selected,
+          page, invalid, correction: result.selected ? '' : correction, missing: member !== undefined && !result.selected,
         }));
         return;
       }
