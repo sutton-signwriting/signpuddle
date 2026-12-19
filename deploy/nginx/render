@@ -41,6 +41,10 @@ map \$http_cookie \$sp_${port}_binding {
     default "";
     "~(?:^|; *)__Host-signpuddle-login=([A-Za-z0-9_-]+)(?:;|$)" "__Host-signpuddle-login=\$1";
 }
+map \$http_cookie \$sp_${port}_visit {
+    default "";
+    "~(?:^|; *)__Host-signpuddle-visit=([A-Za-z0-9_-]+)(?:;|$)" "__Host-signpuddle-visit=\$1";
+}
 server {
     listen 127.0.0.1:$origin;
     server_name $host;
@@ -66,7 +70,7 @@ server {
         proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-For \$remote_addr;
-        proxy_set_header Cookie "\$sp_${port}_session; \$sp_${port}_binding";
+        proxy_set_header Cookie "\$sp_${port}_session; \$sp_${port}_binding; \$sp_${port}_visit";
         proxy_set_header Origin \$http_origin;
         proxy_set_header Content-Type \$http_content_type;
         proxy_set_header Content-Encoding \$http_content_encoding;

@@ -909,7 +909,8 @@ is unavailable on all three hosts.
 1. Rehearse staging first. Agree on the exact [Login registration](#sign-in-with-login)
    and [private listener](#back-channel-logout). For www provision the distinct
    `signpuddle-www` client, `https://www.signpuddle.org/auth/callback` and
-   `https://www.signpuddle.org/signed-out`. Use fresh client and renewal
+   `https://www.signpuddle.org/signed-out`. Generate each client secret from
+   at least 32 random bytes and use fresh renewal
    secrets. Review and appoint Site Grants explicitly for `www.signpuddle.org`.
    Preserve the apex registration for rollback. Keep `receiveClaims` unset.
    Apex is never eligible. This release has no receiver. Only after separate

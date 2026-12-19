@@ -30,12 +30,16 @@ test('paired production uses its own literal Login site, audience and browser de
 });
 
 test('a Nexus registration cannot fall back to independent OIDC under another host or port', () => {
-  for (const origin of ['https://www.signpuddle.org:444', 'https://www.signpuddle.org.', 'https://other.test']) {
+  for (const origin of ['https://www.signpuddle.org:444', 'https://www.signpuddle.org.']) {
     assert.throws(() => configureLogin({
-      ...production, SIGNPUDDLE_ORIGIN: origin, OIDC_SITE: 'www.signpuddle.org',
-      OIDC_ISSUER: 'https://login.signwriting.org', OIDC_CLIENT_ID: 'signpuddle-www',
+      ...production, SIGNPUDDLE_ORIGIN: origin, OIDC_SITE: 'independent.test',
+      OIDC_ISSUER: 'https://login.example', OIDC_CLIENT_ID: 'synthetic',
     }), /Login registration/);
   }
+  assert.throws(() => configureLogin({
+    ...production, SIGNPUDDLE_ORIGIN: 'https://other.test', OIDC_SITE: 'www.signpuddle.org',
+    OIDC_ISSUER: 'https://login.signwriting.org', OIDC_CLIENT_ID: 'signpuddle-www',
+  }), /Login registration/);
 });
 
 test('only the staging registration can use Login Access credentials', () => {

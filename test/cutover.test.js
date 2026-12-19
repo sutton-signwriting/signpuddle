@@ -107,6 +107,7 @@ async function routing(t, { web, root, dir, source }) {
     const freeze = phase !== 'open';
     const args = freeze ? ['production', '--freeze'] : ['production'];
     const server = execFileSync('deploy/nginx/render', args, { encoding: 'utf8' })
+      .replace('$http_host != signpuddle.org', '$http_host != ' + canonical)
       .replace('127.0.0.1:3280', canonical).replace('127.0.0.1:3200', upstream);
     const files = `location /signpuddle2.0/data/ { return 200 '${frozen}'; }`;
     const old = `${phase === 'initial' ? '' : 'if ($request_method !~ ^(GET|HEAD)$) { return 503; }'}

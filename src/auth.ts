@@ -33,7 +33,7 @@ export function failure(res: Response, status: number) {
 
 export type Challenge = (res: Response, path: string, intent: 'step-up' | 'continue', sessionId: string) => void;
 
-export function browserRoutes(login: { origin: string; issuer?: string; accountOrigin?: string }, sessions: SessionStore,
+export function browserRoutes(login: { origin: string; issuer?: string; isNexus?: boolean }, sessions: SessionStore,
   signedOut: (locale?: Locale) => Promise<string>) {
   const settings = login.issuer
     ? { referrer: 'no-referrer', attempts: 30, formLimit: '1kb' }
@@ -69,7 +69,7 @@ export function browserRoutes(login: { origin: string; issuer?: string; accountO
       switches: locales.map(tag => ({ tag, name: languages[tag], href: sessionPath(tag) })),
       localeQuery: explicit ? '?locale=' + locale : '',
       failed, continued, id: principal?.id, recent: principal?.recent, canAuthorize: principal && !principal.id,
-      accountOrigin: principal?.id && login.accountOrigin,
+      accountOrigin: principal?.id && login.isNexus && login.issuer,
       signIn: (!principal?.id || (failed && continued)) && sessionSignIn(explicit),
       csrf: sessions.csrfToken(req),
     }));

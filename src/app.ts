@@ -84,8 +84,8 @@ function configureAuthentication(db: Pool, env: NodeJS.ProcessEnv) {
   const auth = authentication(db, registration, sessions);
   void sessions.retryClosures();
   const routes = express.Router().use(backchannelLogout(registration, sessions));
-  if (registration.accountOrigin) {
-    if (registration.site === 'www.signpuddle.org') routes.use(apexBookmarks(registration.origin));
+  if (registration.isNexus) {
+    if (registration.site === 'www.signpuddle.org') routes.use(apexBookmarks(db, registration.origin));
     routes.use((req, res, next) => {
       if (req.headers.host !== registration.site) return res.status(421).end();
       next();

@@ -12,7 +12,7 @@ try {
     backchannelLogoutUri: `http://127.0.0.1:${login.logoutPort}/oidc/backchannel-logout`,
   };
   // This release has no Account Claim receiver, even on a paired origin.
-  if (!login.accountOrigin || issuer !== login.issuer ||
+  if (!login.isNexus || issuer !== login.issuer || expected.secret.length < 32 ||
       Object.entries(expected).some(([key, value]) => client[key] !== value) ||
       (client.receiveClaims !== undefined && client.receiveClaims !== false)) throw Error();
   console.log('Login registration matches. Claim delivery disabled.');

@@ -147,7 +147,7 @@ test('offline release check binds the proposed Login client and rejects prematur
   const www = {
     issuer: 'https://login.signwriting.org',
     client: {
-      id: 'signpuddle-www', secret: 'synthetic-www', site: 'www.signpuddle.org',
+      id: 'signpuddle-www', secret: 'synthetic-www-private-client-secret-0001', site: 'www.signpuddle.org',
       redirectUri: 'https://www.signpuddle.org/auth/callback', postLogoutUri: 'https://www.signpuddle.org/signed-out',
       backchannelLogoutUri: 'http://127.0.0.1:3200/oidc/backchannel-logout',
     },
@@ -155,7 +155,7 @@ test('offline release check binds the proposed Login client and rejects prematur
   const apex = {
     issuer: www.issuer,
     client: {
-      id: 'signpuddle', secret: 'synthetic-apex', site: 'signpuddle.org',
+      id: 'signpuddle', secret: 'synthetic-apex-private-client-secret-0001', site: 'signpuddle.org',
       redirectUri: 'https://signpuddle.org/auth/callback', postLogoutUri: 'https://signpuddle.org/signed-out',
       backchannelLogoutUri: www.client.backchannelLogoutUri,
     },
@@ -163,17 +163,17 @@ test('offline release check binds the proposed Login client and rejects prematur
   const staging = {
     issuer: 'https://login-test.signwriting.org',
     client: {
-      id: 'signpuddle-test', secret: 'synthetic-staging', site: 'test.signpuddle.org',
+      id: 'signpuddle-test', secret: 'synthetic-staging-private-client-secret-0001', site: 'test.signpuddle.org',
       redirectUri: 'https://test.signpuddle.org/auth/callback', postLogoutUri: 'https://test.signpuddle.org/signed-out',
       backchannelLogoutUri: 'http://127.0.0.1:4201/oidc/backchannel-logout',
     },
   };
-  const check = (registration, client = {}, issuer = registration.issuer) => {
+  const check = (registration, client = {}, issuer = registration.issuer, port) => {
     const stage = registration === staging;
     const result = spawnSync('deploy/start', [stage ? 'staging' : 'production', 'verify-registration'], {
       env: {
         PATH: process.env.PATH, SIGNPUDDLE_ORIGIN: 'https://' + registration.client.site,
-        OIDC_CLIENT_SECRET: registration.client.secret, SIGNPUDDLE_PORT: stage ? '4201' : '3200',
+        OIDC_CLIENT_SECRET: registration.client.secret, SIGNPUDDLE_PORT: port ?? (stage ? '4201' : '3200'),
       },
       input: JSON.stringify({ issuer, client: { ...registration.client, ...client } }), encoding: 'utf8',
     });
@@ -189,6 +189,10 @@ test('offline release check binds the proposed Login client and rejects prematur
     assert.equal(check(www, { [field]: apex.client[field] }), 1, field);
     assert.equal(check(staging, { [field]: www.client[field] }), 1, field);
   }
+  for (const port of ['0', '65536']) {
+    assert.equal(check(www, { backchannelLogoutUri: `http://127.0.0.1:${port}/oidc/backchannel-logout` }, www.issuer, port), 1);
+  }
+  assert.equal(check({ ...www, client: { ...www.client, secret: 'synthetic-too-short' } }), 1);
   assert.equal(check(www, {}, staging.issuer), 1);
   assert.equal(check(www, { redirectUri: www.client.redirectUri + '?next=/' }), 1);
 });

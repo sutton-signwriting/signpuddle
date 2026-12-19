@@ -48,7 +48,9 @@ function nexusRegistration(origin: string, env: NodeJS.ProcessEnv) {
       (env.OIDC_CLIENT_ID ?? preset.clientId) !== preset.clientId) {
     throw Error('Invalid Login registration');
   }
-  return { ...preset, site };
+  const logoutPort = Number(env.SIGNPUDDLE_PORT || preset.logoutPort);
+  if (!Number.isInteger(logoutPort) || logoutPort < 1 || logoutPort > 65535) throw Error('Invalid Nexus logout port');
+  return { ...preset, logoutPort, site };
 }
 
 export function activityDestination(env: NodeJS.ProcessEnv) {
@@ -100,9 +102,9 @@ export function configureLogin(env: NodeJS.ProcessEnv) {
     return config;
   };
   return {
-    accountOrigin: preset?.issuer,
+    isNexus: !!preset,
     site, issuer, clientId, origin, callback, signedOut, allowRenewal, tokenKey,
-    logoutPort: preset ? Number(env.SIGNPUDDLE_PORT || preset.logoutPort) : Number(env.PORT) || undefined,
+    logoutPort: preset ? preset.logoutPort : Number(env.PORT) || undefined,
     configuration: () => pending ??= discover().catch(error => {
       pending = undefined;
       throw error;

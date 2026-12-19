@@ -53,7 +53,7 @@ async function exerciseOrigin(t, frozen, access) {
       'cf-connecting-ip': '192.0.2.33', 'cf-access-client-id': 'id', 'cf-access-client-secret': 'secret',
       'x-forwarded-host': 'wrong.test', 'x-forwarded-proto': 'http', 'x-forwarded-for': '192.0.2.1',
       forwarded: 'for=wrong', 'x-real-ip': 'wrong', origin: 'https://' + host,
-      cookie: 'CF_Authorization=gate; __Host-signpuddle=abc; __Host-signpuddle-login=xyz',
+      cookie: 'CF_Authorization=gate; __Host-signpuddle=abc; __Host-signpuddle-login=xyz; __Host-signpuddle-visit=visit',
     };
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
       const response = await send('/en/collections/new', {
@@ -79,7 +79,7 @@ async function exerciseOrigin(t, frozen, access) {
       if (path.startsWith('/oidc')) assert.equal(response.status, 404);
       else if (path.includes(uuid)) assert.equal(response.body, stage ? 'staging' : 'production');
       else assert.equal(response.body, (stage ? '3201' : '3200') +
-        '|' + host + '|' + host + '|192.0.2.33|https||||||__Host-signpuddle=abc; __Host-signpuddle-login=xyz|https://' + host);
+        '|' + host + '|' + host + '|192.0.2.33|https||||||__Host-signpuddle=abc; __Host-signpuddle-login=xyz; __Host-signpuddle-visit=visit|https://' + host);
     }
   }
 }
@@ -119,7 +119,7 @@ test('paired nginx keeps apex reading links anonymous and isolates the www servi
   await docker('exec', id, 'nginx', '-t');
   const base = 'http://127.0.0.1:' + port;
   const apex = (path, method) => request(base, 'signpuddle.org', path, method, {
-    cookie: '__Host-signpuddle=abc; __Host-signpuddle-login=xyz', authorization: 'Bearer private',
+    cookie: '__Host-signpuddle=abc; __Host-signpuddle-login=xyz; __Host-signpuddle-visit=visit', authorization: 'Bearer private',
     'cf-access-client-secret': 'private', 'x-forwarded-host': 'wrong.test',
   });
   const collection = '/pt-BR/collections/00000000-0000-4000-8000-000000000001';
@@ -137,11 +137,15 @@ test('paired nginx keeps apex reading links anonymous and isolates the www servi
     }
   }
   for (const path of ['/auth/callback?code=private', '/auth/sign-in', '/signed-out?state=x', '/account-claims',
-    '/oidc/backchannel-logout', '/en/drafts', collection + '/entries/new', entry + '/edit', '/?%63ode=x', '//wrong.test/']) {
+    '/oidc/backchannel-logout', '/en/drafts', collection + '/entries/new', collection + '/tools/signmaker', entry + '/edit', '/?%63ode=x', '//wrong.test/']) {
     const response = await apex(path);
     assert.equal(response.status, 404, path);
     assert.equal(response.headers.get('location'), null);
   }
+  const localized = await apex('/?ui=7');
+  assert.equal(localized.headers.get('location'), origin + '/pt-BR/');
+  assert.equal((await apex('/?ui=7&ui=8')).status, 404);
+  assert.equal((await apex('/?ui=7&code=x')).status, 404);
   const before = seen.length;
   for (const path of [entry, '/auth/callback', '/auth/sign-out', '/account-claims', '/oidc/backchannel-logout']) {
     const response = await apex(path, 'POST');
@@ -153,7 +157,13 @@ test('paired nginx keeps apex reading links anonymous and isolates the www servi
   }
   assert.equal((await request(base, 'www.signpuddle.org', '/oidc/backchannel-logout', 'POST')).status, 404);
   assert.equal(seen.length, before);
-  assert.equal((await request(base, 'www.signpuddle.org', entry)).status, 200);
+  const first = await request(base, 'www.signpuddle.org', entry);
+  assert.equal(first.status, 200);
+  const visit = first.headers.get('set-cookie').split(';')[0];
+  assert.match(visit, /^__Host-signpuddle-visit=/);
+  const next = await request(base, 'www.signpuddle.org', entry, 'GET', { cookie: visit });
+  assert.equal(next.status, 200);
+  assert.equal(next.headers.get('set-cookie'), null);
   assert.equal(seen.at(-1).host, 'www.signpuddle.org');
   const upstream = 'http://127.0.0.1:' + server.address().port;
   // A stale proxy for another instance must not serve sessions or consume callbacks.
