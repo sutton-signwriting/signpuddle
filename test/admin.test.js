@@ -409,7 +409,8 @@ test('local access takes the highest applicable level and never crosses issuers 
   const { rows: [foreign] } = await owner.query(`
     INSERT INTO principals (issuer, subject) VALUES ('https://other.test',$1) RETURNING id
   `, [actor.sub]);
-  const level = async (id, collectionId = cid) => (await findCollection(db, collectionId, 1, id)).items[0]?.level;
+  const level = async (id, collectionId = cid) =>
+    (await findCollection(db, collectionId, { page: 1, sort: 'featured' }, 'en', id)).items[0]?.level;
   assert.equal(await level(foreign.id), undefined);
   assert.equal((await submit({ action: 'grant', account: foreign.id, level: 5 })).status, 422);
   assert.equal((await submit({ action: 'policy', ...creation, public_level: 1, registered_level: 2 })).status, 303);
