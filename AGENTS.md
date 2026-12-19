@@ -12,7 +12,7 @@ Use `CODING_STANDARDS.md` when implementing changes and reviewing judgment calls
 
 ### Testing
 
-Before implementing or reviewing a ticket, read the pre-agreed TDD seams and completion checks in `docs/agents/testing.md`.
+Before implementing or reviewing a ticket, read `docs/agents/testing.md`. Run `/tdd` at the pre-agreed seams without waiting for confirmation. Observe a failing automated assertion before changing behavior. Keep the ticket open until every changed behavior has a passing assertion and the final ticket check passes.
 
 ### Triage labels
 
