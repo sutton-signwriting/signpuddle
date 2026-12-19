@@ -238,6 +238,17 @@ test('a partial sign prompts for a complete FSW sign', async () => {
   assert.match(await response.text(), /complete FSW sign/);
 });
 
+test('a sign that overflows its signbox survives the SignMaker handoff for correction', async () => {
+  const value = 'M520x520S10000519x519';
+  const response = await fetch(origin + collection + '/search?type=sign', {
+    method: 'POST', body: new URLSearchParams({ value }),
+  });
+  assert.equal(response.status, 422);
+  const form = await response.text();
+  assert.ok(form.includes('value="' + value + '"'));
+  assert.doesNotMatch(form, /href="[^"]*M520x520S10000519x519/);
+});
+
 test('malformed, partial and excessive searches are rejected', async () => {
   const path = origin + collection + '/search?';
   for (const query of ['type=query&q=QS3ffuu', 'type=query&q=QS10000junk', 'type=query&q=QS10000%0A', 'type=query&q=Q',
@@ -245,7 +256,7 @@ test('malformed, partial and excessive searches are rejected', async () => {
     'type=query&q=QR300t100', 'type=query&q=QS100uu490x490V999', 'type=query&q=QS00000oS10000',
     'type=query&q=Q' + 'S100uu'.repeat(17), 'type=query&q=QS10000&q=QS10011',
     'type=sign&mode=structural&q=M550x550' + 'S10000490x490'.repeat(17),
-    'type=sign&q=M520x520S10000490x490xyz', 'type=symbol&q=100&fill=6',
+    'type=symbol&q=100&fill=6',
     'type=symbol&q=100&rotation=g', 'type=symbol&q=100&part=bad', 'type=query&q=QS100uu&mode=bad']) {
     const response = await fetch(path + query, { headers: { 'x-forwarded-for': '192.0.2.23' } });
     assert.equal(response.status, 422, query);

@@ -109,8 +109,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       ? preview({ field: 'sign', encoding: 'FSW', value: req.body?.value }) : null;
     const search = res.locals.search && cid ? searchPage(cid, transfer ? { type: 'sign' } : req.query, locale) : null;
     if (transfer && search) {
+      search.q = transfer.value;
       if (transfer.invalid) search.invalid = true;
-      else search.q = transfer.fsw;
     }
     const root = localized(locale, browse.root);
     function modeLink(type: 'word' | 'sign' | 'symbol' | 'query') {
