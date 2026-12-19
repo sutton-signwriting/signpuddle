@@ -1,7 +1,7 @@
 import { accountForms, changeSaved } from './saved.js';
 import { changeVisit, readVisit } from './visit.js';
 import { legacyLocale } from './bookmarks.js';
-import { attachments } from './media.js';
+import { attachments, mediaNotice } from './media.js';
 import { columnControls, columnOptions, fitsImage, styleOptions } from './display.js';
 import { AdminError } from './administration.js';
 import { searchSnapshot } from './search-db.js';
@@ -332,6 +332,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
           csrf: sessions?.csrfToken(req), media: media && await attachments(db, cid, eid, principal?.id),
           ...displayTerms(entry.terms, locale), ...context, timestamp: timestampFor(locale), drafts, cid, levels, signIn, root, entryUrl, bookmark, loginFocus,
           signInToSave: registration?.isNexus && offerSignIn && signInLink(destination, 'save'),
+          mediaNotice: media && principal?.id && req.method === 'GET' && mediaNotice(res, principal.sessionId, eid, entry.revision),
           reassigned: principal?.id && entry.level >= levels.manage && showReassigned(res, principal.sessionId, eid),
           destination: entryUrl(eid), switches: switches(),
           back: unselected ? localized(locale, unselected) : split && localized(locale, split.back) + '#' + (split.hit ?? 'card') + '-' + entry.id, hit: split?.hit,

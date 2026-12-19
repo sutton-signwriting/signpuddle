@@ -5,7 +5,7 @@ import { publishMedia, reconcileMedia } from '../dist/media-publication.js';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { before, beforeEach, test } from 'node:test';
@@ -139,10 +139,13 @@ test('private video supports HEAD and single byte ranges without disclosing size
 async function proxy(t) {
   const conf = join(root, 'server.conf');
   await mkdir(join(root, 'public'), { recursive: true });
-  await writeFile(conf, 'server { listen 8080; include /etc/nginx/media.conf; }');
+  await mkdir(join(root, 'exports'), { recursive: true });
+  await writeFile(conf, 'server { listen 8080; include /etc/nginx/media.conf; include /etc/nginx/exports.conf; }');
   const id = await docker('run', '-d', '-p', '127.0.0.1::8080',
     '-v', conf + ':/etc/nginx/conf.d/default.conf:ro',
     '-v', join(process.cwd(), 'deploy/nginx/media.conf') + ':/etc/nginx/media.conf:ro',
+    '-v', join(process.cwd(), 'deploy/nginx/exports.conf') + ':/etc/nginx/exports.conf:ro',
+    '-v', join(root, 'exports') + ':/var/lib/signpuddle/exports:ro',
     '-v', join(root, 'public') + ':/var/lib/signpuddle/media/public:ro', 'nginx:1.28-alpine');
   t.after(() => docker('rm', '-f', id));
   await docker('exec', id, 'nginx', '-t');
@@ -241,6 +244,20 @@ test('add permits the creator’s first attachment only, with current CSRF and E
   assert.equal((await submit(initial)).status, 409);
 });
 
+test('an Entry that already has media at revision one requires Edit even for its creator', async () => {
+  assert.equal((await upload()).status, 303);
+  const original = await link();
+  const fields = { ...await form(), revision: '1' };
+  await owner.query(`UPDATE entries SET revision=1, created_by=(SELECT principal_id FROM collection_grants);
+    UPDATE collection_grants SET level=2`);
+  assert.doesNotMatch(await (await get(entry)).text(), /Attach file/);
+  assert.equal((await upload(png, 'more.png', 'image/png', entry + '/media', fields)).status, 403);
+  assert.equal((await upload(png, 'more.png', 'image/png', original + '/replace', fields)).status, 403);
+  assert.equal((await post(original + '/delete', { ...fields, confirm: 'yes' })).status, 403);
+  assert.deepEqual(Buffer.from(await (await get(original)).arrayBuffer()), png);
+  assert.deepEqual((await owner.query('SELECT revision FROM entries')).rows, [{ revision: 1 }]);
+});
+
 test('completion rechecks Collection and Site Grants after staging', async t => {
   await owner.query('UPDATE collections SET require_site_grant=true');
   assert.equal((await upload()).status, 403);
@@ -304,27 +321,82 @@ test('a failed withdrawal aborts restriction, and a waiting publisher cannot reo
   assert.equal((await fetch(nginx + path)).status, 404);
 });
 
-for (const javaScriptEnabled of [false, true]) test('a writer manages images with JS enabled = ' + javaScriptEnabled, async t => {
+for (const javaScriptEnabled of [false, true]) test('localized attachment recovery and removal with JavaScript ' + javaScriptEnabled, async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true });
+  const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true, hasTouch: true });
   await page.context().addCookies([{ name: '__Host-signpuddle', value: cookie.split('=')[1], url: origin + '/', secure: true }]);
-  await page.goto(origin + entry);
   page.setDefaultTimeout(4000);
-  const submit = async (button, name) => {
-    const action = page.getByRole('button', { name: button });
-    await action.locator('..').locator('input[type=file]').setInputFiles({ name, mimeType: 'image/png', buffer: png });
-    await action.click();
-    assert.equal(await page.locator('figure img').getAttribute('alt'), name);
-    assert.equal(await page.locator('figure img').evaluate(img => img.naturalWidth), 16);
-    assert.equal(await page.getByRole("link", { name, exact: true }).getAttribute("href"), await link());
+  const button = name => page.getByRole('button', { name, exact: true });
+  const focused = locator => locator.and(page.locator(':focus')).waitFor();
+  const fits = async () => assert.ok(await page.evaluate(async () => {
+    await document.fonts.ready;
+    return document.documentElement.scrollWidth <= innerWidth;
+  }), page.url());
+  const success = async text => {
+    await focused(page.getByRole('status').filter({ hasText: text }));
+    await fits();
   };
-  await submit('Attach file', 'test.png');
-  await submit('Replace file', 'second.png');
-  await page.getByLabel('Confirm removal').check();
-  await page.getByRole('button', { name: 'Remove attachment' }).click();
-  assert.equal(page.url(), origin + entry);
-  assert.equal(await page.locator('figure').count(), 0);
+  const name = 'Flor'.repeat(38) + '.png';
+  for (const [locale, initial, replacement, attach, replace, confirm, remove, invalid, kept, added, changed, removed] of [
+    ['en', 'New attachment', 'Replacement file', 'Attach file', 'Replace file', 'Confirm removal', 'Remove attachment',
+      'The file is invalid', 'The original attachment is unchanged.', 'Attachment added.', 'Attachment replaced.', 'Attachment removed.'],
+    ['pt-BR', 'Novo anexo', 'Arquivo de substituição', 'Anexar arquivo', 'Substituir arquivo', 'Confirmar remoção', 'Remover anexo',
+      'O arquivo é inválido', 'O anexo original não foi alterado.', 'Anexo adicionado.', 'Anexo substituído.', 'Anexo removido.'],
+    ['ar', 'مرفق جديد', 'الملف البديل', 'إرفاق ملف', 'استبدال الملف', 'تأكيد الحذف', 'حذف المرفق',
+      'الملف غير صالح', 'لم يتغيّر المرفق الأصلي.', 'تم إرفاق الملف.', 'تم استبدال المرفق.', 'تم حذف المرفق.'],
+  ]) {
+    const path = entry.replace('/en/', '/' + locale + '/');
+    const url = origin + path;
+    const submit = async (label, action, filename, buffer) => {
+      const input = page.getByLabel(label);
+      await input.setInputFiles({ name: filename, mimeType: 'image/png', buffer });
+      await input.focus();
+      await page.keyboard.press('Tab');
+      await focused(button(action));
+      await page.keyboard.press('Enter');
+    };
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      await page.setViewportSize({ width, height });
+      await page.goto(url);
+      assert.equal(await page.evaluate(() => document.dir), locale === 'ar' ? 'rtl' : 'ltr');
+      await submit(initial, attach, 'broken.png', Buffer.of(1));
+      const error = page.getByRole('heading', { name: invalid });
+      await focused(error);
+      await fits();
+      await page.goBack();
+      assert.equal(page.url(), url);
+      await submit(initial, attach, name, png);
+      await success(added);
+      const image = page.getByRole('img', { name, exact: true });
+      assert.equal(await image.evaluate(img => img.naturalWidth), 16);
+      const original = await page.getByRole('link', { name, exact: true }).getAttribute('href');
+      assert.equal(original, await link(path));
+      await submit(replacement, replace, 'broken.png', png.subarray(0, 18));
+      await focused(error);
+      assert.ok(await page.getByText(kept).isVisible());
+      assert.deepEqual(Buffer.from(await (await get(original)).arrayBuffer()), png);
+      await page.keyboard.press('Tab');
+      await focused(page.getByLabel(replacement));
+      await fits();
+      await submit(replacement, replace, 'second.png', png);
+      await success(changed);
+      assert.equal((await get(original)).status, 404);
+      assert.equal(await page.getByRole('img', { name: 'second.png' }).evaluate(img => img.naturalWidth), 16);
+      const check = page.getByRole('checkbox', { name: confirm });
+      await button(remove).tap();
+      await focused(check);
+      assert.ok((await check.boundingBox()).height >= 20);
+      assert.ok(await link(path));
+      await check.press('Space');
+      await button(remove).press('Enter');
+      await success(removed);
+      assert.equal(page.url(), url);
+      assert.equal(await link(path), undefined);
+      await page.reload();
+      assert.equal(await page.getByText(removed, { exact: true }).count(), 0);
+    }
+  }
 });
 
 test('a missing disk mount cannot silently approve a restriction or clean another instance', async t => {
@@ -378,6 +450,33 @@ test('a checksum failure keeps damaged media unavailable until a verified restor
   await writeFile(original, png);
   await reconcileMedia(db, store);
   assert.equal((await fetch(nginx + await link())).status, 200);
+});
+
+test('a rejected replacement offers the same revision for retry and leaves the original available', async () => {
+  assert.equal((await upload()).status, 303);
+  const path = await link();
+  const replace = path + '/replace';
+  const staged = await readdir(join(root, 'stage'));
+  let retry;
+  for (const [bytes, status, message] of [
+    [png.subarray(0, 30), 422, 'The file is invalid'],
+    [Buffer.alloc(10_000_001), 413, 'The file is too large'],
+  ]) {
+    const rejected = await upload(bytes, 'attempt.png', 'image/png', replace);
+    assert.equal(rejected.status, status);
+    assert.equal(rejected.headers.get('cache-control'), 'private, no-store');
+    const html = await rejected.text();
+    assert.ok(html.includes(message));
+    assert.match(html, /PNG.*GIF.*JPEG.*10 MB.*MP4.*50 MB/);
+    assert.ok(html.includes('action="' + replace + '"'));
+    retry = revisionForm(html);
+    assert.deepEqual(retry, await form());
+    assert.deepEqual(Buffer.from(await (await get(path)).arrayBuffer()), png);
+    assert.deepEqual(await readdir(join(root, 'stage')), staged);
+  }
+  assert.equal((await upload()).status, 303);
+  assert.equal((await upload(png, 'again.png', 'image/png', replace, retry)).status, 409);
+  assert.deepEqual(Buffer.from(await (await get(path)).arrayBuffer()), png);
 });
 
 test('the multipart form reports oversized images as 413', async () => {
@@ -464,7 +563,7 @@ test('nginx supports seeking and HEAD on a published MP4 linked from an anonymou
   assert.equal((await fetch(nginx + url, { headers: { range: 'bytes=0-2' } })).status, 404);
 });
 
-async function duringUpload(path, change) {
+async function duringUpload(path, change, bytes = png) {
   const { request } = await import('node:https');
   const { setTimeout: delay } = await import('node:timers/promises');
   const fields = await form();
@@ -481,11 +580,13 @@ async function duringUpload(path, change) {
     req.write('--synthetic\r\nContent-Disposition: form-data; name="' + name + '"\r\n\r\n' + value + '\r\n');
   }
   req.write('--synthetic\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n');
-  req.write(change ? png : Buffer.alloc(65536));
+  req.write(change ? bytes : Buffer.alloc(65536));
   let status;
   try {
     for (let n = 0; n < 100 && (await stages()).length === original.length; n++) await delay(20);
-    assert.equal((await stages()).length, original.length + 1);
+    const added = (await stages()).filter(key => !original.includes(key));
+    assert.equal(added.length, 1);
+    assert.equal((await stat(join(root, 'stage', added[0]))).mode & 0o077, 0);
     if (change) {
       await change();
       status = await new Promise((resolve, reject) => {
@@ -506,6 +607,13 @@ async function duringUpload(path, change) {
 test('an interrupted multipart request clears partial staging bytes', async () => {
   await duringUpload(entry + '/media');
   assert.equal(await link(), undefined);
+});
+
+test('a bad file cannot reopen a private upload form after access is revoked during streaming', async () => {
+  const status = await duringUpload(entry + '/media', () => owner.query('DELETE FROM collection_grants'), png.subarray(0, 30));
+  assert.equal(status, 404);
+  assert.equal((await owner.query('SELECT FROM media')).rowCount, 0);
+  assert.deepEqual((await owner.query('SELECT revision FROM entries')).rows, [{ revision: 1 }]);
 });
 
 test('an Entry edit during the creator’s initial upload conflicts before it can become a later attachment', async () => {
@@ -535,6 +643,32 @@ test('replacement rejects a changed attachment object even at the same Entry rev
   assert.equal(status, 409);
   assert.deepEqual((await owner.query('SELECT object_key FROM media')).rows, [{ object_key: key }]);
   assert.equal((await form()).revision, '2');
+});
+
+test('nginx serves the same attachment and export after removal rolls back, then withdraws both on retry', async t => {
+  await owner.query('UPDATE collections SET public_level=1 WHERE legacy_sgn=42');
+  await owner.query('UPDATE collections SET published=false WHERE legacy_sgn=43');
+  assert.equal((await upload()).status, 303);
+  assert.equal(await exportWorker(db, root)(), true);
+  const nginx = await proxy(t);
+  const media = nginx + await link();
+  const download = nginx + '/exports/' + cid + '/entries.csv';
+  const csv = await (await fetch(download)).text();
+  assert.match(csv, /flower.png/);
+  const { rows: [original] } = await owner.query('SELECT id, state FROM media');
+  const path = entry + '/media/' + original.id + '/delete';
+  const fields = { ...await form(), confirm: 'yes' };
+  await owner.query('REVOKE INSERT ON audit_events FROM health_probe');
+  try { assert.equal((await post(path, fields)).status, 503); }
+  finally { await owner.query('GRANT INSERT ON audit_events TO health_probe'); }
+  assert.deepEqual((await owner.query('SELECT id, state FROM media')).rows, [original]);
+  assert.equal((await form()).revision, '2');
+  assert.deepEqual(Buffer.from(await (await fetch(media)).arrayBuffer()), png);
+  assert.equal(await (await fetch(download)).text(), csv);
+  assert.equal((await post(path, fields)).status, 303);
+  assert.equal((await fetch(media)).status, 404);
+  assert.equal((await fetch(download)).status, 404);
+  assert.equal(await link(), undefined);
 });
 
 test('losing authorization during replacement leaves the public URL, object and export available', async t => {

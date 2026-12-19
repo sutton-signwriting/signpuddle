@@ -1,0 +1,10 @@
+{% extends "layout.njk" %}
+{% from "media-upload.njk" import upload with context %}
+{% block title %}{{ t.media }}{% endblock %}
+{% block content %}
+  <h1 tabindex="-1" autofocus>{{ message }}</h1>
+  {% if filename %}<p>{{ t.mediaUnchanged }}</p>{% endif %}
+  <p id="media-hint">{{ t.mediaHint }}</p>
+  {{ upload(action, revision, filename) }}
+  <a href="{{ path }}">{{ t.cancel }}</a>
+{% endblock %}

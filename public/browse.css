@@ -56,7 +56,7 @@ main > h1:first-child { margin-top: 0; line-height: 1.2; font-weight: 800; }
   min-height: 44px;
   padding-block: .65rem;
 }
-main > [role=status] { margin-top: 1rem; padding: 1rem; border-inline-start: 4px solid var(--accent); }
+main > [role=status], .entry > [role=status] { margin-top: 1rem; padding: 1rem; border-inline-start: 4px solid var(--accent); }
 @media (max-width: 40rem) {
   :root { background-size: 185% 100%; }
   header { gap: .75rem; padding-block: 1rem; }
@@ -251,6 +251,18 @@ button[data-editor="signtext"] { background: #f3f2fd; color: var(--accent); }
 .writing [popover] button { position: sticky; inset-block-start: 0; inset-inline-start: 0; }
 .writing [popover] img { zoom: 3; max-height: none; max-width: none; min-width: 6rem; margin: auto; }
 .entry figure { margin-inline: 0; }
+.attachments figure { padding-block: 1rem; border-bottom: 1px solid #dcd9ee; }
+.attachments figcaption a { max-width: 100%; }
+.attachments form:has(input[type=checkbox]) { align-items: center; }
+.attachments input[type=checkbox] {
+  display: inline-block;
+  width: 1.4rem;
+  height: 1.4rem;
+  margin: 0;
+  vertical-align: middle;
+  accent-color: var(--accent);
+}
+.attachments label:has(input[type=checkbox]) { padding-block: .7rem; cursor: pointer; }
 @media (max-width: 40rem) {
   .split { grid-template-columns: minmax(0, 1fr); }
 }
