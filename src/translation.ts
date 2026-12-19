@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 import { AdminError } from './administration.js';
-import { characters, normalizedLookupKey } from './alphabet.js';
+import { alphabetSigns, characters, normalizedLookupKey } from './alphabet.js';
 import { isUuid, readScope } from './collections.js';
 import { digest } from './session-store.js';
 import { canonical } from './signwriting.js';
@@ -175,7 +175,7 @@ export async function translation(db: PoolClient, cid: string, tool: string, for
       FROM ${actor ? 'active_terms' : 'public_terms'} t
       WHERE t.collection_id=$2 AND phrase_key(t.search_key)=ANY($3::text[])
       UNION ALL
-      SELECT character_key, entry_id, true, ordinal FROM ${mappings}
+      SELECT character_key, entry_id, true, ordinal FROM (${alphabetSigns(!actor)}) a
       WHERE collection_id=$4 AND character_key=ANY($5::text[])
     )
     SELECT token, spelling, e.id, e.sign, left(array_to_string(e.terms, ' · '), 128) AS label

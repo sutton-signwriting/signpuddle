@@ -76,18 +76,18 @@
         {{ binding() }}
         <input type="hidden" name="action" value="editMapping">
         <input type="hidden" name="key" value="{{ mapping.key }}">
-        <input type="hidden" name="variants" value="{{ mapping.ids | join(' ') }}">
+        <input type="hidden" name="variants" value="{{ mapping.variants | join(' ', 'id') }}">
         {% endif %}
         <ol>
-          {% for id in mapping.ids %}
-          {% set entry = links.entry(cid, id) %}
+          {% for variant in mapping.variants %}
+          {% set entry = links.entry(cid, variant.id) %}
           <li>
-            <a dir="ltr" href="{{ entry }}"><img loading="lazy" src="{{ entry }}/sign.svg" alt="{{ mapping.signs[loop.index0] }}">{{ id }}</a>
+            <a dir="ltr" href="{{ entry }}"><img loading="lazy" src="{{ entry }}/sign.svg" alt="{{ variant.sign }}">{{ variant.id }}</a>
             {% if not correction %}
             <div class="actions">
-              {% if not loop.first %}<button name="adjust" value="-{{ id }}" aria-label="{{ t.moveUp }} · {{ mapping.key }} · {{ loop.index }}">{{ t.moveUp }}</button>{% endif %}
-              {% if not loop.last %}<button name="adjust" value="+{{ id }}" aria-label="{{ t.moveDown }} · {{ mapping.key }} · {{ loop.index }}">{{ t.moveDown }}</button>{% endif %}
-              <button name="adjust" value="x{{ id }}" aria-label="{{ t.remove }} · {{ mapping.key }} · {{ loop.index }}">{{ t.remove }}</button>
+              {% if not loop.first %}<button name="adjust" value="up:{{ variant.id }}" aria-label="{{ t.moveUp }} · {{ mapping.key }} · {{ loop.index }}">{{ t.moveUp }}</button>{% endif %}
+              {% if not loop.last %}<button name="adjust" value="down:{{ variant.id }}" aria-label="{{ t.moveDown }} · {{ mapping.key }} · {{ loop.index }}">{{ t.moveDown }}</button>{% endif %}
+              <button name="adjust" value="remove:{{ variant.id }}" aria-label="{{ t.remove }} · {{ mapping.key }} · {{ loop.index }}">{{ t.remove }}</button>
             </div>
             {% endif %}
           </li>

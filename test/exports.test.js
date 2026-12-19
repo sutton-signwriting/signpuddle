@@ -134,7 +134,7 @@ test('only valid changes to distinct alphabet signs refresh the eligible public 
   const second = 'R520x520S10011490x490';
   await owner.query(`INSERT INTO entries(collection_id,id,sign)
     VALUES ($1,$2,$3), ($1,$4,$5), ((SELECT id FROM collections WHERE legacy_sgn=43),$6,$3)`,
-  [cid, other, second, duplicate, sign, foreign]);
+    [cid, other, second, duplicate, sign, foreign]);
   const save = (character, ...ids) => post(collection + '/admin', {
     action: 'alphabet', character, entries: ids.join('\n'),
   });
@@ -146,19 +146,25 @@ test('only valid changes to distinct alphabet signs refresh the eligible public 
   assert.equal((await save('E\u0301', eid, other)).status, 303);
   assert.equal(await work(), true);
   assert.deepEqual(await read(), [sign, second]);
-  for (const id of [foreign, eid, duplicate]) {
-    assert.equal((await save('É', eid, id)).status, 422);
+  for (const ids of [[foreign], [eid, eid], [eid, duplicate]]) {
+    const rejected = await save('É', ...ids);
+    assert.equal(rejected.status, 422);
+    assert.match(await rejected.text(), /different sign for each Entry/);
     assert.equal(await work(), false);
   }
   assert.equal((await save('É', other, eid)).status, 303);
   assert.deepEqual(await read(), [sign, second]);
   assert.equal(await work(), true);
   assert.deepEqual(await read(), [second, sign]);
+  await owner.query('UPDATE entries SET sign=$1 WHERE id=$2', [second, eid]);
+  await owner.query('UPDATE collections SET content_revision=content_revision+1 WHERE id=$1', [cid]);
+  assert.equal(await work(), true);
+  assert.deepEqual(await read(), [second]);
   assert.equal((await save('é')).status, 303);
   assert.equal(await work(), true);
   assert.equal((await fetch(alphabet)).status, 404);
   assert.equal((await fetch(base + 'dictionary.json')).status, 200);
-  assert.equal((await (await fetch(base + 'manifest.json')).json()).revision, 4);
+  assert.equal((await (await fetch(base + 'manifest.json')).json()).revision, 5);
 });
 
 test('a manager refreshing exports needs the exact Site Grant when required', async t => {

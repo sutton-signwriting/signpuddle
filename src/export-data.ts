@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { alphabetSigns } from './alphabet.js';
 import { csvHeader, csvRow } from './interchange.js';
 
 export type Format = 'csv' | 'json';
@@ -33,7 +34,7 @@ export async function* entries(db: PoolClient, cid: string, format: Format) {
 export async function* mappings(db: PoolClient, cid: string, language: string, kind: 'dictionary' | 'alphabet') {
   const source = kind === 'dictionary'
     ? `SELECT DISTINCT phrase_key(search_key) AS key, entry_id, 0 AS ordinal FROM active_terms WHERE collection_id=$1`
-    : `SELECT character_key AS key, entry_id, ordinal FROM alphabet_mappings WHERE collection_id=$1`;
+    : `SELECT character_key AS key, entry_id, ordinal FROM (${alphabetSigns()}) a WHERE collection_id=$1`;
   const query = `SELECT key, array_agg(e.sign ORDER BY ordinal, e.id) AS signs
     FROM (${source}) m JOIN active_entries e ON m.entry_id=e.id
     WHERE e.sign IS NOT NULL GROUP BY key ORDER BY key COLLATE "C"`;

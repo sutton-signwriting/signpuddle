@@ -873,7 +873,7 @@ test('an invalid alternative keeps the character and order available for correct
   const page = await adminPage(t);
   assert.equal(await saveMapping(page, 'É', [other, other]), 422);
   assert.equal(await page.getByRole('alert').count(), 1);
-  assert.match(await page.getByRole('alert').innerText(), /different.*signs/);
+  assert.match(await page.getByRole('alert').innerText(), /different sign for each Entry/);
   assert.equal(await page.getByLabel('Character').inputValue(), 'É');
   assert.equal(await page.locator('[name=entries]').inputValue(), other + '\n' + other);
   assert.equal(await saveMapping(page, 'É', [other, flower]), 303);
@@ -892,6 +892,20 @@ test('a Collection admin creates, replaces and removes normalized alphabet varia
   await page.goto(origin + settings);
   assert.equal(await variants.count(), 0);
   assert.deepEqual(await page.locator('dt bdi').allTextContents(), ['a', 'b']);
+});
+
+test('when an Entry changes to match another sign, only the preferred alternative is offered', async t => {
+  const page = await adminPage(t);
+  await owner.query('UPDATE entries SET sign=$1 WHERE id=$2', [signs[flower], other]);
+  await page.reload();
+  const mapping = page.getByRole('form', { name: 'a', exact: true });
+  assert.deepEqual(await mapping.getByRole('link').allTextContents(), [other]);
+  for (const reader of [page, await browserPage(t, false, false)]) {
+    await reader.goto(origin + collection);
+    await review(reader, 'Fingerspeller', 'A');
+    assert.deepEqual(await options(reader.locator('[name=choice0]')), [other]);
+    assert.deepEqual(await preview(reader), ['A · ' + signs[flower]]);
+  }
 });
 
 test('settings hide withdrawn and signless Entries and reject mapping them again', async t => {
@@ -932,6 +946,7 @@ test('a manager cannot submit an alphabet form after losing admin access', async
   const page = await adminPage(t);
   await owner.query('UPDATE collection_grants SET level=4 WHERE collection_id=$1', [source]);
   assert.equal(await saveMapping(page, 'a', []), 403);
+  assert.doesNotMatch(await page.content(), /Save mapping|10000000-0000|S10000|S10011/);
   await page.goto(origin + settings);
   assert.equal(await button(page, 'Save mapping').count(), 0);
   assert.equal(await page.getByRole('form', { name: 'a', exact: true }).count(), 0);

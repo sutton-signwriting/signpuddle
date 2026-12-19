@@ -1,4 +1,4 @@
-import { replaceMapping } from './alphabet.js';
+import { alphabetSigns, replaceMapping } from './alphabet.js';
 import type { Actor, Authority, SessionStore } from './session-store.js';
 import { uuidPattern } from './collections.js';
 import type { Pool, PoolClient } from 'pg';
@@ -52,7 +52,7 @@ export async function createCollection(db: PoolClient, actor: string, form: Form
 }
 
 export type CollectionPolicySnapshot = ReturnType<typeof metadata> & ReturnType<typeof policy> & {
-  mappings: { key: string; ids: string[]; signs: string[] }[] | null;
+  mappings: { key: string; variants: { id: string; sign: string }[] }[] | null;
   id: string; require_site_grant: boolean; content_revision: number; policy_revision: number; level: number;
 };
 
@@ -60,10 +60,9 @@ export async function loadPolicy(db: Pool | PoolClient, cid: string, actor: stri
   const { rows: [item] } = await db.query<CollectionPolicySnapshot>(`
     SELECT c.*, a.level,
     CASE WHEN $3 AND a.level=$4 THEN ARRAY(
-      SELECT json_build_object('key', character_key, 'ids', array_agg(entry_id ORDER BY ordinal),
-        'signs', array_agg(e.sign ORDER BY ordinal))
-      FROM alphabet_mappings m JOIN active_entries e ON m.entry_id=e.id
-      WHERE m.collection_id=c.id AND e.sign IS NOT NULL GROUP BY character_key ORDER BY character_key
+      SELECT json_build_object('key', character_key, 'variants',
+        json_agg(json_build_object('id', entry_id, 'sign', sign) ORDER BY ordinal))
+      FROM (${alphabetSigns()}) m WHERE m.collection_id=c.id GROUP BY character_key ORDER BY character_key
     ) END AS mappings
     FROM collections c JOIN collection_access($2) a USING (id)
     WHERE c.id=$1`, [cid, actor, includeMappings, levels.admin]);
