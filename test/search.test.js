@@ -455,12 +455,32 @@ test('word search filters distinct Entries by topic and sorts by preferred term 
   assert.equal(await page.locator('h2').innerText(), 'Entries (14)');
   const hits = page.locator('li a.open');
   assert.equal(await hits.count(), 12);
-  assert.match(await hits.first().innerText(), /Red rose N/);
+  assert.equal(await hits.first().innerText(), 'Rosa B · Red rose N');
   await page.locator('[rel=next]').click();
-  assert.deepEqual(await hits.allInnerTexts(), ['Red rose B', 'Red rose A']);
+  assert.deepEqual(await hits.allInnerTexts(), ['Rosa N · Red rose B', 'Rosa O · Red rose A']);
   await page.getByLabel('Term language').selectOption('en');
   await page.getByRole('button', { name: 'Show terms' }).click();
   assert.equal(await hits.first().innerText(), 'Red rose A');
+
+  await page.goto(page.url() + '&page=3');
+  await page.getByRole('link', { name: 'First page' }).click();
+  assert.equal(await hits.first().innerText(), 'Red rose A');
+  assert.equal(await page.locator('h2').innerText(), 'Entries (14)');
+  await page.getByRole('link', { name: 'Clear topic' }).click();
+  assert.equal(await page.locator('h2').innerText(), 'Entries (15)');
+  assert.deepEqual(Object.fromEntries(new URL(page.url()).searchParams),
+    { q: 'red rose', mode: 'prefix', spoken: 'en', sort: 'asc' });
+
+  await page.goto(origin + collection + '/search?q=red+rose&mode=prefix&spoken=ar');
+  assert.match(await page.getByRole('listitem').first().innerText(), /No term in Arabic/);
+
+  // Preserve the implicit English order even when Portuguese would reverse it.
+  await page.goto(origin + collection + '/search?q=red+rose&mode=prefix&topic=Garden&sort=asc&page=2');
+  await hits.first().click();
+  await page.locator('[hreflang="pt-BR"]').click();
+  await page.locator('[rel=up]').click();
+  assert.equal(await page.locator('li:has([aria-current]) a.open').innerText(), 'Red rose M');
+  assert.equal(new URL(page.url()).searchParams.get('page'), '2');
 });
 
 test('localized prefix searches return to page two through Split and browser Back in every layout', async t => {

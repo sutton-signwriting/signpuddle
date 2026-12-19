@@ -10,22 +10,23 @@ type WordSearch = { key: string; mode: typeof modes[number] };
 export function wordQuery(params: Record<string, unknown>) {
   const input = Array.isArray(params.q) ? params.q[0] : params.q;
   const q = typeof input === 'string' ? input : '';
-  const key = caseFold(q.normalize('NFC').replace(/^[\s\u0085]+|[\s\u0085]+$/gu, ''));
+  const key = q.length > 256 ? '' : caseFold(q.normalize('NFC').replace(/^[\s\u0085]+|[\s\u0085]+$/gu, ''));
   const mode = modes.find(value => value === params.mode) ?? 'exact';
   const invalid = (params.mode !== undefined && params.mode !== mode)
-    || (params.q !== undefined ? params.q !== q || q.length > 256 || !key || q.includes('\0') : params.page !== undefined || params.mode !== undefined);
+    || (params.q !== undefined ? params.q !== q || !key || q.includes('\0') : params.page !== undefined || params.mode !== undefined);
   return { type: 'word' as const, submitted: !!key, q, key, mode, modes, invalid };
 }
 
-type Result = { name: string; total: number; items: SearchItem[]; topics: string[] };
+type WordItem = SearchItem & { translation: string | null };
+type Result = { name: string; total: number; items: WordItem[]; topics: string[] };
 
-type WordOptions = WordSearch & { frequency: Frequency; topic?: string; sort: Sort };
+type WordOptions = WordSearch & { frequency: Frequency; topic?: string; sort: Sort; spoken?: string };
 
 export async function searchWords(db: Pool, cid: string, search: WordOptions, page: number,
-  locale: string, spoken?: string, actor?: string) {
+  locale: string, actor?: string) {
   if (!isUuid(cid)) return;
   return searchSnapshot(db, async client => {
-    const { tags, preferred, preferredLanguages } = await termChoices(client, cid, locale, spoken, actor);
+    const { tags, preferred, preferredLanguages } = await termChoices(client, cid, locale, search.spoken, actor);
     const values: unknown[] = [actor, cid, search.key, search.topic];
     const literal = search.key.replace(/[!%_]/g, '!$&');
     const pattern = (search.mode === 'contains' ? '%' : '') + literal + '%';
@@ -50,11 +51,14 @@ export async function searchWords(db: Pool, cid: string, search: WordOptions, pa
         WHERE e.collection_id=$2 AND ($4::text IS NULL OR e.topic=$4)
       )
     `;
-    if (search.frequency.level) return frequencyPage(client, sql, values, search.frequency, page, actor);
+    if (search.frequency.level) {
+      const result = await frequencyPage(client, sql, values, search.frequency, page, actor);
+      return result && { ...result, tags, preferred };
+    }
     const { rows: [result] } = await client.query<Result>(sql + `
       SELECT name, (SELECT count(*)::int FROM matches) AS total, ${topicChoices} AS topics,
         ARRAY(SELECT row_to_json(item) FROM (
-          ${searchItems('matches', '$' + (values.length + 1))}
+          ${searchItems('matches', '$' + (values.length + 1), languages)}
         ) item) AS items FROM visible WHERE id=$2
     `, [...values, (page - 1) * pageSize]);
     if (result) return { ...result, tags, preferred, hasNext: page * pageSize < result.total };

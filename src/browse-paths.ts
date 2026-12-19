@@ -229,7 +229,7 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
   };
   const query = (page = paging.page, entry = page === paging.page ? reading.selection : undefined, layout = reading.layout) =>
     link(page, level, focus && selection(focus.part, focus.key), layout, entry);
-  return { ...search, topic, sort, frequency, query, hit, invalid, ignored };
+  return { ...search, ...reading, topic, sort, frequency, query, hit, invalid, ignored };
 }
 
 export const signText = { name: 'signtext', title: 'SignText', kind: 'editor', field: 'signtext' } as const;

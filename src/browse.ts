@@ -163,19 +163,19 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         languages: Array.from(tags, tag => ({ tag, label: names.of(tag) })),
       };
     }
-    const reading = (rows: { id: string }[]) => {
+    const reading = (rows: { id: string }[], results = search) => {
       const current = rows.find(row => row.id === browse.selection);
       const preview = browse.layout === 'reader' ? current ?? rows[0] : undefined;
       function resultLink(layout: typeof layouts[number], selected?: string) {
-        const path = search ? search.path(page, selected, layout) : localized(locale, browse.path(page, selected, layout));
-        const anchor = selected === browse.selection && search?.hit || 'card';
+        const path = results ? results.path(page, selected, layout) : localized(locale, browse.path(page, selected, layout));
+        const anchor = selected === browse.selection && results?.hit || 'card';
         return path + (selected ? layout === 'reader' ? '#preview' : '#' + anchor + '-' + selected : '#results');
       }
       return {
         preview, layout: browse.layout, selection: browse.selection,
         layouts: layouts.map(name => ({ name, href: resultLink(name, browse.selection ?? preview?.id) })),
         select: (id: string) => resultLink(browse.layout, id),
-        openEntry: (id: string, hit?: string) => splitPath(context.links.entry(cid!, id), destination, hit)
+        openEntry: (id: string, hit?: string) => splitPath(context.links.entry(cid!, id), results?.path() ?? destination, hit)
           + (hit ? '#' + hit : ''),
       };
     };
@@ -258,20 +258,33 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       }
       if (cid && search) {
         const result = search.type === 'word'
-          ? await searchWords(db, cid, search, page, locale, browse.spoken, principal?.id)
+          ? await searchWords(db, cid, search, page, locale, principal?.id)
           : await searchSigns(db, cid, search, page, principal?.id);
         if (!result) return missing();
         const selected = result.items?.find(row => row.id === browse.selection);
         if (browse.selection && !selected) return missing(t.noEntry);
         if (search.hit && (!selected ||
           !selected.positions?.some(pos => pos.field + '-' + pos.position === search.hit))) return missing(t.noEntry);
-        const cards = result.items?.map(row => ({ ...row, terms: row.terms.map(term => ({ term })) }));
+        const filters = resultFilters('tags' in result ? result : undefined);
+        // Alphabetical order depends on the effective term language, even when it came from the UI.
+        const links = search.type === 'word' && search.sort !== 'featured' && !search.spoken
+          ? searchPage(cid, { ...req.query, spoken: filters.preferred ?? locale }, locale) : search;
+        const preferred = filters.preferred;
+        const languageName = preferred && new Intl.DisplayNames(locale, { type: 'language' }).of(preferred);
+        const cards = result.items?.map(row => {
+          const terms = row.terms.map(term => ({ term }));
+          if (!preferred || !('translation' in row)) return { ...row, terms };
+          const translation = row.translation;
+          if (!translation) return { ...row, terms, fallback: languageName };
+          const matches = terms.filter(item => item.term !== translation);
+          return { ...row, terms: [{ term: translation, tag: preferred }, ...matches] };
+        });
         res.send(templates.render('search.njk', {
-          ...reading(cards ?? []), cards, ...resultFilters('tags' in result ? result : undefined),
-          ...context, search, result, root, entryUrl, signIn, switches: switches(),
-          firstPage: search.path(1),
-          previous: page > 1 && result.total ? search.path(page - 1) : null,
-          next: result.hasNext ? search.path(page + 1) : null,
+          ...reading(cards ?? [], links), cards, ...filters,
+          ...context, search: links, result, root, entryUrl, signIn: signInFor(links.path()), switches: switches(links.path()),
+          firstPage: links.path(1),
+          previous: page > 1 && result.total ? links.path(page - 1) : null,
+          next: result.hasNext ? links.path(page + 1) : null,
         }));
         return;
       }
