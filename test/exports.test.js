@@ -11,6 +11,7 @@ import express from 'express';
 import { chromium } from 'playwright';
 import { createApp } from '../dist/app.js';
 import { grantWebAccess, httpsFixture, login } from '../support/login.js';
+import { revisionForm } from '../support/media.js';
 import { docker, startDatabase } from '../support/service.js';
 
 const cid = '00000000-0000-4000-8000-000000000001';
@@ -23,9 +24,9 @@ const get = (path, options = {}) => fetch(origin + path, { headers: { cookie }, 
 async function post(path, fields) {
   const html = await (await get(path)).text();
   const value = field => new RegExp('name="' + field + '" value="([^"]*)"').exec(html)?.[1];
-  const review = value('review');
+  const form = path.endsWith('/delete') ? revisionForm(html) : { csrf: value('csrf'), revision: value('revision') };
   return get(path, { method: 'POST', redirect: 'manual', headers: { cookie, origin },
-    body: new URLSearchParams({ csrf: value('csrf'), revision: value('revision'), ...(review && { review }), ...fields }) });
+    body: new URLSearchParams({ ...form, ...fields }) });
 }
 
 const policy = public_level => post(collection + '/admin', {
