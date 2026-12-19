@@ -77,6 +77,7 @@ export class Attachments {
           size=excluded.size,sha256=excluded.sha256,updated_at=clock_timestamp()`,
       [eid, file.attachment, file.key, file.filename, file.mime, file.size, file.sha256]);
     }
+    return this.files.length > this.unchanged.size;
   }
 
   async discard() {

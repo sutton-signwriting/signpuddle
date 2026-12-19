@@ -206,12 +206,20 @@ test('replacement, attachment removal and Entry deletion withdraw obsolete publi
   assert.equal((await post(remove, { ...fields, confirm: 'yes' })).status, 303);
   assert.equal((await fetch(nginx + second)).status, 404);
   assert.equal(await link(), undefined);
+  const split = await (await fetch(origin + entry)).text();
+  assert.deepEqual(split.match(/Revision [0-9]+/g), ['Revision 4', 'Revision 3', 'Revision 2']);
+  assert.equal(split.match(/Unknown editor[\s\S]*?Attachments/g)?.length, 3);
+  assert.doesNotMatch(split, /second.gif|flower.png|media-replace|media-attach|media-delete/);
   assert.equal((await upload()).status, 303);
   const third = await link();
   assert.equal((await fetch(nginx + third)).status, 200);
   assert.equal((await post(entry + '/delete', { action: 'delete', confirm: 'yes' })).status, 303);
   assert.equal((await fetch(nginx + third)).status, 404);
-  assert.equal((await get(entry)).status, 404);
+  const deleted = await get(entry);
+  assert.equal(deleted.status, 404);
+  assert.doesNotMatch(await deleted.text(), /Revision history|Demo author/);
+  assert.deepEqual((await owner.query('SELECT revision FROM entry_revisions ORDER BY revision')).rows.map(r => r.revision),
+    [2, 3, 4, 5, 6]);
 });
 
 test('add permits the creator’s first attachment only, with current CSRF and Entry revision', async () => {
@@ -246,6 +254,7 @@ test('reconciliation restores missing projections and clears abandoned stages, o
   await owner.query('REVOKE INSERT ON audit_events FROM health_probe');
   try { assert.equal((await upload()).status, 503); }
   finally { await owner.query('GRANT INSERT ON audit_events TO health_probe'); }
+  assert.equal((await owner.query('SELECT FROM entry_revisions')).rowCount, 0);
   assert.equal(await link(), undefined);
   assert.equal((await upload()).status, 303);
   const path = (await link()).replace('/media/', 'public/');

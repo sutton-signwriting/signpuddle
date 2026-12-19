@@ -33,6 +33,7 @@
     <div class="meaning">
       <h1>{{ termTitle(terms) }}</h1>
       {{ description(entry) }}
+      <p>{{ t.originalCredit }} · <bdi>{{ entry.original_credit or t.unknownAuthor }}</bdi></p>
       <nav>
         {% if signInToSave %}<a{% if loginFocus == "save" %} autofocus{% endif %} href="{{ signInToSave }}">{{ t.signInToSave }}</a>{% endif %}
         <a rel="bookmark" href="{{ destination }}">{{ t.share }}</a>
@@ -43,9 +44,24 @@
       <dl>
         {{ details(entry, entry.language, termLanguages) }}
         {% for key in ["created_at", "updated_at"] %}
-        <dt>{{ t[key] }}</dt><dd><time dir="ltr">{{ entry[key].toISOString() }}</time></dd>
+        <dt>{{ t[key] }}</dt><dd><time datetime="{{ entry[key].toISOString() }}">{{ timestamp(entry[key]) }}</time></dd>
         {% endfor %}
       </dl>
+      <details class="history">
+        <summary>{{ t.revisionHistory }}</summary>
+        {% set labels = {terms: t.importFields.terms, text: t.description, detail: t.notes} %}
+        {% if not entry.history.length %}<p>{{ t.currentRevision }} {{ entry.revision }}</p>{% endif %}
+        <ol>
+          {% for change in entry.history %}
+          <li>
+            <strong>{{ t.revision }} {{ change.revision }}</strong> · <time datetime="{{ change.changed_at }}">{{ timestamp(change.changed_at) }}</time>
+            <div>{% if change.imported %}{{ t.imported }}{% elif change.revision == 1 %}{{ t.created_at }}{% elif change.credit %}{{ t.editor }} · <bdi>{{ change.credit }}</bdi>{% else %}{{ t.unknownEditor }}{% endif %}</div>
+            {% for field in change.categories %}{{ labels[field] or t[field] }}{% if not loop.last %} · {% endif %}{% else %}{{ t.noChanges }}{% endfor %}
+          </li>
+          {% endfor %}
+        </ol>
+        {% if entry.history.length < entry.revision or (entry.history | last).imported %}<p>{{ t.historyGap }}</p>{% endif %}
+      </details>
     </div>
   </div>
   {% if media %}{% include "media.njk" %}{% endif %}

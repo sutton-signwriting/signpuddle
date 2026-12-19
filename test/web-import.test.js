@@ -178,6 +178,10 @@ test('only the approved digest and revision publish, once, through word and sign
   await work();
   const results = await page(collection + '/search?q=orchid');
   assert.equal(results.match(/Orchid/g)?.length, 1);
+  const { rows: [created] } = await owner.query("SELECT entry_id FROM terms WHERE term='Orchid'");
+  const split = await page(collection + '/entries/' + created.entry_id);
+  assert.deepEqual(split.match(/Revision [0-9]+/g), ['Revision 1']);
+  assert.match(split, /Unknown contributor.*Revision 1.*Imported.*Terms · Sign/s);
   assert.match(await page(collection + '/search?type=sign&q=' + sign), /Orchid/);
 });
 
@@ -296,6 +300,7 @@ if (process.env.LONG_IMPORT) test('late session closure after lease renewal paus
   assert.deepEqual(await entries(), before);
   assert.equal((await owner.query("SELECT FROM terms WHERE term='Orchid'")).rowCount, 0);
   assert.equal((await owner.query("SELECT FROM audit_events WHERE action='entry-import'")).rowCount, 0);
+  assert.equal((await owner.query('SELECT FROM entry_revisions')).rowCount, 0);
   assert.equal((await owner.query('SELECT content_revision FROM collections WHERE id=$1', [cid])).rows[0].content_revision, 1);
 });
 
@@ -416,6 +421,7 @@ test('a stale Collection and a changed staged batch both roll back without parti
   assert.match(await page(job), /Import failed/);
   assert.doesNotMatch(await page(collection), /Orchid|Daisy|Iris/);
   assert.equal((await owner.query("SELECT FROM audit_events WHERE action='entry-import'")).rowCount, 0);
+  assert.equal((await owner.query('SELECT FROM entry_revisions')).rowCount, 0);
   assert.equal((await owner.query('SELECT content_revision FROM collections WHERE id=$1', [cid])).rows[0].content_revision, 2);
 });
 
@@ -532,6 +538,10 @@ test('a CSV update keeps the Entry identity and replaces its terms and search pr
   assert.match(await page(job), /Import complete/);
   const entry = await page(collection + '/entries/' + eid);
   assert.match(entry, /Garden plants/);
+  assert.match(entry, /Original credit.*Demo author/s);
+  assert.deepEqual(entry.match(/Revision [0-9]+/g), ['Revision 2']);
+  assert.match(entry, /Revision 2.*Imported.*Terms · Sign · Passage · Description · Notes · Source · Attribution/s);
+  assert.match(entry, /Earlier revisions are unavailable/);
   assert.match(entry, /Lily[\s\S]*Lírio/);
   assert.doesNotMatch(entry, /Flower/);
   assert.doesNotMatch(await page(collection + '/search?q=flower'), new RegExp(eid));

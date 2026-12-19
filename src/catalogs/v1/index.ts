@@ -14,6 +14,11 @@ export const messages = {
 
 const directoryLanguages = locales.map(tag => ({ tag, name: languages[tag], href: '/' + tag + '/' }));
 
+export function timestampFor(locale: Locale) {
+  const formatter = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'long', timeZone: 'UTC' });
+  return (value: string | Date) => formatter.format(new Date(value));
+}
+
 export function uiContext(locale: Locale) {
   return { locale, directoryLanguages, t: messages[locale], dir: locale === 'ar' ? 'rtl' : 'ltr' };
 }

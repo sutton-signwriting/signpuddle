@@ -22,6 +22,34 @@ before(async (t) => {
   await owner.query('GRANT SELECT ON public_collections, public_entries, public_terms, legacy_ui TO health_probe');
 });
 
+test('migration retains only known original credit and leaves unrecorded revisions explicit', async t => {
+  let admin;
+  t.after(() => admin?.end());
+  const service = await startService(t);
+  admin = new Client({ connectionString: service.ownerUrl });
+  await admin.connect();
+  const migrate = () => promisify(execFile)(process.execPath, ['dist/migrate.js'], {
+    env: { DATABASE_URL: service.ownerUrl },
+  });
+  await admin.query('CREATE TABLE schema_migrations(version integer PRIMARY KEY); INSERT INTO schema_migrations VALUES (28)');
+  await migrate();
+  await admin.query(await readFile('db/demo.sql', 'utf8'));
+  const { rows: [later] } = await admin.query(`INSERT INTO entries(collection_id, revision, sign, attribution)
+    SELECT collection_id, 4, sign, 'Later attribution' FROM entries RETURNING id`);
+  await admin.query('DELETE FROM schema_migrations WHERE version=28');
+  await migrate();
+  await grantVisits(admin);
+  await admin.query('GRANT SELECT ON public_collections, public_entries, public_terms TO health_probe');
+  const original = await (await fetch(service.origin + entry)).text();
+  assert.match(original, /Original credit.*Demo author/s);
+  const edited = await (await fetch(service.origin + collection + '/entries/' + later.id)).text();
+  assert.match(edited, /Attribution · .*Later attribution/);
+  assert.match(edited, /Original credit.*Unknown contributor/s);
+  assert.match(edited, /Current revision 4/);
+  assert.match(edited, /Earlier revisions are unavailable/);
+  assert.doesNotMatch(edited, /Revision [123]/);
+});
+
 test('Collection geography requires a real subdivision of its country', async () => {
   for (const region of ['US-CA', 'BR-XYZ']) {
     await assert.rejects(owner.query("UPDATE collections SET region=$1 WHERE country='BR'", [region]),

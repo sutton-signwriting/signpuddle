@@ -1,3 +1,4 @@
+import { publishedContent, recordPublication } from './entry-history.js';
 import { importCatalogs } from './legacy-catalogs.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { checkStorage, publishMedia, withdrawal } from './media-publication.js';
@@ -102,6 +103,7 @@ async function importEntries(replay: Replay, cid: string, sgn: number, rows: Ret
       report.attachments[result] += files.length;
       if (!store) continue;
       changed = true;
+      const previous = before && await publishedContent(db, before.id);
       const args = [cid, row.sid, data.sign, data.signtext, data.text, data.source, data.detail, data.attribution,
         data.created_at, data.updated_at];
       const { rows: [saved] } = await db.query(before
@@ -113,7 +115,8 @@ async function importEntries(replay: Replay, cid: string, sgn: number, rows: Ret
       await db.query(`INSERT INTO terms (entry_id,ordinal,term,language)
         SELECT $1,ordinal,term,language FROM unnest($2::text[],$3::text[]) WITH ORDINALITY AS t(term,language,ordinal)`,
       [saved.id, data.spellings, data.languages]);
-      await media.save(saved.id);
+      const mediaChanged = await media.save(saved.id);
+      await recordPublication(db, saved, previous, { imported: true, mediaChanged });
       await store(cid, saved.revision);
     } finally {
       await media.discard();

@@ -59,6 +59,7 @@ try {
     [25, 'db/025-return-save.sql'],
     [26, 'db/026-login-windows.sql'],
     [27, 'db/027-draft-term-languages.sql'],
+    [28, 'db/028-entry-revisions.sql'],
   ] as const) {
     if ((await db.query('SELECT version FROM schema_migrations WHERE version = $1', [version])).rowCount) continue;
     await db.query(await readFile(file, 'utf8'));

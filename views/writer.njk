@@ -44,6 +44,7 @@
     <dt>{{ fieldNames[field] or t[field] }}</dt>
     <dd data-field="{{ field }}" dir="{{ 'ltr' if field in ['sign', 'signtext'] else 'auto' }}">{{ values[field] or '' }}</dd>
     {% endfor %}
+    {% if values.editCredit %}<dt>{{ t.editCredit }}</dt><dd data-field="editCredit" dir="auto">{{ values.editCredit }}</dd>{% endif %}
   </dl>
 {% endmacro %}
 {% block content %}
@@ -136,6 +137,7 @@
     <div class="meaning">
       <h3>{{ termTitle(meaning.terms) }}</h3>
       {{ description(payload) }}
+      {% if payload.editCredit %}<p>{{ t.editor }} · <bdi>{{ payload.editCredit }}</bdi></p>{% endif %}
       <dl>{{ details(payload, item.language, meaning.termLanguages) }}</dl>
     </div>
   </article>
@@ -166,6 +168,11 @@
     {% if field == 'terms' %}<p id="term-help">{{ t.termHelp }}</p>{% endif %}
   </div>
   {% endfor %}
+  {% if eid %}
+  <label>{{ t.editCredit }}
+    <input type="text" name="editCredit" dir="auto" maxlength="{{ limits.attribution }}" value="{{ payload.editCredit or '' }}">
+  </label>
+  {% endif %}
   <div class="full writer-actions">
     <p role="status" data-saved="{{ t.saved }}" data-unsaved="{{ t.unsaved }}"
       data-invalid-topic="{{ t.invalidTopic }}" data-saving="{{ t.saving }}" data-failed="{{ t.autosaveFailed }}">{{ t.saved if saved else t.unsaved }}</p>

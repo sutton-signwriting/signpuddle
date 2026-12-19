@@ -6,7 +6,7 @@ import nunjucks from 'nunjucks';
 import type { Pool } from 'pg';
 import { AdminError, type Withdraw } from './administration.js';
 import type { Challenge } from './auth.js';
-import { languages, locales, uiContext } from './catalogs/v1/index.js';
+import { languages, locales, timestampFor, uiContext } from './catalogs/v1/index.js';
 import { entryTopic, isUuid, topicLimit } from './collections.js';
 import { preflightCollection, writeCollection } from './write-auth.js';
 import { displayTerms } from './entries.js';
@@ -111,6 +111,10 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           autosave = body.action === 'autosave';
           if (!autosave && body.action !== 'language' && !writerActions.includes(body.action)) return fail(422);
           const payload = fields(body);
+          if (eid && body.editCredit) {
+            if (body.editCredit.length > limits.attribution || body.editCredit.includes('\0')) return fail(422);
+            payload.editCredit = body.editCredit;
+          }
           if (body.topic !== undefined) {
             payload.topic = entryTopic(body.topic);
             if (payload.topic === undefined) {
@@ -135,7 +139,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
       if (!actor.id) throw new AuthorizationRequired();
       const owner = actor.id;
       const switches = locales.map(tag => ({ tag, name: languages[tag], href: switchLocale({ locale, path }, tag) }));
-      const timestamp = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'long', timeZone: 'UTC' }).format;
+      const timestamp = timestampFor(locale);
       if (!cid) {
         const drafts = await sessions.write(actor, 'ordinary', client => listDrafts(client, owner));
         return res.send(templates.render('drafts.njk', { ...context, drafts, switches, timestamp }));

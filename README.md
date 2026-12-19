@@ -403,7 +403,7 @@ no account sync, legacy claim binding or Activity Telemetry.
 
 ## Writing Entries
 
-For either authentication mode migrate through 027 and grant the web role
+For either authentication mode migrate through 028 and grant the web role
 these additional permissions. Anonymous-only installations still need just
 the public views listed above.
 
@@ -412,6 +412,7 @@ GRANT SELECT ON iswa_symbols, case_folds TO signpuddle;
 GRANT SELECT, INSERT (sign, signtext, text, source, detail, attribution, created_by, updated_by, collection_id),
   UPDATE (sign, signtext, text, source, detail, attribution,
   updated_by, updated_at, revision, deleted_at) ON entries TO signpuddle;
+GRANT INSERT ON entry_revisions TO signpuddle;
 GRANT SELECT, INSERT, DELETE ON terms TO signpuddle;
 GRANT SELECT, INSERT, UPDATE, DELETE ON drafts, draft_recoveries TO signpuddle;
 ```

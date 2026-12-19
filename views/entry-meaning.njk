@@ -4,7 +4,7 @@
 
 {% macro description(entry) %}
 {% if entry.text %}<p dir="auto">{{ entry.text }}</p>{% endif %}
-{% if entry.attribution %}<p>{{ t.attribution }} · <bdi>{{ entry.attribution }}</bdi></p>{% endif %}
+{% if entry.attribution and entry.attribution != entry.original_credit %}<p>{{ t.attribution }} · <bdi>{{ entry.attribution }}</bdi></p>{% endif %}
 {% endmacro %}
 
 {% macro details(entry, language, termLanguages) %}

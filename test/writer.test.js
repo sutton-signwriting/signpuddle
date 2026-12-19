@@ -176,6 +176,117 @@ test('a rejected publication identifies the action and explains how to correct t
   assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
 });
 
+test('Split preserves original credit when a second writer changes the attribution', async () => {
+  await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+  const author = await signIn();
+  const created = await post(create, author, {
+    ...await form(create, author), action: 'publish', sign, attribution: 'First <artist>', terms: 'Oak',
+  });
+  assert.equal(created.status, 303);
+  const path = location(created);
+  const editor = await signIn();
+  const change = path + '/edit';
+  const revised = await post(change, editor, {
+    ...await form(change, editor), action: 'publish', sign, attribution: 'Garden team', terms: 'Elm', editCredit: 'Second <writer>',
+  });
+  assert.equal(revised.status, 303);
+  const html = await (await get(path)).text();
+  assert.match(html, /Original credit.*First &lt;artist&gt;/s);
+  assert.match(html, /Attribution · .*Garden team/);
+  assert.deepEqual(html.match(/Revision [0-9]+/g), ['Revision 2', 'Revision 1']);
+  assert.match(html, /Revision 2.*Second &lt;writer&gt;.*Terms · Attribution/s);
+  assert.match(html, /Revision 1.*Terms · Sign · Attribution/s);
+  assert.doesNotMatch(html, /Earlier revisions|entry-create|entry-edit|<writer>|Oak/);
+  for (const { id, subject } of (await owner.query('SELECT id, subject FROM principals')).rows) {
+    assert.ok(!html.includes(id) && !html.includes(subject));
+  }
+});
+
+test('failed publication rolls back history and current access protects the entire revision list', async () => {
+  const cookie = await signIn();
+  await owner.query(`UPDATE collections SET public_level=0, registered_level=0 WHERE legacy_sgn=42;
+    INSERT INTO collection_grants(collection_id, principal_id, level, grantor_id, origin)
+    SELECT collections.id, p.id, 3, p.id, 'fixture' FROM principals p CROSS JOIN collections WHERE legacy_sgn=42`);
+  const change = entry + '/edit';
+  const publish = async () => post(change, cookie, {
+    ...await form(change, cookie), sign, action: 'publish', editCredit: 'Public editor', text: 'New meaning',
+  });
+  await owner.query('REVOKE INSERT ON audit_events FROM health_probe');
+  try { assert.equal((await publish()).status, 503); }
+  finally { await owner.query('GRANT INSERT ON audit_events TO health_probe'); }
+  assert.equal((await owner.query('SELECT FROM entry_revisions')).rowCount, 0);
+  const before = await (await get(entry, cookie)).text();
+  assert.match(before, /Demo author/);
+  assert.doesNotMatch(before, /New meaning|Public editor/);
+  assert.match(await (await get(change, cookie)).text(), /Public editor/);
+  assert.equal((await publish()).status, 303);
+  const after = await (await get(entry, cookie)).text();
+  assert.match(after, /Original credit.*Demo author.*Revision 2.*Public editor/s);
+  assert.deepEqual(after.match(/Revision [0-9]+/g), ['Revision 2']);
+  await owner.query('DELETE FROM collection_grants');
+  for (const response of [await get(entry, cookie), await post(entry + '/preview', cookie, { field: 'sign', sign })]) {
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+    assert.doesNotMatch(await response.text(), /New meaning|Demo author|Revision history|Public editor/);
+  }
+  assert.equal((await owner.query('SELECT FROM entry_revisions')).rowCount, 1);
+});
+
+for (const javaScriptEnabled of [false, true]) {
+  test('localized Split revision history with JavaScript ' + javaScriptEnabled, async t => {
+    await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+    const page = await browserPage(t, javaScriptEnabled, { width: 390, height: 844 });
+    const credit = 'Illustrator'.repeat(16) + ' <فنان>';
+    await page.goto(origin + entry + '/edit');
+    const byline = page.getByLabel('Public credit for this edit');
+    await byline.fill(credit);
+    await page.getByRole('textbox', { name: 'Notes', exact: true }).fill('Revised note');
+    await page.getByRole('button', { name: 'Preview', exact: true }).press('Enter');
+    assert.equal(await byline.inputValue(), credit);
+    await page.getByRole('button', { name: 'Publish', exact: true }).tap();
+    await page.waitForURL(origin + entry);
+    await page.getByRole('link', { name: 'Edit Entry' }).click();
+    assert.equal(await byline.inputValue(), '');
+    await page.getByRole('button', { name: 'Publish', exact: true }).press('Enter');
+    await page.waitForURL(origin + entry);
+    for (const [locale, title, original, fallback, unchanged, notes, gap, missing] of [
+      ['en', 'Revision history', 'Original credit', 'Unknown editor', 'No content changes', 'Notes',
+        'Earlier revisions are unavailable.', 'Entry not found'],
+      ['pt-BR', 'Histórico de revisões', 'Crédito original', 'Editor desconhecido', 'Sem alterações de conteúdo', 'Notas',
+        'As revisões anteriores não estão disponíveis.', 'Entrada não encontrada'],
+      ['ar', 'سجل المراجعات', 'الإسهام الأصلي', 'المحرر غير معروف', 'لا تغييرات في المحتوى', 'ملاحظات',
+        'المراجعات السابقة غير متاحة.', 'المدخل غير موجود'],
+    ]) {
+      const url = origin + entry.replace('/en/', '/' + locale + '/');
+      for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+        await page.setViewportSize({ width, height });
+        await page.goto(url);
+        assert.equal(await page.evaluate(() => document.dir), locale === 'ar' ? 'rtl' : 'ltr');
+        assert.ok(await page.getByText(original + ' · Demo author').isVisible());
+        const history = page.getByText(title, { exact: true });
+        await history.press('Enter');
+        assert.ok(await history.evaluate(el => document.activeElement === el && getComputedStyle(el).outlineWidth !== '0px'));
+        assert.ok((await history.boundingBox()).height >= 44);
+        const rows = await page.getByRole('listitem').filter({ hasText: /UTC|غرينتش|GMT/ }).allInnerTexts();
+        assert.equal(rows.length, 2);
+        assert.ok(rows[0].includes(fallback) && rows[0].includes(unchanged));
+        assert.ok(rows[1].includes(credit) && rows[1].includes(notes));
+        assert.ok(await page.getByText(gap, { exact: true }).isVisible());
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await history.tap();
+        assert.ok(await page.getByText(gap, { exact: true }).isHidden());
+        const denied = await page.goto(url.replace('10000000-', '20000000-'));
+        assert.equal(denied.status(), 404);
+        assert.equal(await page.locator(':focus').innerText(), missing);
+        assert.equal(await history.count(), 0);
+        await page.goBack();
+        assert.equal(page.url(), url);
+        assert.ok(await history.isVisible());
+      }
+    }
+  });
+}
+
 test('a writer publishes a topic visible on the Entry', async () => {
   const cookie = await signIn();
   const result = await post(create, cookie, {

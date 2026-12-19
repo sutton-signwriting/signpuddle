@@ -16,6 +16,7 @@ import { withdrawExports, type WithdrawnExport } from './static-exports.js';
 import { upload } from './media-upload.js';
 import { failures } from './monitor.js';
 import { levels } from './policy.js';
+import { recordRevision } from './entry-history.js';
 import { recordChange } from './publication.js';
 import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type Actor, type SessionStore } from './session-store.js';
 
@@ -76,6 +77,7 @@ async function saveMedia(db: PoolClient, target: EntryTarget, prior?: Projection
   }
   const { rows: [updated] } = await db.query(`UPDATE entries SET revision=revision+1, updated_by=$1, updated_at=clock_timestamp()
     WHERE id=$2 RETURNING id, revision`, [owner, eid]);
+  await recordRevision(db, updated, ['media']);
   await recordChange(db, target, updated, !file ? 'media-delete' : prior ? 'media-replace' : 'media-attach');
 }
 

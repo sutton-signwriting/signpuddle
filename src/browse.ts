@@ -22,7 +22,7 @@ import { fields, termLanguage, sorts, collectionInfo, findCollection, listCollec
 import { Router, urlencoded, type RequestHandler } from 'express';
 import type { Pool } from 'pg';
 import nunjucks from 'nunjucks';
-import { languages, locales, messages, uiContext } from './catalogs/v1/index.js';
+import { languages, locales, messages, timestampFor, uiContext } from './catalogs/v1/index.js';
 
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
@@ -325,7 +325,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         const { drafts, result: previewResult } = notation(entry, req.method === 'POST' ? req.body ?? {} : undefined);
         res.status(previewResult?.invalid ? 422 : 200).send(await entryPage(entry, previewResult, {
           csrf: sessions?.csrfToken(req), media: media && await attachments(db, cid, eid, principal?.id),
-          ...displayTerms(entry.terms, locale), ...context, drafts, cid, levels, signIn, root, entryUrl, bookmark, loginFocus,
+          ...displayTerms(entry.terms, locale), ...context, timestamp: timestampFor(locale), drafts, cid, levels, signIn, root, entryUrl, bookmark, loginFocus,
           signInToSave: registration?.isNexus && offerSignIn && signInLink(destination, 'save'),
           destination: entryUrl(eid), switches: switches(),
           back: unselected ? localized(locale, unselected) : split && localized(locale, split.back) + '#' + (split.hit ?? 'card') + '-' + entry.id, hit: split?.hit,

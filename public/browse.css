@@ -232,6 +232,9 @@ button[data-editor="signtext"] { background: #f3f2fd; color: var(--accent); }
 .meaning h1 { margin: 0 0 1rem; line-height: 1.2; }
 .meaning p { white-space: pre-wrap; font-size: 1.125rem; }
 .meaning dl { border-top: 1px solid #dcd9ee; padding-top: 1rem; }
+.history summary { padding-block: .75rem; color: var(--accent); cursor: pointer; font-weight: 800; }
+.history ol { list-style: none; margin: 0; padding: 0; }
+.history li { border-top: 1px solid #dcd9ee; padding-block: .75rem; }
 .entry nav { margin-top: .75rem; gap: .75rem; }
 .entry a { display: inline-flex; align-items: center; min-height: 44px; }
 .entry [rel="bookmark"] { background: var(--accent); color: white; padding-inline: 1rem; border-radius: .6rem; text-decoration: none; }

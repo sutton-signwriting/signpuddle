@@ -111,7 +111,7 @@ async function applyRows(db: PoolClient, job: ReviewedJob) {
     for (const { payload } of rows) {
       hash.update(payload + '\n');
       const entry: ImportEntry = JSON.parse(payload);
-      await saveEntry(db, { cid: job.collection_id, eid: entry.id ?? null, owner: job.actor_id }, entry, entry.terms);
+      await saveEntry(db, { cid: job.collection_id, eid: entry.id ?? null, owner: job.actor_id }, entry, entry.terms, { imported: true });
       job.progress++;
       if (performance.now() >= nextHeartbeat) {
         job.renewedUntil = await imports.renew(db, job);

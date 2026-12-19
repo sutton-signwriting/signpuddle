@@ -46,6 +46,7 @@ GRANT UPDATE (content_revision) ON collections TO :"web", :"worker";
 GRANT SELECT, INSERT (sign, signtext, text, source, detail, attribution, topic, created_by, updated_by, collection_id),
   UPDATE (sign, signtext, text, source, detail, attribution, topic, updated_by, updated_at, revision) ON entries TO :"web", :"worker";
 GRANT UPDATE (deleted_at) ON entries TO :"web";
+GRANT INSERT ON entry_revisions TO :"web", :"worker";
 GRANT SELECT, INSERT, DELETE ON terms TO :"web", :"worker";
 GRANT INSERT ON audit_events TO :"web", :"worker";
 GRANT SELECT, INSERT, DELETE, UPDATE (revision, status, attempts, progress, failure, available_at,

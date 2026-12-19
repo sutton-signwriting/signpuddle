@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { before, beforeEach, test } from 'node:test';
 import { promisify } from 'node:util';
 import { Client } from 'pg';
-import { startService } from '../support/service.js';
+import { grantVisits, startService } from '../support/service.js';
 
 const exec = promisify(execFile);
 let owner, url, origin;
@@ -48,6 +48,37 @@ test('dry run isolates writes, apply scopes sid and publishes searchable Entries
   await run('--apply', 42);
   assert.equal((await owner.query("SELECT * FROM public_terms WHERE search_key='flôr'")).rowCount, 2);
   assert.equal((await owner.query("SELECT * FROM public_symbols WHERE part='sequence' AND base='100'")).rowCount, 2);
+});
+
+test('Split retains first public credit and only known revisions across snapshot updates and replay', async t => {
+  const { source, run, dir } = await snapshot(t, 49);
+  await grantVisits(owner);
+  await owner.query('GRANT SELECT ON public_collections, public_entries, public_terms TO health_probe');
+  source.exec("INSERT INTO puddleuser VALUES('sgn49','Secret evidence',3)");
+  await run('--apply');
+  const files = join(dir, 'media', 'sgn49', '9');
+  await mkdir(files, { recursive: true });
+  await writeFile(join(files, 'example.png'), sample('png'));
+  source.exec(`UPDATE entries SET attribution='Current author', updated_at='2012-10-01T10:00:00Z';
+    UPDATE terms SET language='pt-BR' WHERE ordinal=1;
+    INSERT INTO attachments VALUES (49,9,'a','example.png','image/png')`);
+  await run('--apply');
+  assert.equal((await run('--resume')).entries.skipped, 1);
+  const { rows: [item] } = await owner.query('SELECT collection_id, id FROM entries');
+  const path = origin + '/en/collections/' + item.collection_id + '/entries/' + item.id;
+  const response = await fetch(path);
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.deepEqual(html.match(/Revision [0-9]+/g), ['Revision 2', 'Revision 1']);
+  assert.match(html, /Original credit.*Imaginary author/s);
+  assert.match(html, /Attribution · .*Current author/);
+  assert.match(html, /Revision 2.*2012-10-01.*Terms · Attribution · Attachments.*Revision 1.*2011-02-03.*Imported/s);
+  assert.match(html, /Earlier revisions are unavailable/);
+  assert.doesNotMatch(html, /Secret evidence|puddleuser|entry-import/);
+  await owner.query("UPDATE collections SET archived_at=now()");
+  const hidden = await fetch(path);
+  assert.equal(hidden.status, 404);
+  assert.doesNotMatch(await hidden.text(), /Imaginary author|Current author|Revision history/);
 });
 
 test('restart skips durable checkpoints, reconciles deltas and protects local edits and retired identities', async t => {

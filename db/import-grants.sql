@@ -3,7 +3,7 @@ GRANT SELECT ON media_installation, active_entries, iswa_symbols, case_folds TO 
 GRANT SELECT, INSERT, UPDATE ON collections, entries, media, migration_items, legacy_catalogs TO signpuddle_import;
 GRANT SELECT, INSERT, DELETE ON terms TO signpuddle_import;
 GRANT SELECT, INSERT, UPDATE, DELETE ON pending_grants TO signpuddle_import;
-GRANT INSERT ON audit_events TO signpuddle_import;
+GRANT INSERT ON entry_revisions, audit_events TO signpuddle_import;
 GRANT SELECT, INSERT, UPDATE, DELETE ON exports TO signpuddle_import;
 GRANT SELECT, INSERT, UPDATE ON legacy_entry_keys TO signpuddle_import;
 GRANT SELECT ON public_alphabet TO signpuddle_import;

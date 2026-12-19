@@ -7,7 +7,7 @@ import { digest, type Actor, type SessionStore } from './session-store.js';
 
 export type Target = { owner: string; cid: string; eid: string | null };
 export const limits = { sign: 4096, signtext: 4096, terms: 4096, text: 8000, source: 2000, detail: 4000, attribution: 200 };
-export type Fields = Record<keyof typeof limits, string> & { topic?: string };
+export type Fields = Record<keyof typeof limits, string> & { topic?: string; editCredit?: string };
 export const editorFields = ['terms', 'topic', 'sign', 'signtext', 'text', 'detail', 'source', 'attribution'] as const;
 type TermContext = TaggedTerm[] | null;
 type StoredFields = { payload: Fields; term_context: TermContext };
@@ -188,7 +188,7 @@ export function compareDraft(draft: Draft, entry: Publication) {
 function reconcile(form: Record<string, string>, draft: Draft, entry: Publication) {
   const { published, differences } = compareDraft(draft, entry);
   const allowed = new Set(['action', 'csrf', 'draft', 'revision', 'base', 'draftBase']);
-  const payload = { ...published };
+  const payload = { ...published, editCredit: draft.payload.editCredit };
   for (const field of differences) {
     const key = 'keep-' + field;
     allowed.add(key);

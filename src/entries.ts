@@ -15,6 +15,9 @@ type Entry = {
   source: string | null;
   detail: string | null;
   attribution: string | null;
+  original_credit: string | null;
+  revision: number;
+  history: { revision: number; changed_at: string; imported: boolean; categories: string[]; credit: string | null }[];
   created_at: Date;
   updated_at: Date;
 };
@@ -41,7 +44,7 @@ export async function findEntry(db: Pool, cid: string, eid: string, actor?: stri
   if (!isUuid(cid) || !isUuid(eid)) return;
   const { rows } = await db.query<Entry>(
     `${entryScope(actor)} SELECT e.id, e.topic, e.sign, e.signtext, e.text, e.source, e.detail,
-      e.attribution, e.created_at, e.updated_at, v.level, v.language, v.name AS collection_name,
+      e.attribution, e.original_credit, e.revision, e.history, e.created_at, e.updated_at, v.level, v.language, v.name AS collection_name,
       ${orderedTerms()} AS terms
       FROM readable e JOIN visible v ON v.id=e.collection_id WHERE e.collection_id=$2 AND e.id=$3`, [actor, cid, eid]);
   return rows[0];

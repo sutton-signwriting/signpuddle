@@ -4,6 +4,7 @@ import { AdminError, type CollectionPolicySnapshot, type Withdraw } from './admi
 import { limits, prepareTarget, writerRole, type Draft, type Fields, type Target } from './drafts.js';
 import { preflightCollection, writeCollection } from './write-auth.js';
 import { matchTermLanguages, parseTerms, validTerms, type TaggedTerm } from './term-lines.js';
+import { publishedContent, recordPublication, recordRevision } from './entry-history.js';
 import { canonical } from './signwriting.js';
 
 export class InvalidField extends AdminError {
@@ -58,7 +59,7 @@ export async function publish(sessions: SessionStore, actor: Actor, target: Targ
       return { draft, terms: validateEntry(draft.payload) };
     },
     async commit({ db, authority, prepared: { draft, terms } }) {
-      const result = await saveEntry(db, target, draft.payload, terms, draft.term_context);
+      const result = await saveEntry(db, target, draft.payload, terms, { context: draft.term_context });
       if (!target.eid && authority.mode === 'oidc' && draft.payload.sign) {
         await db.query(`INSERT INTO activity_events (entry_id, date, country, region)
           SELECT e.id, (e.created_at AT TIME ZONE 'UTC')::date, c.country, c.region
@@ -73,7 +74,8 @@ export async function publish(sessions: SessionStore, actor: Actor, target: Targ
 
 // The caller holds the Collection lock and has checked permission and revisions.
 export async function saveEntry(db: PoolClient, { cid, eid, owner }: Target,
-  payload: Omit<Fields, 'terms'>, terms: string[], context?: TaggedTerm[] | null) {
+  payload: Omit<Fields, 'terms'>, terms: string[], sourceInfo: { context: TaggedTerm[] | null } | { imported: true }) {
+  const before = eid ? await publishedContent(db, eid) : undefined;
   const { sign, signtext, text, source, detail, attribution } = payload;
   // Imports and older forms omit the topic. Only an explicit empty string clears it.
   const values = [sign || null, signtext || null, text || null, source || null, detail || null,
@@ -86,7 +88,8 @@ export async function saveEntry(db: PoolClient, { cid, eid, owner }: Target,
     : await db.query(`INSERT INTO entries (sign, signtext, text, source, detail, attribution, created_by, updated_by, collection_id, topic)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,NULLIF($9, '')) RETURNING id, revision`, values);
   if (!result) throw new AdminError(409);
-  await replaceTerms(db, result.id, terms, context);
+  await replaceTerms(db, result.id, terms, 'context' in sourceInfo ? sourceInfo.context : undefined);
+  await recordPublication(db, result, before, 'imported' in sourceInfo ? sourceInfo : { credit: payload.editCredit });
   return result;
 }
 
@@ -103,6 +106,7 @@ export function deleteEntry(sessions: SessionStore, actor: Actor, target: Target
       const { rows: [deleted] } = await db.query(`UPDATE entries SET deleted_at=clock_timestamp(),
         updated_at=clock_timestamp(), updated_by=$1, revision=revision+1
         WHERE collection_id=$2 AND id=$3 RETURNING id, revision`, [target.owner, target.cid, target.eid]);
+      await recordRevision(db, deleted, ['deleted']);
       await recordChange(db, target, deleted, 'entry-delete');
     },
   });
