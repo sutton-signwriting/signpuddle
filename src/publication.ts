@@ -25,13 +25,18 @@ export function validateEntry(payload: Fields) {
   return terms;
 }
 
-async function replaceTerms(db: PoolClient, id: string, terms: string[]) {
+export async function entryTerms(db: PoolClient, id: string | null, terms: string[]) {
   // Preserve language tags on unchanged terms, including repeated spellings.
-  const { rows } = await db.query('SELECT term, language FROM terms WHERE entry_id=$1 ORDER BY ordinal', [id]);
-  const languages = terms.map(term => {
+  const { rows } = id ? await db.query<{ term: string; language: string | null }>(
+    'SELECT term, language FROM terms WHERE entry_id=$1 ORDER BY ordinal', [id]) : { rows: [] };
+  return terms.map(term => {
     const index = rows.findIndex(row => row.term === term);
-    return index < 0 ? null : rows.splice(index, 1)[0].language;
+    return { term, language: index < 0 ? null : rows.splice(index, 1)[0].language };
   });
+}
+
+async function replaceTerms(db: PoolClient, id: string, terms: string[]) {
+  const languages = (await entryTerms(db, id, terms)).map(item => item.language);
   await db.query('DELETE FROM terms WHERE entry_id=$1', [id]);
   await db.query(`INSERT INTO terms (entry_id, ordinal, term, language)
     SELECT $1, ordinal, term, language FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS t(term,language,ordinal)

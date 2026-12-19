@@ -92,6 +92,7 @@ export default {
   writerLogin: 'Sign in with the original account to resume your work.',
   retained: 'Nothing was published. Your work is private. Reopen the draft when access is available.',
   termHelp: 'Use \\n inside a term for a line break and \\\\ for a backslash.',
+  missingWriting: 'Enter a sign or passage before publishing.',
   entryHelp: 'Enter a sign or passage in FSW and up to 100 terms of 256 characters each.',
   invalidEntry: 'Invalid Entry. Check the SignWriting and term limits.',
   emptyDrafts: 'You have no drafts available.',

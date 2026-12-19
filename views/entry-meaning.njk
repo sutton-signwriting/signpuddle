@@ -1,0 +1,18 @@
+{% macro termTitle(terms) %}{% for item in terms -%}
+  {% if not loop.first %} · {% endif %}<bdi{% if item.tag %} lang="{{ item.tag }}"{% endif %}>{{ item.term }}</bdi>
+{%- else %}{{ t.entry }}{% endfor %}{% endmacro %}
+
+{% macro description(entry) %}
+{% if entry.text %}<p dir="auto">{{ entry.text }}</p>{% endif %}
+{% if entry.attribution %}<p>{{ t.attribution }} · <bdi>{{ entry.attribution }}</bdi></p>{% endif %}
+{% endmacro %}
+
+{% macro details(entry, language, termLanguages) %}
+<dt>{{ t.language }}</dt><dd><bdi>{{ language }}</bdi></dd>
+{% if termLanguages.length %}
+<dt>{{ t.spoken }}</dt><dd>{{ termLanguages | join(" · ") }}</dd>
+{% endif %}
+{% if entry.topic %}<dt>{{ t.topic }}</dt><dd dir="auto">{{ entry.topic }}</dd>{% endif %}
+{% if entry.detail %}<dt>{{ t.notes }}</dt><dd dir="auto">{{ entry.detail }}</dd>{% endif %}
+{% if entry.source %}<dt>{{ t.source }}</dt><dd dir="auto">{{ entry.source }}</dd>{% endif %}
+{% endmacro %}

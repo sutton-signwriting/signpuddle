@@ -358,3 +358,35 @@ main:has(> .access-title) { max-width: 34rem; margin: clamp(1rem, 6vh, 4rem) aut
 
 #login-window { width: min(28rem, 92vw); padding: 1.5rem; }
 #login-window a { display: inline-flex; align-items: center; min-height: 44px; }
+
+#editor {
+  display: grid;
+  align-items: start;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
+}
+#editor .full { grid-column: 1 / -1; }
+#editor label { display: block; font-weight: 750; }
+#editor textarea:not([data-compose]) { font: 500 1rem/1.5 Manrope, system-ui, sans-serif; color: inherit; }
+#editor [data-compose] { min-height: 7rem; }
+#editor button[type=button] { margin-top: .5rem; }
+#editor [role=alert] { color: #912f20; }
+#invalid-field { padding: .75rem; border-radius: .5rem; background: #fff1ec; }
+#editor [aria-invalid=true] { border: 2px solid #912f20; }
+#editor button[aria-describedby] { box-shadow: 0 0 0 2px white, 0 0 0 4px #912f20; }
+.writer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+  padding: 1rem;
+  border-radius: 1rem;
+  background: #f3f2fd;
+}
+.writer-actions [role=status] { margin-inline-end: auto; font-weight: 700; }
+#editor button:is([type=button], [value=preview], [value=save]) { background: white; color: var(--accent); font-weight: 700; }
+.writer-actions a { padding: .7rem .5rem; }
+@media (max-width: 40rem) {
+  #editor { grid-template-columns: minmax(0, 1fr); }
+  .writer-actions > * { width: 100%; text-align: center; }
+}

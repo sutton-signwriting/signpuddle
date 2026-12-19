@@ -1,6 +1,6 @@
 import { asSwu, canonical, isEncoding, type Field } from './signwriting.js';
 import type { Pool } from 'pg';
-import { readScope, entryScope, isUuid, orderedTerms } from './collections.js';
+import { readScope, entryScope, isUuid, orderedTerms, termLanguage } from './collections.js';
 
 type Entry = {
   level: number;
@@ -18,6 +18,15 @@ type Entry = {
   created_at: Date;
   updated_at: Date;
 };
+
+export function displayTerms(ordered: Entry['terms'], locale: string) {
+  const names = new Intl.DisplayNames(locale, { type: 'language' });
+  const terms = ordered.map(({ term, language }) => {
+    const tag = termLanguage(language);
+    return { term, tag, label: tag && names.of(tag) };
+  });
+  return { terms, termLanguages: [...new Set(terms.map(item => item.label).filter(Boolean))] };
+}
 
 export async function entryReference(db: Pool, { cid, eid }: { cid: string; eid: string }, actor?: string) {
   const { rows: [entry] } = await db.query<{ reference: string }>(`

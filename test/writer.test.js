@@ -152,6 +152,20 @@ async function form(path, cookie) {
   return { csrf: value('csrf'), binding: value('binding') };
 }
 
+test('a rejected publication identifies the action and explains how to correct the missing writing', async () => {
+  const cookie = await signIn();
+  const result = await post(create, cookie, {
+    ...await form(create, cookie), action: 'publish', terms: 'Fern', detail: 'Private notes',
+  });
+  assert.equal(result.status, 422);
+  const feedback = await result.text();
+  assert.ok(feedback.includes('Enter a sign or passage before publishing.'));
+  assert.match(feedback, /Private notes/);
+  assert.match(await (await get(create, cookie)).text(), /Private notes/);
+  assert.doesNotMatch(await (await get(collection)).text(), /Fern|Private notes/);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+});
+
 test('a writer publishes a topic visible on the Entry', async () => {
   const cookie = await signIn();
   const result = await post(create, cookie, {
@@ -532,7 +546,19 @@ test('editing text preserves multiline and literal backslash terms and their lan
   await owner.query("UPDATE terms SET term=$1 WHERE language='pt'", [term]);
   const page = await browserPage(t);
   await page.goto(origin + edit);
-  await page.locator('[name=text]').fill('updated text');
+  assert.equal(await page.getByLabel('Terms (one per line)').inputValue(), 'Two lines\\nwith a literal \\\\n\nFlower');
+  await page.getByLabel('Description').fill('updated text');
+  await page.getByLabel('Notes').fill('Unpublished <notes>');
+  await page.getByRole('button', { name: 'Preview' }).click();
+  const preview = page.getByRole('region', { name: 'Preview', exact: true });
+  assert.equal(await preview.getByRole('heading', { name: /Two lines/ }).textContent(), term + ' · Flower');
+  assert.equal(await preview.getByText(term).getAttribute('lang'), 'pt');
+  assert.equal(await preview.getByText('Flower').getAttribute('lang'), 'en');
+  for (const value of ['updated text', 'Unpublished <notes>', 'Demonstration', 'Demo author']) {
+    assert.ok(await preview.getByText(value, { exact: true }).isVisible());
+  }
+  assert.doesNotMatch(await (await get(entry)).text(), /updated text|Unpublished/);
+  assert.equal((await owner.query('SELECT FROM drafts')).rowCount, 0);
   await page.getByRole('button', { name: 'Publish' }).click();
   assert.equal(page.url(), origin + entry);
   assert.equal(await page.locator("h1").textContent(), term + " · Flower");
@@ -861,4 +887,144 @@ test('a writer can correct a pasted topic and publish retained fields across lan
       await page.context().close();
     }
   }
+});
+
+for (const javaScriptEnabled of [false, true]) {
+  test('localized passage authoring, correction and cancel with JavaScript ' + javaScriptEnabled, async t => {
+    await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=43');
+    const ocean = collection.replace(/1$/, '2');
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      const page = await browserPage(t, javaScriptEnabled, { width, height });
+      const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+      const button = name => page.getByRole('button', { name, exact: true });
+      for (const [locale, passage, notes, preview, publish, edit, cancel, hint] of [
+        ['en', 'Passage', 'Notes', 'Preview', 'Publish', 'Edit Entry', 'Cancel', 'Invalid SignWriting'],
+        ['pt-BR', 'Passagem', 'Notas', 'Pré-visualizar', 'Publicar', 'Editar entrada', 'Cancelar', 'SignWriting inválido'],
+        ['ar', 'مقطع', 'ملاحظات', 'معاينة', 'نشر', 'تعديل المدخل', 'إلغاء', 'غير صالحة'],
+      ]) {
+        const path = origin + ocean.replace('/en/', '/' + locale + '/') + '/entries/new';
+        await page.goto(origin + ocean + '/entries/new');
+        if (locale !== 'en') {
+          const name = locale === 'ar' ? 'العربية' : 'Português (Brasil)';
+          await page.getByRole('link', { name, exact: true }).click();
+        }
+        assert.equal(page.url(), path);
+        assert.equal(await page.evaluate(() => document.dir), locale === 'ar' ? 'rtl' : 'ltr');
+        const field = page.getByRole('textbox', { name: passage + ' (FSW)' });
+        const note = page.getByRole('textbox', { name: notes, exact: true });
+        const value = notes.repeat(32) + ' <&>';
+        await note.fill(value);
+        await field.fill(sign + ' junk');
+        assert.equal(await field.evaluate(input => getComputedStyle(input).direction), 'ltr');
+        const action = width === 768 ? publish : preview;
+        await button(action).press('Enter');
+        const alert = page.getByRole('alert').filter({ hasText: hint });
+        await alert.waitFor();
+        assert.ok((await alert.innerText()).includes(action));
+        assert.equal(await page.getByRole('button', { name: action, description: new RegExp(hint) }).count(), 1);
+        assert.ok(await field.evaluate(input => input === document.activeElement));
+        const box = await alert.boundingBox();
+        assert.ok(box.y >= 0 && box.y + box.height <= height);
+        assert.equal(await field.inputValue(), sign + ' junk');
+        assert.equal(await note.inputValue(), value);
+        assert.ok(await fits());
+        await field.fill(sign + ' S38700463x496');
+        await button(preview).press('Enter');
+        const panel = page.getByRole('region', { name: preview, exact: true });
+        assert.ok(await panel.getByText(value, { exact: true }).isVisible());
+        assert.equal(await page.locator(':focus').innerText(), preview);
+        assert.equal(page.url(), path);
+        assert.ok(await fits());
+        if (width < 1000) await button(publish).tap();
+        else await button(publish).press('Enter');
+        await page.waitForURL(/entries\/[a-f0-9-]{36}$/);
+        const published = page.url();
+        assert.ok(await page.getByText(value, { exact: true }).isVisible());
+        await page.getByRole('link', { name: edit, exact: true }).click();
+        assert.equal(await note.inputValue(), value);
+        await note.fill('Canceled change');
+        await page.getByRole('link', { name: cancel, exact: true }).press('Enter');
+        await page.waitForURL(published);
+        assert.ok(await page.getByText(value, { exact: true }).isVisible());
+        assert.equal(await page.getByText('Canceled change').count(), 0);
+        await page.goBack();
+        assert.equal(page.url(), published + '/edit');
+        assert.ok(await fits());
+      }
+      await page.context().close();
+    }
+  });
+}
+
+test('two writers publish one revision at a time with current search, credit and independent drafts', async () => {
+  const author = randomUUID();
+  const editor = randomUUID();
+  const first = await signIn(author);
+  const creation = { ...await form(create, first), action: 'publish', sign, terms: 'Cedar', attribution: 'Studio' };
+  const result = await post(create, first, creation);
+  assert.equal(result.status, 303);
+  const path = location(result);
+  const target = path + '/edit';
+  const id = path.split('/').at(-1);
+  const found = async query => {
+    const response = await get(collection + '/search?' + query);
+    assert.equal(response.status, 200);
+    return (await response.text()).includes(path);
+  };
+  assert.ok(await found('q=cedar'));
+  assert.ok(await found('type=query&q=QS10000490x490V0'));
+  assert.equal((await post(create, first, creation)).status, 403);
+  assert.equal((await get(target, first)).status, 403);
+  await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+  const save = async (cookie, text) => {
+    const saved = await post(target, cookie, { ...await form(target, cookie), action: 'save', sign, text });
+    assert.equal(saved.status, 303);
+    return form(target, cookie);
+  };
+  const pending = await save(first, 'Original private draft');
+  const second = await signIn(editor);
+  const revision = await save(second, 'Another draft');
+  const updated = await post(target, second, {
+    ...revision, action: 'publish', terms: 'Pine\r\nWood', signtext: 'R520x520S10011490x490',
+    detail: 'Editorial note', source: 'Field guide', text: 'An evergreen', attribution: 'Studio',
+  });
+  assert.equal(updated.status, 303);
+  assert.equal(location(updated), path);
+  const stale = await post(target, first, { ...pending, action: 'publish', sign, terms: 'Spruce' });
+  assert.equal(stale.status, 409);
+  assert.doesNotMatch(await stale.text(), /Editorial note|Another draft/);
+  const split = await (await get(path)).text();
+  for (const value of ['Editorial note', 'Field guide', 'Studio', 'An evergreen', 'Wood']) assert.ok(split.includes(value));
+  assert.doesNotMatch(split, /Cedar|Spruce|private draft|Another draft/);
+  assert.ok(await found('q=pine'));
+  assert.ok(await found('type=query&q=QS10011490x490V0'));
+  assert.ok(!await found('q=cedar'));
+  assert.ok(!await found('q=spruce'));
+  assert.ok(!await found('type=query&q=QS10000490x490V0'));
+  assert.match(await (await get(target, first)).text(), /Original private draft/);
+  assert.doesNotMatch(await (await get(target, second)).text(), /Original private draft|Spruce/);
+  assert.deepEqual((await owner.query(`
+    SELECT creator.subject AS author, editor.subject AS editor, e.revision, c.content_revision
+    FROM entries e JOIN principals creator ON creator.id=e.created_by
+      JOIN principals editor ON editor.id=e.updated_by JOIN collections c ON c.id=e.collection_id
+    WHERE e.id=$1`, [id])).rows, [{ author, editor, revision: 2, content_revision: 3 }]);
+  assert.deepEqual((await owner.query(`
+    SELECT action, revision, subject, new_policy->>'entry_id' AS id
+    FROM audit_events JOIN principals ON actor_id=principals.id ORDER BY revision`)).rows, [
+    { action: 'entry-create', revision: 1, subject: author, id },
+    { action: 'entry-edit', revision: 2, subject: editor, id },
+  ]);
+  assert.deepEqual((await owner.query('SELECT entry_id, metric FROM activity_events')).rows,
+    [{ entry_id: id, metric: 'new_signs' }]);
+  assert.deepEqual((await owner.query(`
+    SELECT subject, entry_id, revision, payload->>'text' AS text FROM drafts JOIN principals ON owner_id=principals.id`)).rows,
+  [{ subject: author, entry_id: id, revision: 1, text: 'Original private draft' }]);
+});
+
+test('ordinary form line endings count once toward the description limit', async () => {
+  const cookie = await signIn();
+  const text = 'x'.repeat(7998) + '\r\ny';
+  const response = await post(create, cookie, { ...await form(create, cookie), action: 'publish', sign, text });
+  assert.equal(response.status, 303);
+  assert.ok((await (await get(location(response))).text()).includes('x'.repeat(7998) + '\ny'));
 });

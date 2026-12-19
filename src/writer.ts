@@ -1,4 +1,4 @@
-import { toolFor, searchForm, pageContext, signInLink } from './browse-paths.js';
+import { toolFor, searchForm, pageContext, signInLink, switchLocale } from './browse-paths.js';
 import { passage, translation } from './translation.js';
 import { Router, urlencoded } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -6,10 +6,11 @@ import nunjucks from 'nunjucks';
 import type { Pool } from 'pg';
 import { AdminError, type Withdraw } from './administration.js';
 import type { Challenge } from './auth.js';
-import { locales, uiContext } from './catalogs/v1/index.js';
+import { languages, locales, uiContext } from './catalogs/v1/index.js';
 import { entryTopic, isUuid, topicLimit } from './collections.js';
 import { preflightCollection, writeCollection } from './write-auth.js';
-import { InvalidField, deleteEntry, publish, validateEntry } from './publication.js';
+import { displayTerms } from './entries.js';
+import { InvalidField, deleteEntry, entryTerms, publish, validateEntry } from './publication.js';
 import { render } from './render.js';
 import {
   type Binding, type Fields, deposit, fields, issueForm, limits,
@@ -137,7 +138,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
       const preview = submission?.action === 'preview' || invalidTopic !== undefined;
       let invalid: string | undefined;
       function checkFields(payload: Fields) {
-        try { validateEntry(payload); } catch (error) {
+        try { return validateEntry(payload); } catch (error) {
           if (!(error instanceof InvalidField)) throw error;
           invalid = error.field;
         }
@@ -159,12 +160,13 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         target, role: writerRole(target),
         prepare: ({ db }) => prepareTarget(db, target, preview ? submission?.binding : undefined),
         async commit({ db, item, prepared: { draft, entry, copy } }) {
+          let terms;
           if (copy) {
             await db.query('DELETE FROM draft_recoveries WHERE id=$1', [copy.id]);
             if (invalidTopic !== undefined) {
               invalid = 'topic';
               copy.payload.topic = invalidTopic;
-            } else checkFields(copy.payload);
+            } else terms = checkFields(copy.payload);
           }
           const binding = await issueForm(db, target, csrf, entry?.revision ?? null, draft);
           const payload = copy?.payload ?? draft?.payload ?? fields(entry ?? {});
@@ -177,7 +179,8 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           const copies = await recoveries(db, target);
           const stale = draft && draft.base_revision !== (entry?.revision ?? null);
           const changed = stale || copies.some(copy => copy.base_revision !== (entry?.revision ?? null));
-          return { item, draft, binding, payload, base: entry?.revision, copies, stale, changed };
+          const meaning = terms && displayTerms(await entryTerms(db, eid, terms), locale);
+          return { item, draft, binding, payload, meaning, base: entry?.revision, copies, stale, changed };
         },
       });
       const images = [];
@@ -187,8 +190,10 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           if (value) images.push({ field, value, data: (await render(field, value, 'svg'))?.toString('base64') });
         }
       }
+      const switches = locales.map(tag => ({ tag, name: languages[tag], href: switchLocale({ locale, path }, tag) }));
       res.status(invalid ? 422 : 200).send(templates.render('writer.njk', {
-        ...context, ...editor, searchForm, root: collection, path, limits, topicLimit, csrf, cancel, eid, images, preview, transfer, invalid,
+        ...context, ...editor, switches, searchForm, root: collection, path, limits, topicLimit, csrf, cancel, eid,
+        images, preview, transfer, invalid, action: submission?.action,
       }));
     } catch (error) {
       if (actor && error instanceof ConfirmationRequired) return start(res, path, 'step-up', actor.sessionId);

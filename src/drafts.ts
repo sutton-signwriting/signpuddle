@@ -17,8 +17,9 @@ export function fields(body: Partial<Fields>) {
   const result = {} as Fields;
   for (const key of Object.keys(limits) as (keyof typeof limits)[]) {
     const value = body[key] ?? '';
-    if (typeof value !== 'string' || value.includes('\0') || value.length > limits[key]) throw new AdminError(422);
+    if (typeof value !== 'string' || value.includes('\0')) throw new AdminError(422);
     result[key] = value.replace(/\r\n?/g, '\n');
+    if (result[key].length > limits[key]) throw new AdminError(422);
   }
   return result;
 }

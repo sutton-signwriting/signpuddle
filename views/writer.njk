@@ -1,4 +1,5 @@
 {% extends "layout.njk" %}
+{% from "entry-meaning.njk" import termTitle, description, details with context %}
 {% block title %}{{ t.editEntry if eid else t.newEntry }}{% endblock %}
 {% macro version(recovery) %}
   <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -14,18 +15,33 @@
   <button name="action" value="discard">{{ t.discardCopy if recovery else t.discard }}</button>
 </form>
 {% endmacro %}
+{% macro feedback(field) %}
+{% if invalid == field %}
+<p role="alert" id="invalid-field">
+  <strong>{{ t.saveDraft if action == 'save' else t[action] }}</strong> · {{ t[invalid] }} ·
+  {% if invalid == 'topic' %}{{ t.invalidTopic }}
+  {% elif invalid == 'terms' %}{{ t.entryHelp }}
+  {% elif not payload.sign and not payload.signtext %}{{ t.missingWriting }}
+  {% else %}{{ t.invalidSign }}{% endif %}
+</p>
+{% endif %}
+{% endmacro %}
+{% macro submit(value, title) %}
+<button name="action" value="{{ value }}"{% if invalid and action == value %} aria-describedby="invalid-field"{% endif %}>{{ title }}</button>
+{% endmacro %}
 {% block content %}
-<a href="{{ cancel }}">{{ item.name }}</a>
+{% set fieldNames = {text: t.description, detail: t.notes} %}
+<a href="{{ root }}"><bdi>{{ item.name }}</bdi></a> · <bdi>{{ item.language }}</bdi>
 <h1>{{ t.editEntry if eid else t.newEntry }}</h1>
 {% if changed %}
-<p role="alert" tabindex="-1" autofocus>{{ t.reviewEntry }} <a href="{{ cancel }}" target="_blank" rel="noopener">{{ t.currentEntry }}</a></p>
+<p role="alert" tabindex="-1"{% if not invalid and not images.length %} autofocus{% endif %}>{{ t.reviewEntry }} <a href="{{ cancel }}" target="_blank" rel="noopener">{{ t.currentEntry }}</a></p>
 {% endif %}
 {% for copy in copies %}
 <article>
   <h2>{{ t.recovered }} · {{ copy.consumed_at.toISOString() }}</h2>
   <dl>
     {% for field, value in copy.payload %}
-    {% if value %}<dt>{{ t[field] }}</dt><dd dir="auto">{{ value }}</dd>{% endif %}
+    {% if value %}<dt>{{ fieldNames[field] or t[field] }}</dt><dd dir="auto">{{ value }}</dd>{% endif %}
     {% endfor %}
   </dl>
   <p>{{ t.restoreHelp }}</p>
@@ -36,47 +52,67 @@
   {{ discard(copy.id) }}
 </article>
 {% endfor %}
-{% if invalid %}<p role="alert" id="invalid-field">{{ t[invalid] }} · {{ t.invalidTopic if invalid == 'topic' else t.invalidEntry }}</p>{% endif %}
 {% if images.length %}
-<article>
-  <h2>{{ t.preview }}</h2>
-  {% if payload.topic %}<p>{{ t.topic }} · <bdi>{{ payload.topic }}</bdi></p>{% endif %}
-  {% for image in images %}
-    {% if image.data %}<img src="data:image/svg+xml;base64,{{ image.data }}" alt="{{ t[image.field] }}">
-    {% else %}<p>{{ t.noImage }}</p>{% endif %}
-    <p dir="ltr">{{ image.value }}</p>
-  {% endfor %}
-</article>
+<section aria-labelledby="preview-title">
+  <h2 id="preview-title" tabindex="-1" autofocus>{{ t.preview }}</h2>
+  <article class="split">
+    <div>
+      {% for image in images %}
+      <div class="writing" dir="ltr">
+        {% if image.data %}
+        <div class="surface" tabindex="0" role="region" aria-label="{{ t[image.field] }}">
+          <img class="{{ image.field }}" src="data:image/svg+xml;base64,{{ image.data }}" alt="{{ t[image.field] }}">
+        </div>
+        {% else %}<p dir="{{ dir }}">{{ t.noImage }}</p>{% endif %}
+        <p>{{ image.value }}</p>
+      </div>
+      {% endfor %}
+    </div>
+    <div class="meaning">
+      <h3>{{ termTitle(meaning.terms) }}</h3>
+      {{ description(payload) }}
+      <dl>{{ details(payload, item.language, meaning.termLanguages) }}</dl>
+    </div>
+  </article>
+</section>
 {% endif %}
-<article>
 <script defer src="/assets/writer.js"></script>
-<form id="editor"{% if stale %} data-stale{% endif %} method="post" action="{{ path }}" autocomplete="off">
+<form id="editor" aria-label="{{ t.editEntry if eid else t.newEntry }}"{% if stale %} data-stale{% endif %} method="post" action="{{ path }}" autocomplete="off">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="binding" value="{{ binding }}">
-  <p class="full">{{ t.entryHelp }} {{ t.termHelp }}</p>
-  <label class="full">{{ t.topic }}
-    <input type="text" name="topic" maxlength="{{ topicLimit }}" dir="auto" value="{{ payload.topic or '' }}"
-      {% if invalid == 'topic' %}autofocus aria-invalid="true" aria-describedby="invalid-field"{% endif %}>
-  </label>
-  {% for field, limit in limits %}
-  <label class="full">{{ t[field] }}{% if field in ["sign", "signtext"] %} (FSW){% endif %}
-    <textarea name="{{ field }}"{% if field in ["sign","signtext"] %} data-compose="{{ field }}"{% endif %}{% if invalid == field %} autofocus aria-invalid="true" aria-describedby="invalid-field"{% endif %} maxlength="{{ limit }}" dir="{{ 'ltr' if field in ['sign','signtext'] else 'auto' }}">
+  <p class="full">{{ t.entryHelp }}</p>
+  {% for field in ['terms', 'topic', 'sign', 'signtext', 'text', 'detail', 'source', 'attribution'] %}
+  {% set notation = field in ['sign', 'signtext'] %}
+  <div>
+    {{ feedback(field) }}
+    <label>{{ fieldNames[field] or t[field] }}{% if notation %} (FSW){% endif %}
+    {% if field == 'topic' %}
+      <input type="text" name="topic" maxlength="{{ topicLimit }}" dir="auto" value="{{ payload.topic or '' }}"
+        {% if invalid == field %}autofocus aria-invalid="true" aria-describedby="invalid-field"{% endif %}>
+    {% else %}
+      <textarea name="{{ field }}" maxlength="{{ limits[field] }}" dir="{{ 'ltr' if notation else 'auto' }}"
+        {% if notation %}data-compose="{{ field }}" spellcheck="false"{% endif %}
+        {% if invalid == field %}autofocus aria-invalid="true" aria-describedby="invalid-field"{% elif field == 'terms' %}aria-describedby="term-help"{% endif %}>
 {{ payload[field] }}</textarea>
-  </label>
+    {% endif %}
+    </label>
+    {% if field == 'terms' %}<p id="term-help">{{ t.termHelp }}</p>{% endif %}
+  </div>
   {% endfor %}
-  <p role="status" class="full" data-saved="{{ t.saved }}" data-unsaved="{{ t.unsaved }}"
-    data-invalid-topic="{{ t.invalidTopic }}" data-saving="{{ t.saving }}" data-failed="{{ t.autosaveFailed }}">{{ t.saved if draft and not preview and not transfer else t.unsaved }}</p>
-  <a id="resume" hidden target="_blank" rel="noopener" href="{{ path }}">{{ t.resume }}</a>
-  {% if stale %}
-  <button name="action" value="reconcile">{{ t.reconcile }}</button>
-  {% else %}
-  <button name="action" value="preview">{{ t.preview }}</button>
-  <button name="action" value="publish">{{ t.publish }}</button>
-  <button name="action" value="save">{{ t.saveDraft }}</button>
-  {% endif %}
-  <a href="{{ cancel }}">{{ t.cancel }}</a>
+  <div class="full writer-actions">
+    <p role="status" data-saved="{{ t.saved }}" data-unsaved="{{ t.unsaved }}"
+      data-invalid-topic="{{ t.invalidTopic }}" data-saving="{{ t.saving }}" data-failed="{{ t.autosaveFailed }}">{{ t.saved if draft and not preview and not transfer else t.unsaved }}</p>
+    <a id="resume" hidden target="_blank" rel="noopener" href="{{ path }}">{{ t.resume }}</a>
+    {% if stale %}
+    {{ submit('reconcile', t.reconcile) }}
+    {% else %}
+    {{ submit('preview', t.preview) }}
+    {{ submit('save', t.saveDraft) }}
+    {{ submit('publish', t.publish) }}
+    {% endif %}
+    <a href="{{ cancel }}">{{ t.cancel }}</a>
+  </div>
 </form>
-</article>
 <div id="discard"{% if not draft %} hidden{% endif %}>{{ discard() }}</div>
 {% include "compose.njk" %}
 {% endblock %}
