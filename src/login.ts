@@ -1,3 +1,4 @@
+import { partnerLookup } from './partner-lookup.js';
 import { createHash } from 'node:crypto';
 import { partnerKey } from './credentials.js';
 import { isUuid } from './collections.js';
@@ -83,6 +84,10 @@ export function configureLogin(env: NodeJS.ProcessEnv) {
     const body = options.body instanceof Uint8Array ? Buffer.from(options.body) : options.body;
     return fetch(url, { ...options, headers, body, redirect: 'manual' });
   });
+  const paired = preset ? site !== 'signpuddle.org'
+    : new URL(origin).hostname === '127.0.0.1' && new URL(issuer).hostname === '127.0.0.2';
+  const lookup = paired && env.OIDC_PARTNER_LOOKUP === 'true'
+    ? partnerLookup(issuer, site, clientId, secret, request) : undefined;
   const allowRenewal = env.OIDC_ALLOW_RENEWAL === 'true';
   const tokenKey = partnerKey(env, allowRenewal);
   if (access && tokenKey?.toString('base64url') === access.secret) throw Error('Invalid staging Access configuration');
@@ -107,7 +112,7 @@ export function configureLogin(env: NodeJS.ProcessEnv) {
     return config;
   };
   return {
-    isNexus: !!preset,
+    isNexus: !!preset, lookup,
     site, issuer, clientId, origin, callback, signedOut, allowRenewal, tokenKey,
     logoutPort: preset ? preset.logoutPort : Number(env.PORT) || undefined,
     configuration: () => pending ??= discover().catch(error => {

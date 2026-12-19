@@ -505,6 +505,12 @@ main:has(> .access-title) { max-width: 34rem; margin: clamp(1rem, 6vh, 4rem) aut
 .member strong { color: var(--ink); }
 .member:hover, .member[aria-current] { background: #f7f6fe; }
 .members .member[aria-current] { border-color: var(--accent); border-radius: .75rem; }
+.account-choice { gap: .5rem; padding-block: 1rem; border-bottom: 1px solid #dcd9ee; }
+.account-choice bdi { min-width: 0; font-weight: 700; }
+.account-choice bdi[id] { flex-basis: 100%; font-size: .95rem; font-weight: 500; }
+.account-choice span { align-self: center; }
+.account-choice button { margin-inline-start: auto; max-width: 100%; }
+.roster [role=alert], .member-access [role=alert] { color: #912f20; background: #fff2ee; padding: 1rem; border-radius: .75rem; }
 .roster form label { flex-basis: 100%; }
 #member-error, .member-access dl { border-radius: .75rem; background: #f3f2fd; padding: 1rem; }
 #member-error[role=alert] { color: #912f20; background: #fff2ee; }

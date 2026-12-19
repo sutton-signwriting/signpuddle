@@ -52,12 +52,15 @@ test('owner migrations and runtime grants can be replayed without granting DDL o
   }
   await web.query('UPDATE partner_sessions SET authorization_revision=1 WHERE false');
   await web.query('SELECT fields FROM collection_settings_forms');
+  await web.query('DELETE FROM partner_choices WHERE false');
+  await denied(web.query('UPDATE partner_choices SET expires_at=now()'));
   await web.query('UPDATE collection_creation_forms SET fields=fields WHERE false');
   await web.query('SELECT * FROM unassigned_entry_references');
   await web.query('UPDATE assignable_entries SET owner_id=NULL WHERE false');
   for (const db of [worker, activity, claims]) {
     await denied(db.query('UPDATE partner_sessions SET authorization_revision=1'));
     await denied(db.query('SELECT fields FROM collection_settings_forms'));
+    await denied(db.query('SELECT * FROM partner_choices'));
     await denied(db.query('SELECT fields FROM collection_creation_forms'));
     await denied(db.query('SELECT * FROM unassigned_entry_references'));
     await denied(db.query('UPDATE assignable_entries SET owner_id=NULL'));

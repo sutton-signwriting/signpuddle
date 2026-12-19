@@ -3,18 +3,19 @@ import { Router, urlencoded } from 'express';
 import nunjucks from 'nunjucks';
 import type { Pool } from 'pg';
 import {
-  type CollectionPolicySnapshot, requireLevel, AdminError, icons, kinds, loadPolicy, inspectMembers, inspectBuild,
+  type CollectionPolicySnapshot, requireLevel, AdminError, icons, kinds, loadPolicy, inspectBuild,
 } from './administration.js';
 import { collectionCreation, recoverAdministration } from './collection-setup.js';
 import type { EntryStorage } from './media-publication.js';
 import { submitSettings, settingsReview } from './collection-settings.js';
+import { inspectMembers, selectAccount } from './member-directory.js';
 import { grantReview, proposeGrant } from './grant-review.js';
 import { isUuid } from './collections.js';
 import { languages, locales, uiContext } from './catalogs/v1/index.js';
 import { parseCookie } from 'cookie';
 import { cookie, type Challenge } from './auth.js';
 import { levels, roles } from './policy.js';
-import { digest, AuthorizationRequired, ConfirmationRequired, SessionEnded, type SessionStore } from './session-store.js';
+import { digest, interactive, AuthorizationRequired, ConfirmationRequired, SessionEnded, type SessionStore } from './session-store.js';
 
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
@@ -34,7 +35,7 @@ function noticeMarker(session: string, destination: string, action: string) {
   return digest(['notice', session, destination, action].join(':')).toString('base64url');
 }
 
-export function administration(db: Pool, login: { origin: string; issuer?: string; isNexus?: boolean }, sessions: SessionStore, start: Challenge, storage: EntryStorage) {
+export function administration(db: Pool, login: { origin: string; issuer?: string; isNexus?: boolean; lookup?: import('./login.js').Login['lookup'] }, sessions: SessionStore, start: Challenge, storage: EntryStorage) {
   const routes = Router({ caseSensitive: true, strict: true });
   const parse = urlencoded({ extended: false, limit: '32kb' });
   const paths = ['/:locale/collections/new', '/:locale/collections/:cid/recover',
@@ -114,9 +115,19 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
     }
     if (!actor) return fail(401);
     try {
-      if (members && cid && write) {
+      const searching = members && write && req.body.action === 'search';
+      if (searching && (!login.lookup || !validFields(req.body) || typeof req.body.query !== 'string' ||
+          Object.keys(req.body).some(key => !['action', 'csrf', 'query', 'page'].includes(key)))) return fail(422);
+      if (members && cid && write && !searching) {
         const { action, member: input, level, revision, page: requestedPage } = req.body;
         const { page, member } = memberPage({ member: input, page: requestedPage });
+        if (action === 'select') {
+          if (!member || !validFields(req.body) || !isUuid(req.body.choice) ||
+              Object.keys(req.body).some(key => !['csrf', 'action', 'member', 'choice', 'page'].includes(key))) return fail(422);
+          if (!actor.id) throw new AuthorizationRequired();
+          const subject = await selectAccount(db, sessions, actor, cid, req.body.choice, member);
+          return res.redirect(303, links.members(cid, page, subject));
+        }
         if (action !== 'review' || !member || typeof level !== 'string' || !/^[0-5]$/.test(level) ||
             typeof revision !== 'string' || !/^[1-9]\d{0,9}$/.test(revision) || Number(revision) > 2147483647 ||
             Object.keys(req.body).some(key => !['csrf', 'action', 'member', 'level', 'revision', 'page'].includes(key))) return fail(422);
@@ -209,17 +220,30 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
         }
         return showReview(result, result.stale ? 409 : 200, path);
       }
+      if (searching && !actor.recent) throw new ConfirmationRequired();
       if (members && actor.recent) {
-        const { page, member, invalid, correction } = memberPage(req.query);
-        const result = await inspectMembers(db, sessions, actor, cid, page, member);
+        const { page, member, invalid, correction } = memberPage(searching ? { page: req.body.page } : req.query);
+        if (searching && invalid) return fail(422);
+        const query: string | undefined = searching ? req.body.query.trim() : undefined;
+        const inspect = interactive(req) && !['cross-site', 'same-site'].includes(req.get('sec-fetch-site') ?? '');
+        const result = await inspectMembers(db, sessions, actor, cid, page, { member, query, inspect });
         const destination = links.members(cid, page, result.selected?.account);
         const marker = parseCookie(req.headers.cookie ?? '')[grantNotice];
         const notice = marker && (marker === noticeMarker(actor.sessionId, destination, 'confirm') ? t.grantUpdated
           : marker === noticeMarker(actor.sessionId, destination, 'cancel') ? t.grantCancelled : undefined);
         if (notice) res.clearCookie(grantNotice, cookie);
-        res.status(invalid ? 422 : 200).send(templates.render('members.njk', {
+        const failure = 'failure' in result ? result.failure : undefined;
+        if (failure?.retry) res.set('Retry-After', failure.retry);
+        const warning = failure && {
+          401: t.lookupExpired, 403: t.lookupDenied, 404: t.lookupMissing,
+          422: searching ? t.lookupInvalid : t.lookupPlace,
+          429: t.lookupWait.replace('{seconds}', failure.retry ?? ''), 503: t.lookupUnavailable,
+        }[failure.status];
+        res.status(invalid ? 422 : searching && failure ? failure.status : 200).send(templates.render('members.njk', {
           ...context, ...result, cid, roles, csrf, notice, local: !login.issuer, switches: switchesFor(destination),
-          privileges: login.isNexus && login.issuer + localized(locale, '/admin/grants'),
+          lookup: !!login.lookup, query: failure?.status === 422 ? '' : query, warning,
+          retry: failure?.status === 503 && destination, reauthorize: failure?.status === 401,
+          privileges: (login.isNexus || login.lookup) && login.issuer + localized(locale, '/admin/grants'),
           onPage: result.members.some(person => person.account === member),
           page, invalid, correction: result.selected ? '' : correction, missing: member !== undefined && !result.selected,
         }));

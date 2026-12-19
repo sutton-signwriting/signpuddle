@@ -136,10 +136,10 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 036 and grant the web role the following additional permissions.
+migrations through 039 and grant the web role the following additional permissions.
 
 ```sql
-GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
+GRANT SELECT, INSERT, DELETE ON auth_transactions, partner_choices TO signpuddle;
 GRANT SELECT, INSERT, DELETE, UPDATE (state_digest, channel, expires_at) ON login_windows TO signpuddle;
 GRANT SELECT (id, entry_reference) ON entries TO signpuddle;
 GRANT SELECT, INSERT, UPDATE (locale) ON principals TO signpuddle;
@@ -242,9 +242,29 @@ media reconciliation before retrying.
 Confirm recent sign-in and open **Members** to inspect a Collection Grant and the
 defaults that apply. Choose a member or use **Add person** with the exact **Global Account UUID**
 from the recipient’s **My session** page. Independent local installations
-use the **Local account ID**. Only accounts already known to this installation
-and issuer can be selected. On Nexus, **Site privileges in Login** opens the
-paired Login. SignPuddle cannot look up another person’s Site Grants.
+use the **Local account ID**. Exact ID lookup works for accounts already
+known to this installation and issuer even when Partner Lookup is off or
+unavailable. Local mode makes no Partner Lookup requests.
+
+Partner Lookup is **off by default**. After applying migration 039 and the
+web role grants above, obtain separate Login approval (`allowPartnerLookup`)
+for the confidential client in that environment. Only then set
+`OIDC_PARTNER_LOOKUP=true` in the web service environment and restart it.
+Use the exact staging pair (`test.signpuddle.org` and
+`login-test.signwriting.org`) or the production pair (`www.signpuddle.org`
+and `login.signwriting.org`). The apex production registration stays disabled.
+Keep staging Access credentials and OIDC secrets separate.
+
+With lookup enabled, search by complete shared name or active Community
+Handle. Prefix a handle with `@` to exclude name matches. Login returns
+up to ten accounts. Compare UUIDs and select one within five minutes.
+Selection can create an identity reference for a first-time visitor.
+SignPuddle keeps no copy of the name, handle or returned Site Grants.
+**Site privileges in Login** opens the paired Login, where separate
+permissions apply. Only a successful inspection can show that no Site
+Grants apply. Login shares a quota of 30 lookups per actor and 300 per
+client per minute across searches and inspections. Follow the displayed
+wait time when throttled.
 
 Choose a new level or **Revoke**, then select **Review grant**. Check the
 person and Collection, compare effective access and choose **Confirm grant

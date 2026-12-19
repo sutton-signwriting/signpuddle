@@ -195,6 +195,14 @@ export async function login(listen, host, client = 'synthetic') {
     if (req.query.state) url.searchParams.set('state', req.query.state);
     res.redirect(url.href);
   });
+  app.post('/api/v1/partner/accounts/:operation', express.json(), async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (req.headers.authorization !== basic || !tokens.has(req.body.actor_access_token)) {
+      return res.status(401).json({ error: 'invalid_credentials' });
+    }
+    if (!response.lookup) return res.status(403).json({ error: 'forbidden' });
+    return response.lookup(req, res);
+  });
   app.get('/me', async (req, res) => {
     await response.onUserInfo?.();
     if (response.invalidToken) return res.set('WWW-Authenticate', 'Bearer error="invalid_token"').sendStatus(401);
@@ -243,7 +251,7 @@ export async function grantCollectionAccess(owner) {
 export async function grantWebAccess(owner) {
   await grantCollectionAccess(owner);
   await owner.query(`
-    GRANT SELECT, INSERT, DELETE ON auth_transactions TO health_probe;
+    GRANT SELECT, INSERT, DELETE ON auth_transactions, partner_choices TO health_probe;
     GRANT SELECT, INSERT, DELETE, UPDATE (state_digest, channel, expires_at) ON login_windows TO health_probe;
     GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON partner_ended_sessions TO health_probe;
     GRANT SELECT, INSERT, UPDATE (closing_at, grant_cache) ON partner_session_status TO health_probe;

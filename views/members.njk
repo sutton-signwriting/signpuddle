@@ -11,6 +11,40 @@
   <article class="roster">
     <h2>{{ t.members }} ({{ total }})</h2>
     <h3>{{ t.addPerson }}</h3>
+    {% if lookup %}
+    <p id="lookup-hint">{{ t.lookupHint }}</p>
+    <form method="post" action="{{ links.members(cid) }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="page" value="{{ page }}">
+      <input type="hidden" name="action" value="search">
+      <label>{{ t.findPerson }}<input name="query" aria-describedby="lookup-hint" value="{{ query or '' }}" required dir="auto" autocomplete="off"></label>
+      <button>{{ t.search }}</button>
+    </form>
+    {% if warning and not selected %}
+    <p role="alert" tabindex="-1" autofocus>{{ warning }}</p>
+    {% if reauthorize %}<a href="/auth/sign-in?locale={{ locale }}">{{ t.signIn }}</a>{% endif %}
+    {% elif search and not search.matches.length %}
+    <p role="status" tabindex="-1" autofocus>{{ t.lookupNoMatches }}</p>
+    {% endif %}
+    {% if search.matches.length %}
+    <h4 tabindex="-1" autofocus>{{ t.lookupResults }}</h4>
+    {% endif %}
+    {% if search.refine %}<p>{{ t.lookupRefine }}</p>{% endif %}
+    {% for match in search.matches %}
+    <form class="account-choice" method="post" action="{{ links.members(cid) }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="page" value="{{ page }}">
+      <input type="hidden" name="action" value="select">
+      <input type="hidden" name="choice" value="{{ match.choice }}">
+      <input type="hidden" name="member" value="{{ match.sub }}">
+      {% if match.display_name %}<bdi>{{ match.display_name }}</bdi>{% endif %}
+      {% if match.username %}<bdi dir="ltr">@{{ match.username }}</bdi>{% endif %}
+      <bdi dir="ltr" id="account-{{ match.sub }}">{{ match.sub }}</bdi>
+      {% if match.level %}<span>{{ levelName(match.level) }}</span>{% endif %}
+      <button aria-describedby="account-{{ match.sub }}">{{ t.chooseMember if match.level else t.addPerson }}</button>
+    </form>
+    {% endfor %}
+    {% endif %}
     <p id="member-help">{{ t.memberHint }}</p>
     <form method="get" action="{{ links.members(cid) }}">
       {% if page > 1 %}<input type="hidden" name="page" value="{{ page }}">{% endif %}
@@ -54,9 +88,26 @@
     {% if selected.ownerEdit %}<p>{{ t.ownerAccess }}</p>{% endif %}
     {% if not item.public_level %}<p>{{ t.localPrivateBoundary if local else t.privateBoundary }}</p>{% endif %}
     {% if not local %}
-    <h3>{{ t.siteGrants }}</h3>
-    <p>{{ t.grantsUnavailable }}</p>
+    <section aria-labelledby="site-grants">
+    <h3 id="site-grants">{{ t.siteGrants }}</h3>
+    {% if inspected %}
+    <ul>
+      {% for grant in inspected %}
+      <li>{{ t[grant.role] }} · <bdi dir="ltr">{{ grant.site }}</bdi> ·
+        {% if grant.scope == 'global' %}{{ t.globalScope }}
+        {% else %}{{ t[grant.scope] }} <bdi dir="ltr">{{ grant.region or grant.country }}</bdi>{% endif %}
+      </li>
+      {% else %}
+      <li>{{ t.noGrants }}</li>
+      {% endfor %}
+    </ul>
+    {% elif warning %}
+    <p role="alert">{{ warning }}</p>
+    {% if retry %}<a href="{{ retry }}">{{ t.tryAgain }}</a>{% endif %}
+    {% if reauthorize %}<a href="/auth/sign-in?locale={{ locale }}">{{ t.signIn }}</a>{% endif %}
+    {% else %}<p>{{ t.grantsUnavailable }}</p>{% endif %}
     {% if privileges %}<a href="{{ privileges }}" rel="noreferrer">{{ t.sitePrivileges }}</a>{% endif %}
+    </section>
     {% if item.require_site_grant %}<p>{{ t.siteRequired }}</p>{% endif %}
     {% endif %}
     {% if not selected.self %}

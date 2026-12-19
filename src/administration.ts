@@ -149,22 +149,22 @@ export async function withMemberPolicy<T>(pool: Pool, sessions: SessionStore, ac
   });
 }
 
-export function inspectMembers(pool: Pool, sessions: SessionStore, actor: Actor, cid: string, page: number, member?: string) {
-  return withMemberPolicy(pool, sessions, actor, cid, async (db, authority, item) => {
-    const { account, accounts, disabled } = accountSource(authority);
-    const { rows: [roster] } = await db.query<{ members: Member[]; total: number }>(`
-      WITH roster AS (
-        SELECT ${account} AS account, g.level, p.id=$3 AS self, ${disabled} AS disabled
-        FROM ${accounts} JOIN collection_grants g ON p.id=g.principal_id
-        WHERE g.collection_id=$1 AND p.issuer=$2 AND ${account} ~* $4
-      )
-      SELECT count(*)::integer AS total,
-        ARRAY(SELECT row_to_json(r) FROM roster r ORDER BY account LIMIT $5 OFFSET $6) AS members
-      FROM roster
-    `, [cid, authority.issuer, actor.id, uuidPattern.source, memberPageSize, (page - 1) * memberPageSize]);
-    const selected = member === undefined ? undefined : await memberAccess(db, authority, cid, actor.id, member);
-    return { item, ...roster, hasNext: page * memberPageSize < roster.total, selected };
-  });
+export async function memberRoster(db: PoolClient, authority: Authority, item: CollectionPolicySnapshot,
+  actor: Actor, page: number, member?: string) {
+  const cid = item.id;
+  const { account, accounts, disabled } = accountSource(authority);
+  const { rows: [roster] } = await db.query<{ members: Member[]; total: number }>(`
+    WITH roster AS (
+      SELECT ${account} AS account, g.level, p.id=$3 AS self, ${disabled} AS disabled
+      FROM ${accounts} JOIN collection_grants g ON p.id=g.principal_id
+      WHERE g.collection_id=$1 AND p.issuer=$2 AND ${account} ~* $4
+    )
+    SELECT count(*)::integer AS total,
+      ARRAY(SELECT row_to_json(r) FROM roster r ORDER BY account LIMIT $5 OFFSET $6) AS members
+    FROM roster
+  `, [cid, authority.issuer, actor.id, uuidPattern.source, memberPageSize, (page - 1) * memberPageSize]);
+  const selected = member === undefined ? undefined : await memberAccess(db, authority, cid, actor.id, member);
+  return { item, ...roster, hasNext: page * memberPageSize < roster.total, selected };
 }
 
 // The Collection lock serializes inserts when the person has no grant yet.

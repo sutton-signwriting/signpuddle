@@ -50,6 +50,7 @@ export function needsRecent(check: WriteCheck) {
 }
 
 export type Authority = {
+  lookup?: import('./partner-lookup.js').PartnerLookup;
   authorizationRevision: number;
   mode: 'oidc' | 'local';
   issuer: string;

@@ -29,7 +29,7 @@ type PreparedWrite<T, Prepared> = Access & {
   commit(ctx: Context & { prepared: Prepared }): Promise<T>;
 };
 
-function hasDrift(previous: CollectionPolicySnapshot, item: CollectionPolicySnapshot,
+export function hasDrift(previous: CollectionPolicySnapshot, item: CollectionPolicySnapshot,
   revision?: string, contentRevision?: number) {
   return previous.id !== item.id || (revision !== undefined && String(item.policy_revision) !== revision) ||
     (contentRevision !== undefined && item.content_revision !== contentRevision) ||

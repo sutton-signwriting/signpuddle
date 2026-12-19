@@ -21,7 +21,7 @@ GRANT SELECT ON public_collections, public_entries, public_terms, public_signs, 
   public_media, public_exports, legacy_ui, legacy_entry_keys, subdivisions, active_signs, active_symbols, active_entry_owners TO :"web";
 GRANT SELECT, INSERT, DELETE, UPDATE (entries) ON visit_bookmarks TO :"web";
 GRANT SELECT, INSERT, DELETE ON saved_entries TO :"web";
-GRANT SELECT, INSERT, DELETE ON auth_transactions TO :"web";
+GRANT SELECT, INSERT, DELETE ON auth_transactions, partner_choices TO :"web";
 GRANT SELECT, INSERT, DELETE, UPDATE (state_digest, channel, expires_at) ON login_windows TO :"web";
 GRANT INSERT, UPDATE (locale) ON principals TO :"web";
 GRANT INSERT, DELETE, UPDATE (recent_auth_time, authorization_revision, additional_sids, last_activity, first_activity,

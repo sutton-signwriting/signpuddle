@@ -11,7 +11,7 @@ import { createApp } from '../dist/app.js';
 import { startDatabase } from '../support/service.js';
 import { httpsFixture, login, confirmSettings, grantWebAccess, grantConfirmation } from '../support/login.js';
 
-let origin, provider, owner, db, withdraw;
+let origin, defaultOrigin, lookupOrigin, provider, owner, db, withdraw;
 let visitor = 0;
 const headers = cookie => ({ cookie, 'x-forwarded-for': '192.0.2.' + visitor });
 const collection = '/en/collections/00000000-0000-4000-8000-000000000001';
@@ -34,15 +34,21 @@ before(async t => {
   db = new Pool({ connectionString: webUrl });
   const listen = await httpsFixture(t);
   provider = await login(listen, '127.0.0.2');
-  const app = express();
-  origin = await listen('127.0.0.1', app);
-  app.use(createApp(db, {
-    SIGNPUDDLE_ORIGIN: origin, OIDC_ISSUER: provider.issuer, OIDC_SITE: 'synthetic.test',
-    OIDC_CLIENT_ID: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-secret',
-  }, id => withdraw(id)));
+  async function serve(lookup) {
+    const app = express();
+    const url = await listen('127.0.0.1', app);
+    app.use(createApp(db, {
+      SIGNPUDDLE_ORIGIN: url, OIDC_ISSUER: provider.issuer, OIDC_SITE: 'synthetic.test',
+      OIDC_CLIENT_ID: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-secret', OIDC_PARTNER_LOOKUP: lookup,
+    }, id => withdraw(id)));
+    return url;
+  }
+  defaultOrigin = await serve();
+  lookupOrigin = await serve('true');
 });
 
 beforeEach(async () => {
+  origin = defaultOrigin;
   visitor++;
   for (const key of Object.keys(provider.response)) delete provider.response[key];
   provider.response.profile = { site_grants: [] };
@@ -160,8 +166,8 @@ test('a global admin confirms recent authentication and creates a private Collec
   assert.equal(rows[0].new_policy.grant.level, 5);
 });
 
-async function confirmed() {
-  const actor = await signIn();
+async function confirmed(sub) {
+  const actor = await signIn(sub);
   const { cookie, csrf } = actor;
   const step = await post('/auth/step-up', cookie, { csrf });
   assert.equal((await finish(step, cookie)).status, 303);
@@ -1893,4 +1899,389 @@ test('localized settings keep focus, input and review across sizes with and with
     }
   }
   assert.equal((await owner.query("SELECT FROM audit_events WHERE action IN ('policy','archive')")).rowCount, 0);
+});
+
+function writers() {
+  return [
+    { iss: provider.issuer, sub: '11111111-1111-4111-8111-111111111111', display_name: 'New Writer', username: null },
+    { iss: provider.issuer, sub: '302c98cb-d61f-45dd-9e8e-3b071acba39a', display_name: 'New Writer', username: 'new_writer' },
+  ];
+}
+
+test('Partner Lookup searches exact names and handles without replicating accounts', async () => {
+  origin = lookupOrigin;
+  const { actor, admin, send } = await createPrivate();
+  const matches = writers();
+  const requests = [];
+  provider.response.lookup = (req, res) => {
+    requests.push([req.originalUrl, req.body]);
+    res.json({ matches: req.body.query.startsWith('@') ? matches.slice(1) : matches, refine: false });
+  };
+  const path = admin + '/members';
+  const search = query => send(path, { action: 'search', query });
+  const result = await search('  new Writer  ');
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get('cache-control'), 'private, no-store');
+  const html = await result.text();
+  const { rows: [{ access_token }] } = await owner.query('SELECT access_token FROM partner_sessions WHERE principal_id=$1', [actor.id]);
+  assert.deepEqual(requests, [['/api/v1/partner/accounts/search', { actor_access_token: access_token, query: 'new Writer' }]]);
+  assert.ok(!html.includes(access_token) && !html.includes('synthetic-secret'));
+  assert.match(html, /New Writer.*@new_writer/s);
+  for (const { sub } of matches) assert.ok(html.includes(sub));
+  const handle = await (await search('@NEW_writer')).text();
+  assert.ok(handle.includes(matches[1].sub) && !handle.includes(matches[0].sub));
+  assert.equal((await owner.query('SELECT FROM principals WHERE issuer=$1', [provider.issuer])).rowCount, 1);
+});
+
+async function searchChoices(send, admin) {
+  provider.response.lookup = (_req, res) => res.json({ matches: writers(), refine: false });
+  const html = await (await send(admin + '/members', { action: 'search', query: 'New Writer' })).text();
+  const choices = [...html.matchAll(/name="choice" value="([a-f0-9-]{36})"/g)].map(match => match[1]);
+  assert.equal(choices.length, 2);
+  return choices;
+}
+
+test('Partner Lookup binds a single-use five-minute choice to one session, Collection and verified new subject', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  origin = lookupOrigin;
+  const { admin, path, actor, send, cid } = await createPrivate();
+  const members = admin + '/members';
+  const [first, second] = writers();
+  const [expired, choice] = await searchChoices(send, admin);
+  const form = { action: 'select', choice, member: second.sub };
+  const other = await createPrivate();
+  const samePerson = await confirmed(actor.sub);
+  await owner.query(`INSERT INTO collection_grants(collection_id, principal_id, level, grantor_id, origin)
+    VALUES ($1,$2,5,$3,'manual'), ($4,$3,5,$2,'manual')`, [cid, other.actor.id, actor.id, other.cid]);
+  for (const attempt of [
+    () => send(members, { ...form, member: first.sub }),
+    () => send(members, { ...form, iss: 'https://other.test' }),
+    () => send(members, { ...form, csrf: 'invalid' }),
+    () => send(other.admin + '/members', form),
+    () => other.send(members, form),
+    () => post(members, samePerson.cookie, { ...form, csrf: samePerson.csrf }),
+  ]) {
+    const response = await attempt();
+    assert.ok([403, 422].includes(response.status));
+    assert.doesNotMatch(await response.text(), /New Writer|New signs|new_writer/);
+  }
+  const references = () => owner.query('SELECT subject FROM principals WHERE issuer=$1 AND subject=ANY($2)', [provider.issuer, [first.sub, second.sub]]);
+  assert.equal((await references()).rowCount, 0);
+  assert.equal((await propose(admin, actor, second.sub, 1)).status, 422);
+  t.mock.timers.tick(299999);
+  const selected = await send(members, form);
+  assert.equal(selected.status, 303);
+  assert.equal(location(selected), members + '?member=' + second.sub);
+  assert.equal((await send(members, form)).status, 403);
+  t.mock.timers.tick(1);
+  assert.equal((await send(members, { ...form, choice: expired, member: first.sub })).status, 403);
+  assert.deepEqual((await references()).rows, [{ subject: second.sub }]);
+  const person = await signIn(second.sub);
+  const review = await reviewGrant(admin, actor, second.sub, 1);
+  assert.ok(review.html.includes(second.sub) && !review.html.includes(first.sub));
+  assert.equal((await get(path, person.cookie)).status, 404);
+  assert.equal((await review.send()).status, 303);
+  assert.equal((await get(path, person.cookie)).status, 200);
+  assert.deepEqual((await owner.query('SELECT action FROM audit_events WHERE collection_id=$1 ORDER BY revision', [cid])).rows,
+    [{ action: 'create' }, { action: 'grant' }]);
+});
+
+test('Partner Lookup inspects only a selected known account using stored geography and separates read-only Site Grants', async () => {
+  origin = lookupOrigin;
+  const person = await signIn();
+  const { actor, admin, cid, path } = await createPrivate();
+  const members = admin + '/members';
+  const detail = members + '?member=' + person.sub;
+  const requests = [];
+  const target = { iss: provider.issuer, sub: person.sub };
+  const region = { site: 'synthetic.test', scope: 'region', country: 'US', region: 'US-CA', role: 'admin' };
+  const grants = [{ site: '*', scope: 'global', role: 'add' },
+    { site: 'synthetic.test', scope: 'country', country: 'US', role: 'edit' }, region];
+  provider.response.lookup = (req, res) => {
+    requests.push([req.originalUrl, req.body]);
+    res.json({ ...target, site_grants: grants });
+  };
+  for (const url of [members, members + '?member=' + randomUUID(), detail + '&country=CA']) {
+    await get(url, actor.cookie);
+  }
+  assert.deepEqual(requests, []);
+  const html = await (await get(detail, actor.cookie)).text();
+  const { rows: [{ access_token }] } = await owner.query('SELECT access_token FROM partner_sessions WHERE principal_id=$1', [actor.id]);
+  assert.deepEqual(requests, [['/api/v1/partner/accounts/site-grants', { actor_access_token: access_token, ...target, country: 'US', region: 'US-CA' }]]);
+  const section = html.split('>Site Grants</h3>')[1].split('</section>')[0];
+  assert.match(section, /Add.*\*.*Global.*Edit.*synthetic\.test.*US.*Admin.*synthetic\.test.*US-CA/s);
+  assert.ok(section.includes('href="' + provider.issuer + '/en/admin/grants"'));
+  assert.doesNotMatch(section, /<form|<input|<button|unavailable/);
+  assert.match(html, /Collection access.*None/s);
+  provider.response.profile.site_grants = [region];
+  assert.equal((await get(path, person.cookie)).status, 404);
+  grants.length = 0;
+  await owner.query('UPDATE collections SET region=NULL WHERE id=$1', [cid]);
+  const empty = await (await get(detail, actor.cookie)).text();
+  assert.deepEqual(requests[1][1], { actor_access_token: access_token, ...target, country: 'US' });
+  assert.match(empty, /No applicable Site Grants/);
+  assert.doesNotMatch(empty, /US-CA|unavailable/);
+  assert.equal((await owner.query('SELECT FROM collection_grants WHERE collection_id=$1', [cid])).rowCount, 1);
+});
+
+test('Partner Lookup distinguishes misses and errors while preserving the known-account fallback', async () => {
+  origin = lookupOrigin;
+  const known = await signIn();
+  const { admin, actor, send } = await createPrivate();
+  const path = admin + '/members';
+  const search = query => send(path, { action: 'search', query });
+  const detail = () => get(path + '?member=' + known.sub, actor.cookie);
+  let calls = 0;
+  provider.response.lookup = (_req, res) => {
+    calls++;
+    res.json({ matches: [], refine: false });
+  };
+  for (const query of [' ', 'x'.repeat(81), 'hidden@example.invalid', '@bad handle']) {
+    const response = await search(query);
+    assert.equal(response.status, 422);
+    const html = await response.text();
+    assert.match(html, /Check the name or Community Handle/);
+    assert.doesNotMatch(html, /hidden@example|name="choice"/);
+  }
+  assert.equal(calls, 0);
+  assert.match(await (await search('Unknown')).text(), /No matching Global Account/);
+  for (const [status, error, message] of [
+    [401, 'invalid_credentials', /Sign in again/], [403, 'forbidden', /Login denied/],
+    [404, 'account_not_found', /Account not found/], [422, 'invalid_request', /Check the name or Community Handle/],
+    [429, 'rate_limited', /17 seconds/], [503, 'unavailable', /Lookup is unavailable/],
+  ]) {
+    provider.response.lookup = (_req, res) => res.status(status).set('Retry-After', '17').json({ error });
+    const response = await search('New Writer');
+    assert.equal(response.status, status);
+    if (status === 429) assert.equal(response.headers.get('retry-after'), '17');
+    const html = await response.text();
+    assert.match(html, message);
+    assert.doesNotMatch(html, /name="choice"|No matching Global Account/);
+    assert.match(html, /Global Account UUID/);
+    const fallback = await (await detail()).text();
+    assert.match(fallback, status === 422 ? /Check the Collection geography/ : message);
+    assert.doesNotMatch(fallback, /No applicable Site Grants/);
+    assert.match(fallback, /Review grant/);
+  }
+  const review = await reviewGrant(admin, actor, known.sub, 2);
+  assert.equal((await review.send()).status, 303);
+});
+
+test('Partner Lookup rejects malformed, foreign, excessive and unrelated results and prompts refinement at ten', async () => {
+  origin = lookupOrigin;
+  const known = await signIn();
+  const { actor, send, admin } = await createPrivate();
+  const path = admin + '/members';
+  const search = () => send(path, { action: 'search', query: 'New Writer' });
+  const [first, second] = writers();
+  const ten = Array.from({ length: 10 }, () => ({ ...first, sub: randomUUID() })).sort((a, b) => a.sub.localeCompare(b.sub));
+  for (const matches of [
+    [{ ...first, iss: 'https://wrong.test' }], [{ ...first, sub: 'bad' }], [first, first],
+    [second, { ...first, username: 'new_writer' }], [{ ...first, display_name: 'Private' }],
+    [{ ...first, email: 'secret@example.invalid' }], [...ten, first],
+  ]) {
+    provider.response.lookup = (_req, res) => res.json({ matches, refine: false });
+    const result = await search();
+    assert.equal(result.status, 503);
+    assert.doesNotMatch(await result.text(), /name="choice"|secret@example|@new_writer|No matching Global Account/);
+  }
+  const target = { iss: provider.issuer, sub: known.sub, site_grants: [globalAdmin] };
+  for (const change of [
+    { sub: first.sub }, { iss: 'https://wrong.test' }, { site_grants: null }, { email: 'secret@example.invalid' },
+    ...[{ site: 'foreign.test' }, { role: 'operator' }, { id: 'secret' }, { scope: 'country', country: 'CA' },
+      { scope: 'region', country: 'US', region: 'US-NY' }].map(fields => ({ site_grants: [{ ...globalAdmin, ...fields }] })),
+  ]) {
+    provider.response.lookup = (_req, res) => res.json({ ...target, ...change });
+    const fallback = await (await get(path + '?member=' + known.sub, actor.cookie)).text();
+    assert.match(fallback, /Lookup is unavailable.*Try again.*Review grant/s);
+    assert.doesNotMatch(fallback, /No applicable Site Grants|synthetic\.test|secret@example|foreign\.test/);
+  }
+  assert.equal((await owner.query('SELECT FROM partner_choices')).rowCount, 0);
+  provider.response.lookup = (_req, res) => res.json({ matches: ten, refine: true });
+  const results = await (await search()).text();
+  assert.equal(results.match(/name="choice"/g).length, 10);
+  assert.match(results, /Search by Community Handle to narrow/);
+});
+
+test('Partner Lookup rechecks authority and unchanged policy after delayed successes and errors', async () => {
+  origin = lookupOrigin;
+  const person = await signIn();
+  const { actor, send, admin, cid } = await createPrivate();
+  const members = admin + '/members';
+  const detail = members + '?member=' + person.sub;
+  const search = () => send(members, { action: 'search', query: 'New Writer' });
+  const [choice] = await searchChoices(send, admin);
+  const select = () => send(members, { action: 'select', member: writers()[0].sub, choice });
+  const delayed = async (start, change, status, error = false) => {
+    const received = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    provider.response.lookup = async (req, res) => {
+      received.resolve();
+      await release.promise;
+      if (error) return res.status(404).json({ error: 'account_not_found' });
+      return res.json(req.params.operation === 'search' ? { matches: writers(), refine: false }
+        : { iss: provider.issuer, sub: person.sub, site_grants: [globalAdmin] });
+    };
+    const pending = start();
+    try {
+      await Promise.race([received.promise, pending.then(() => assert.fail('Expected a pending lookup'))]);
+      await change();
+    } finally {
+      release.resolve();
+    }
+    const response = await pending;
+    assert.equal(response.status, status);
+    const html = await response.text();
+    assert.doesNotMatch(html, /New Writer|new_writer|New signs|synthetic\.test|Account not found|name="choice"/);
+    assert.ok(!html.includes(actor.sub) && !html.includes(person.sub));
+  };
+  const inspect = () => get(detail, actor.cookie);
+  await delayed(inspect, () => owner.query("UPDATE collections SET region='US-NY' WHERE id=$1", [cid]), 409);
+  assert.equal((await select()).status, 403);
+  await delayed(search, () => owner.query('UPDATE collections SET policy_revision=2 WHERE id=$1', [cid]), 409);
+  await owner.query('UPDATE collections SET require_site_grant=true WHERE id=$1', [cid]);
+  provider.response.profile.site_grants = [globalAdmin];
+  await delayed(inspect, () => { provider.response.profile.site_grants = []; }, 403, true);
+  provider.response.lookup = () => assert.fail('Missing Site Admin must prevent lookup');
+  assert.equal((await search()).status, 403);
+  provider.response.profile.site_grants = [globalAdmin];
+  await delayed(search, () => owner.query('DELETE FROM collection_grants WHERE collection_id=$1', [cid]), 404);
+  assert.equal((await select()).status, 404);
+  assert.equal((await owner.query('SELECT FROM principals WHERE subject=$1', [writers()[0].sub])).rowCount, 0);
+  assert.equal((await owner.query('SELECT FROM partner_choices')).rowCount, 2);
+});
+
+test('Partner Lookup withholds results on authentication expiry and session closure', async () => {
+  origin = lookupOrigin;
+  const { actor, send, admin } = await createPrivate();
+  const search = () => send(admin + '/members', { action: 'search', query: 'New Writer' });
+  for (const [change, status] of [
+    ["UPDATE partner_sessions SET recent_auth_time=now()-interval '901 seconds'", 303],
+    ['UPDATE partner_session_status SET closing_at=now()', 401],
+  ]) {
+    provider.response.lookup = async (_req, res) => {
+      await owner.query(change);
+      res.json({ matches: writers(), refine: false });
+    };
+    const response = await search();
+    assert.equal(response.status, status);
+    if (status === 303) assert.equal(new URL(location(response)).searchParams.get('max_age'), '900');
+    assert.doesNotMatch(await response.text(), /New Writer|new_writer|New signs|name="choice"/);
+    await owner.query('UPDATE partner_sessions SET recent_auth_time=now() WHERE principal_id=$1', [actor.id]);
+  }
+  assert.equal((await owner.query('SELECT FROM partner_choices')).rowCount, 0);
+});
+
+test('Partner Lookup in Chromium keeps localized feedback, duplicate choices, focus and review with scripts off and on', async t => {
+  origin = lookupOrigin;
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const longName = 'Writer'.repeat(13);
+  const matches = writers().map(writer => ({ ...writer, display_name: longName }));
+  const [first, second] = matches;
+  const known = await signIn(first.sub);
+  for (const javaScriptEnabled of [false, true]) {
+    for (const [locale, label, empty, found, add, grants, back] of [
+      ['en', 'Full name or Community Handle', 'No matching Global Account', 'Matching accounts', 'Add person', 'No applicable Site Grants', 'Back to members'],
+      ['pt-BR', 'Nome completo ou nome de usuário', 'Nenhuma conta global', 'Contas encontradas', 'Adicionar pessoa', 'Nenhuma permissão de site aplicável', 'Voltar aos membros'],
+      ['ar', 'الاسم الكامل أو اسم المستخدم', 'لا يوجد حساب عالمي مطابق', 'الحسابات المطابقة', 'إضافة شخص', 'لا توجد صلاحيات موقع منطبقة', 'العودة إلى الأعضاء'],
+    ]) {
+      for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+        visitor++;
+        const { actor, admin } = await createPrivate();
+        await applyGrant(admin, actor, known, 1);
+        const members = origin + '/' + locale + admin.slice(3) + '/members';
+        provider.response.lookup = (req, res) => {
+          if (req.params.operation === 'search') return res.json({ matches: req.body.query === longName ? matches : [], refine: false });
+          return res.json({ iss: provider.issuer, sub: req.body.sub, site_grants: [] });
+        };
+        const page = await browser.newPage({ javaScriptEnabled, hasTouch: true, ignoreHTTPSErrors: true, viewport: { width, height } });
+        page.setDefaultTimeout(5000);
+        await page.context().addCookies([{ name: '__Host-signpuddle', value: actor.cookie.split('=')[1], url: origin }]);
+        await page.goto(members);
+        assert.equal(await page.locator('html').getAttribute('dir'), locale === 'ar' ? 'rtl' : 'ltr');
+        const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        const input = page.getByLabel(label, { exact: true });
+        const search = async (query, feedback) => {
+          await input.fill(query);
+          await input.press('Enter');
+          await page.locator(':focus').filter({ hasText: feedback }).waitFor();
+          assert.equal(page.url(), members);
+          assert.equal(await input.inputValue(), query);
+          await fits();
+        };
+        await search('Missing', empty);
+        await search(longName, found);
+        await page.keyboard.press('Tab');
+        const select = page.locator(':focus');
+        assert.ok(await select.evaluate(button => button.form.innerText.includes('11111111-1111-4111-8111-111111111111')));
+        await page.keyboard.press('Tab');
+        assert.equal(await select.innerText(), add);
+        assert.ok((await select.boundingBox()).height >= 44);
+        await Promise.all([page.waitForURL(members + '?member=' + second.sub), page.keyboard.press('Enter')]);
+        await page.getByRole('heading', { name: second.sub }).and(select).waitFor();
+        assert.ok(await page.getByText(grants).isVisible());
+        assert.equal(await page.locator('a[rel=noreferrer]').filter({ hasText: 'Login' }).getAttribute('href'), provider.issuer + '/' + locale + '/admin/grants');
+        await fits();
+        await page.locator('select[name=level]').selectOption('1');
+        await Promise.all([page.waitForURL('**/admin/reviews/*'), page.locator('button[value=review]').tap()]);
+        assert.ok((await page.locator('main').innerText()).includes(second.sub));
+        await fits();
+        await Promise.all([page.waitForURL(members + '?member=' + second.sub), page.locator('button[value=cancel]').tap()]);
+        await page.getByRole('link', { name: back }).tap();
+        await page.waitForURL(members + '#member-search');
+        await fits();
+        await page.close();
+      }
+    }
+  }
+});
+
+test('Partner Lookup is off by default and never inspects an account on prefetch or a background request', async () => {
+  let calls = 0;
+  provider.response.lookup = (_req, res) => {
+    calls++;
+    res.status(503).json({ error: 'unavailable' });
+  };
+  const known = await signIn();
+  const { actor, send, admin } = await createPrivate();
+  const members = admin + '/members';
+  const detail = members + '?member=' + known.sub;
+  assert.equal((await send(members, { action: 'search', query: 'New Writer' })).status, 422);
+  const fallback = await (await get(detail, actor.cookie)).text();
+  assert.doesNotMatch(fallback, /Community Handle|name="choice"/);
+  assert.match(fallback, /Details are unavailable.*Review grant/s);
+  assert.equal(calls, 0);
+  origin = lookupOrigin;
+  for (const extra of [{ purpose: 'prefetch' }, { 'sec-fetch-dest': 'image' }, { 'sec-fetch-site': 'cross-site' }]) {
+    await fetch(origin + detail, { headers: { ...headers(actor.cookie), ...extra } });
+  }
+  assert.equal(calls, 0);
+  await get(detail, actor.cookie);
+  assert.equal(calls, 1);
+});
+
+test('Partner Lookup rejects redirects, cacheable and malformed responses', async () => {
+  origin = lookupOrigin;
+  const { send, admin } = await createPrivate();
+  const search = () => send(admin + '/members', { action: 'search', query: 'New Writer' });
+  const body = { matches: writers(), refine: false };
+  for (const reply of [
+    res => res.status(307).set('location', provider.issuer + '/api/v1/partner/accounts/site-grants').json(body),
+    res => res.set('cache-control', 'public').json(body),
+    res => res.send(JSON.stringify(body)),
+    res => res.json({ ...body, refine: true }),
+    res => res.status(429).json({ error: 'rate_limited' }),
+    res => res.status(403).json({ error: 'account_not_found' }),
+  ]) {
+    let calls = 0;
+    provider.response.lookup = (_req, res) => {
+      calls++;
+      return calls > 1 ? res.json(body) : reply(res);
+    };
+    const result = await search();
+    assert.equal(calls, 1);
+    assert.equal(result.status, 503);
+    assert.doesNotMatch(await result.text(), /new_writer|name="choice"|No matching Global Account/);
+  }
 });

@@ -132,6 +132,7 @@ export class Sessions extends SessionStore {
       await confirm(false);
       const result = await change(db, {
         authorizationRevision: live.authorization_revision,
+        lookup: needsRecent(check) ? this.login.lookup?.(live.access_token) : undefined,
         mode: 'oidc', grants, canCreateAndRecover: covers(grants, 'admin'), issuer: this.login.issuer,
       }, () => confirm(false));
       await confirm(true);
@@ -260,6 +261,7 @@ export class Sessions extends SessionStore {
   async retryClosures() {
     if (this.db.ending || this.db.ended) return;
     try {
+      if (this.login.lookup) await this.db.query('DELETE FROM partner_choices WHERE expires_at <= now()');
       await this.db.query('DELETE FROM partner_ended_sessions WHERE expires_at <= now()');
       await this.db.query(`
         WITH expired AS (
