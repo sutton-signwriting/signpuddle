@@ -1,13 +1,9 @@
 import type { PoolClient } from 'pg';
 import { frequencyPage, type Frequency } from './frequency.js';
 import { type SearchQuery, type SearchItem, searchItems, pageSize } from './search-db.js';
-import { selectedTermKey, termPriority, topicChoices, type Sort } from './collections.js';
+import { selectedTermKey, termPriority, topicChoices, type SavedList, type Sort } from './collections.js';
 
-export type SearchOptions = { savedIds?: string[]; frequency: Frequency; topic?: string; sort: Sort; spoken?: string };
-
-export function savedFilter(values: unknown[], ids?: string[]) {
-  return ids ? `AND entry_id=ANY($${values.push(ids)}::uuid[])` : '';
-}
+export type SearchOptions = { savedList?: SavedList; frequency: Frequency; topic?: string; sort: Sort; spoken?: string };
 
 export function searchRank(sort: Sort, languages: string, featured: string) {
   if (sort === 'featured') return featured;

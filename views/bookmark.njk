@@ -1,0 +1,17 @@
+{% macro bookmarkButton(row, previewButton=false) %}
+  {% if bookmark %}
+  {% set form = bookmark.form(entryUrl(row.id), row.id, previewButton) %}
+  <form class="bookmark" method="post" action="{{ form.action }}">
+    <input type="hidden" name="csrf" value="{{ form.csrf }}">
+    <input type="hidden" name="path" value="{{ form.path }}">
+    {% set saved = form.change == 'remove' %}
+    <button id="{{ 'preview-' if previewButton else '' }}bookmark-{{ row.id }}" name="change" value="{{ form.change }}">
+      {% if signedIn %}{{ t.removeAccount if saved else t.saveAccount }}
+      {% else %}{{ t.removeVisit if saved else t.saveVisit }}{% endif %}
+    </button>
+    {% if signedIn %}
+    <span role="status">{{ t.accountSaved if saved else (t.accountUnsaved if previewButton else t.accountRemoved) }}</span>
+    {% endif %}
+  </form>
+  {% endif %}
+{% endmacro %}

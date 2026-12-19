@@ -4,12 +4,10 @@
     <input type="hidden" name="{{ key }}" value="{{ value }}">
     {% endfor %}
 {% endmacro %}
-  {% if not signedIn or saved %}
   <nav class="lists" aria-label="{{ t.entries }}">
     <a href="{{ allLink }}"{% if not saved %} aria-current="page"{% endif %}>{{ t.all }}</a>
     <a href="{{ savedLink }}"{% if saved %} aria-current="page"{% endif %}>{{ t.savedEntries }}</a>
   </nav>
-  {% endif %}
   <div class="card-heading">
   <h2>{{ t.entries }} ({{ entryCount }})</h2>
   {% if languages.length or unavailableLanguage %}

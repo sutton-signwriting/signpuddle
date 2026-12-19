@@ -8,6 +8,7 @@ export type EntryTarget = Target & { mid?: string };
 type Context = { db: PoolClient; item: CollectionPolicySnapshot; authority: Authority };
 
 type Access =
+  | { target: EntryTarget & { eid: string }; role: 'view'; previous?: never; revision?: never }
   | { target: EntryTarget; role: 'manage'; previous: CollectionPolicySnapshot; revision?: never }
   | { target: EntryTarget; role: 'add' | 'edit'; previous?: CollectionPolicySnapshot; revision?: never; privileged?: false; client?: PoolClient }
   | { target: EntryTarget; role: 'edit'; previous: CollectionPolicySnapshot; revision?: never; privileged: true }
@@ -41,7 +42,9 @@ function requireSiteGrant(item: CollectionPolicySnapshot, authority: Authority, 
 }
 
 async function lockCollection(db: PoolClient, actor: string, cid: string, role: Access['role'], target?: EntryTarget) {
-  const locked = await db.query('SELECT id FROM collections WHERE id=$1 FOR UPDATE', [cid]);
+  // A personal save only needs to hold read access stable through commit.
+  const lock = role === 'view' ? 'FOR SHARE' : 'FOR UPDATE';
+  const locked = await db.query(`SELECT id FROM collections WHERE id=$1 ${lock}`, [cid]);
   if (!locked.rowCount) throw new AdminError(404);
   // Reload grants in a new statement after waiting behind another administrator.
   const item = await loadPolicy(db, cid, actor);
@@ -49,10 +52,10 @@ async function lockCollection(db: PoolClient, actor: string, cid: string, role: 
   if (role !== 'recover') {
     // A viewer can distinguish a missing Entry or attachment from a forbidden change.
     if (target?.eid && item.level >= levels.view) {
-      const found = await db.query(`SELECT FROM active_entries e WHERE collection_id=$1 AND e.id=$2
+      const found = await db.query(`SELECT FROM entries e WHERE collection_id=$1 AND e.id=$2 AND deleted_at IS NULL
         AND ($3::uuid IS NULL OR EXISTS (
           SELECT FROM media WHERE entry_id=e.id AND id=$3 AND state='ready'
-        ))`, [cid, target.eid, target.mid]);
+        )) ${role === 'view' ? 'FOR SHARE OF e' : ''}`, [cid, target.eid, target.mid]);
       if (!found.rowCount) throw new AdminError(404);
     }
     requireLevel(item, levels[role]);
@@ -77,6 +80,7 @@ export function preflightCollection<T>(sessions: SessionStore, actor: Actor, tar
 }
 
 function writeCheck(write: Access) {
+  if (write.role === 'view') return 'ordinary';
   // Staging an import needs local admin. Approval and application check fresh Site Grants.
   if (write.role === 'admin' && 'upload' in write && write.upload) return 'ordinary';
   if ((write.role === 'add' || write.role === 'edit') && !write.privileged) {

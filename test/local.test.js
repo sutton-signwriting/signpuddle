@@ -745,4 +745,12 @@ test('a local reader returns to the selected Saved Entry without moving visit bo
     '/en/collections/' + entry.collection_id + '/entries/' + entry.id);
   await page.locator('[rel=up]').click();
   assert.match(await page.getByRole('status').innerText(), /No saved Entries/);
+  await page.goto(root);
+  await page.getByRole('button', { name: 'Save to account' }).click();
+  await page.getByRole('link', { name: 'Saved', exact: true }).click();
+  await page.getByRole('button', { name: 'Remove from account' }).click();
+  assert.match(await page.locator('main').innerText(), /No saved Entries/);
+  await page.context().clearCookies({ name: '__Host-signpuddle' });
+  await page.goto(root + '?list=saved');
+  assert.ok(await page.getByRole('button', { name: 'Remove from this visit' }).isVisible());
 });

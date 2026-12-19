@@ -1,8 +1,8 @@
-import { savedFilter, searchRank, searchResults, type SearchOptions } from './search-results.js';
+import { searchRank, searchResults, type SearchOptions } from './search-results.js';
 import { type Position, searchSnapshot } from './search-db.js';
 import type { Pool } from 'pg';
 import { fswquery } from '@sutton-signwriting/core/core.js';
-import { entryScope, isUuid, readScope, termChoices, termPriority } from './collections.js';
+import { entryScope, isUuid, savedFilter, readScope, termChoices, termPriority } from './collections.js';
 import { canonical, inventory } from './signwriting.js';
 
 const fills = [...'012345'];
@@ -129,7 +129,7 @@ export async function searchSigns(db: Pool, cid: string, search: ReturnType<type
           WHERE (o.entry_id,o.field,o.position)=(s.entry_id,s.field,s.position)
             AND ${candidates(search.pattern, values)}
         )`;
-      const saved = savedFilter(values, search.savedIds);
+      const saved = savedFilter(values, search.savedList);
       const topic = search.topic ? `AND entry_id IN (
         SELECT id FROM ${scope}_entries WHERE collection_id=$1 AND topic=$${values.push(search.topic)}
       )` : '';

@@ -1,8 +1,8 @@
-import { createHmac, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { parseCookie } from 'cookie';
 import type { Request, Response } from 'express';
 import type { Pool, PoolClient } from 'pg';
-import { bookmarkDestination } from './browse-paths.js';
+import { bookmarkForms, bookmarkToken } from './bookmark-form.js';
 import { cookie } from './auth.js';
 import { digest } from './session-store.js';
 import { transaction } from './transaction.js';
@@ -20,10 +20,6 @@ async function load(db: Pool | PoolClient, key: Buffer, lock = false) {
     WHERE handle_digest=$1 AND expires_at > clock_timestamp() ${lock ? 'FOR UPDATE' : ''}`, [key])).rows[0];
 }
 
-function token(visit: Visit, action: string, change: string, path: string) {
-  return createHmac('sha256', visit.form_key).update(JSON.stringify([action, change, path])).digest('base64url');
-}
-
 export async function readVisit(db: Pool, res: Response) {
   const key = handle(res.req);
   let visit = key && await load(db, key);
@@ -38,13 +34,7 @@ export async function readVisit(db: Pool, res: Response) {
           [digest(value), visit.form_key]);
         res.cookie(name, value, cookie);
       }
-      const current = visit;
-      return (entry: string, id: string, preview: boolean) => {
-        const action = entry + '/bookmark';
-        const change = current.entries.includes(id) ? 'remove' : 'add';
-        const path = bookmarkDestination(page, id, change === 'remove', preview);
-        return { action, change, path, csrf: token(current, action, change, path) };
-      };
+      return bookmarkForms('visit', visit.form_key, page, visit.entries);
     },
   };
 }
@@ -55,7 +45,7 @@ export async function changeVisit(db: Pool, req: Request, cid: string, eid: stri
   if (!key || (change !== 'add' && change !== 'remove') || typeof path !== 'string') return 403;
   return transaction(db, async client => {
     const visit = await load(client, key, true);
-    if (!visit || csrf !== token(visit, req.path, change, path)) return 403;
+    if (!visit || csrf !== bookmarkToken(visit.form_key, req.path, change, path)) return 403;
     // Serialize duplicate submissions and drop withdrawn Entries before testing the limit.
     const { rows } = await client.query<{ id: string }>(`
       SELECT id FROM public_entries WHERE id=ANY($1::uuid[]) OR (collection_id=$2 AND id=$3)

@@ -141,9 +141,17 @@ export function selectedTermKey(order: string) {
 
 export const topicChoices = 'ARRAY(SELECT DISTINCT topic FROM readable WHERE collection_id=$2 AND topic IS NOT NULL ORDER BY topic)';
 
-type CollectionPage = { savedIds?: string[]; page: number; selection?: string; topic?: string; spoken?: string; sort: Sort };
+export type SavedList = { principal: string } | { entries: string[] };
 
-export async function findCollection(db: Pool, id: string, { page, selection, topic, spoken, sort, savedIds }: CollectionPage,
+export function savedFilter(values: unknown[], list?: SavedList, column = 'entry_id') {
+  if (!list) return '';
+  if ('entries' in list) return `AND ${column}=ANY($${values.push(list.entries)}::uuid[])`;
+  return `AND ${column} IN (SELECT entry_id FROM saved_entries WHERE principal_id=$${values.push(list.principal)})`;
+}
+
+type CollectionPage = { savedList?: SavedList; page: number; selection?: string; topic?: string; spoken?: string; sort: Sort };
+
+export async function findCollection(db: Pool, id: string, { page, selection, topic, spoken, sort, savedList }: CollectionPage,
   locale: string, actor?: string) {
   return searchSnapshot(db, async client => {
     if (!isUuid(id)) return { items: [], hasNext: false };
@@ -155,11 +163,12 @@ export async function findCollection(db: Pool, id: string, { page, selection, to
         sortKey: selectedTermKey(termOrder),
         cardOrder: `sort_key ${sort === 'asc' ? 'ASC' : 'DESC'} NULLS LAST, id`,
       };
+    const values: unknown[] = [actor, id, pageSize, (page - 1) * pageSize, selection, topic, preferredLanguages];
     const { rows } = await client.query<Detail>(`
       ${entryScope(actor)}, matches AS NOT MATERIALIZED (
         SELECT e.id, e.sign, e.signtext, ${sortKey} AS sort_key
         FROM readable e WHERE collection_id=$2 AND ($6::text IS NULL OR topic=$6)
-          AND ($8::uuid[] IS NULL OR e.id=ANY($8))
+          ${savedFilter(values, savedList, 'e.id')}
       )
       SELECT c.*, (SELECT count(*)::int FROM matches) AS entry_count,
         ${topicChoices} AS topics,
@@ -175,7 +184,7 @@ export async function findCollection(db: Pool, id: string, { page, selection, to
           'terms', ${orderedTerms(termOrder)})
           FROM matches e ORDER BY ${cardOrder} LIMIT $3 OFFSET $4) AS entries
       FROM visible c WHERE c.id=$2
-    `, [actor, id, pageSize, (page - 1) * pageSize, selection, topic, preferredLanguages, savedIds]);
+    `, values);
     return { items: rows.map(row => ({ ...row, tags, preferred })), hasNext: page * pageSize < rows[0]?.entry_count };
   });
 }

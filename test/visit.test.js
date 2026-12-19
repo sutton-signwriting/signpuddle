@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { Client, Pool } from 'pg';
 import express from 'express';
+import { roses } from '../support/roses.js';
 import { startDatabase } from '../support/service.js';
 import { grantWebAccess, httpsFixture, login } from '../support/login.js';
 import { createApp } from '../dist/app.js';
@@ -90,20 +91,8 @@ test('duplicate adds from Cards save once for this browser and Split can remove'
   assert.doesNotMatch(await (await get(saved, cookie)).text(), /Flower/);
 });
 
-async function roses(t, count) {
-  const { rows } = await owner.query(`WITH added AS (
-    INSERT INTO entries(collection_id,topic,sign)
-    SELECT $1,'Garden','M520x520S10000490x490' FROM generate_series(1,$2) RETURNING id
-  ) INSERT INTO terms(entry_id,ordinal,term,language)
-    SELECT id,1,'Rose ' || lpad(row_number() OVER ()::text,3,'0'),'en' FROM added RETURNING entry_id`,
-  [collection.split('/').pop(), count]);
-  const ids = rows.map(row => row.entry_id);
-  t.after(() => owner.query('DELETE FROM entries WHERE id=ANY($1)', [ids]));
-  return ids.map(value => collection + '/entries/' + value);
-}
-
 test('Saved precedes paging, search ranking, sign matching and frequency counts', async t => {
-  const items = await roses(t, 15);
+  const items = await roses(t, owner, collection, 15);
   let cookie;
   for (const path of items.slice(1, 14)) {
     const add = await bookmark(path, cookie, path);
@@ -209,7 +198,7 @@ test('cross-origin, substituted, malformed and expired forms cannot change eithe
 });
 
 test('withdrawal hides saved Entries from lists, search, previews and stale forms', async t => {
-  const [target] = await roses(t, 1);
+  const [target] = await roses(t, owner, collection, 1);
   const add = await bookmark(target, undefined, target);
   const { cookie } = add;
   assert.equal((await submit(add)).status, 303);
@@ -311,7 +300,7 @@ test('keyboard and touch keep Saved private through localized search, Split, Bac
 });
 
 test('a concurrent last slot cannot exceed 100 bookmarks or evict earlier choices', async t => {
-  const paths = await roses(t, 101);
+  const paths = await roses(t, owner, collection, 101);
   let cookie;
   const forms = [];
   for (const [index, path] of paths.entries()) {
@@ -382,7 +371,7 @@ test('a phone preview stays open after saving, and empty Saved searches keep rec
 });
 
 test('Saved frequency removal clears only the removed position on Back', async t => {
-  const [first, second] = await roses(t, 2);
+  const [first, second] = await roses(t, owner, collection, 2);
   const add = await bookmark(first, undefined, first);
   const { cookie } = add;
   assert.equal((await submit(add)).status, 303);
@@ -404,7 +393,7 @@ test('Saved frequency removal clears only the removed position on Back', async t
 });
 
 test('signing in at a second Saved frequency hit leaves both Back links usable', async t => {
-  const [first, second] = await roses(t, 2);
+  const [first, second] = await roses(t, owner, collection, 2);
   const add = await bookmark(first, undefined, first);
   const { cookie } = add;
   assert.equal((await submit(add)).status, 303);

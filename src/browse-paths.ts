@@ -340,9 +340,9 @@ export function afterRemoval(path: string, eid: string) {
   return base + '?' + params;
 }
 
-export function bookmarkDestination(path: string, eid: string, remove: boolean, preview: boolean) {
+export function bookmarkDestination(path: string, eid: string, remove: boolean, preview: boolean, scope: 'visit' | 'account') {
   const removed = remove && afterRemoval(path, eid);
-  if (removed) return removed + '#visit-removed';
+  if (removed) return removed + '#' + scope + '-removed';
   return path + (preview ? '#preview' : '#bookmark-' + eid);
 }
 

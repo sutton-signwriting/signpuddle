@@ -149,6 +149,7 @@ export async function login(listen, host, client = 'synthetic') {
 export async function grantCollectionAccess(owner) {
   await grantVisits(owner);
   await owner.query(`
+    GRANT SELECT, INSERT, DELETE ON saved_entries TO health_probe;
     GRANT SELECT ON public_exports TO health_probe;
     GRANT SELECT, INSERT, UPDATE, DELETE ON exports TO health_probe;
     GRANT UPDATE (exports_enabled) ON media_installation TO health_probe;
