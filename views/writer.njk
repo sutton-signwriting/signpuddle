@@ -1,10 +1,13 @@
 {% extends "layout.njk" %}
 {% from "entry-meaning.njk" import termTitle, description, details with context %}
 {% block languageLinks %}
+  {% if not stale %}
   {# Implicit submission from Topic must stay in the current language. #}
   <span hidden><button form="editor" name="action" value="preview">{{ t.preview }}</button></span>
+  {% endif %}
   {% for link in switches %}
-  <button form="editor" formaction="{{ link.href }}" name="action" value="language" lang="{{ link.tag }}" dir="auto"{% if link.tag == locale %} aria-current="page"{% endif %}>{{ link.name }}</button>
+  <button form="{{ 'comparison' if stale else 'editor' }}" formaction="{{ link.href }}" name="action"
+    {% if stale %}value="compare" formnovalidate{% else %}value="language"{% endif %} lang="{{ link.tag }}" dir="auto"{% if link.tag == locale %} aria-current="page"{% endif %}>{{ link.name }}</button>
   {% endfor %}
 {% endblock %}
 {% block title %}{{ t.editEntry if eid else t.newEntry }}{% endblock %}
@@ -34,7 +37,7 @@
 <button name="action" value="{{ value }}"{% if invalid and attempt == value %} aria-describedby="invalid-field"{% endif %}>{{ title }}</button>
 {% endmacro %}
 {% set fieldNames = {text: t.description, detail: t.notes} %}
-{% set editorFields = ['terms', 'topic', 'sign', 'signtext', 'text', 'detail', 'source', 'attribution'] %}
+
 {% macro comparison(values) %}
   <dl>
     {% for field in editorFields %}
@@ -49,11 +52,50 @@
 {% if changed %}
 <p role="alert" tabindex="-1"{% if not invalid and not images.length %} autofocus{% endif %}>{{ t.reviewEntry }} <a href="{{ cancel }}" target="_blank" rel="noopener">{{ t.currentEntry }}</a></p>
 {% endif %}
+{% if stale %}
+<h2>{{ t.publishedRevision }} {{ base }} · {{ t.draftRevision }} {{ draft.revision }} · {{ t.basedOn }} {{ draft.base_revision }}</h2>
+<p>{{ t.chooseFields }}</p>
+<form id="comparison" class="reconcile" method="post" action="{{ path }}">
+  {{ version() }}
+  <input type="hidden" name="draftBase" value="{{ draft.base_revision }}">
+  {% for field in editorFields %}
+  {% set direction = 'ltr' if field in ['sign', 'signtext'] else 'auto' %}
+  {% if published[field] != draft.payload[field] %}
+  <fieldset>
+    <legend>{{ fieldNames[field] or t[field] }}</legend>
+    <div>
+      {% for choice in ['published', 'draft'] %}
+      {% set value = published[field] if choice == 'published' else draft.payload[field] %}
+      <label>
+        <input type="radio" name="keep-{{ field }}" value="{{ choice }}" required
+          {% if choices['keep-' + field] == choice %}checked{% endif %}>
+        {{ t.keepPublished if choice == 'published' else t.keepDraft }}
+        <span dir="{{ direction }}">{{ value or t.emptyField }}</span>
+      </label>
+      {% endfor %}
+    </div>
+  </fieldset>
+  {% elif published[field] %}
+  <dl><dt>{{ fieldNames[field] or t[field] }}</dt><dd dir="{{ direction }}">{{ published[field] }}</dd></dl>
+  {% endif %}
+  {% endfor %}
+  <div class="writer-actions">
+    {{ submit('reconcile', t.reconcile) }}
+    <a href="{{ cancel }}">{{ t.cancel }}</a>
+  </div>
+</form>
+{% endif %}
 {% if copies.length %}
 <section aria-labelledby="compare-title">
   <h2 id="compare-title" tabindex="-1"{% if not changed and not invalid and not images.length %} autofocus{% endif %}>{{ t.compareDrafts }}</h2>
   <p>{{ t.restoreHelp }}</p>
   <div class="draft-copies">
+    {% if published and not stale %}
+    <article>
+      <h3>{{ t.publishedRevision }} {{ base }}</h3>
+      {{ comparison(published) }}
+    </article>
+    {% endif %}
     <article id="saved-copy"{% if not draft %} hidden{% endif %}>
       <h3>{{ t.draftRevision }} <span data-revision>{{ draft.revision or '' }}</span></h3>
       {{ comparison(draft.payload) }}
@@ -96,8 +138,9 @@
   </article>
 </section>
 {% endif %}
+{% if not stale %}
 <script defer src="/assets/writer.js"></script>
-<form id="editor" aria-label="{{ t.editEntry if eid else t.newEntry }}"{% if stale %} data-stale{% endif %} method="post" action="{{ path }}" autocomplete="off">
+<form id="editor" aria-label="{{ t.editEntry if eid else t.newEntry }}" method="post" action="{{ path }}" autocomplete="off">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="binding" value="{{ binding }}">
   {% if invalid or images.length %}<input type="hidden" name="attempt" value="{{ attempt }}">{% endif %}
@@ -124,19 +167,16 @@
     <p role="status" data-saved="{{ t.saved }}" data-unsaved="{{ t.unsaved }}"
       data-invalid-topic="{{ t.invalidTopic }}" data-saving="{{ t.saving }}" data-failed="{{ t.autosaveFailed }}">{{ t.saved if saved else t.unsaved }}</p>
     <a id="resume" hidden target="_blank" rel="noopener" href="{{ path }}">{{ t.resume }}</a>
-    {% if stale %}
-    {{ submit('reconcile', t.reconcile) }}
-    {% else %}
     {{ submit('preview', t.preview) }}
     {{ submit('save', t.saveDraft) }}
     {{ submit('publish', t.publish) }}
-    {% endif %}
     <a href="{{ cancel }}">{{ t.cancel }}</a>
   </div>
 </form>
+{% include "compose.njk" %}
+{% endif %}
 <div id="discard"{% if not draft %} hidden{% endif %}>
   <h2>{{ t.draftRevision }} <span data-revision>{{ draft.revision or '' }}</span></h2>
   {{ discard() }}
 </div>
-{% include "compose.njk" %}
 {% endblock %}

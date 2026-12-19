@@ -13,12 +13,12 @@ import { displayTerms } from './entries.js';
 import { InvalidField, deleteEntry, entryTerms, publish, validateEntry } from './publication.js';
 import { render } from './render.js';
 import {
-  type Binding, type Fields, deposit, fields, issueForm, limits,
+  type Binding, type Fields, checkComparison, deposit, editorFields, fields, issueForm, limits, publishedFields,
   listDrafts, prepareTarget, recoveries, selectVersion, saveDraft, writerRole,
 } from './drafts.js';
 import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type SessionStore } from './session-store.js';
 
-const writerActions = ['save', 'publish', 'preview', 'reconcile'];
+const writerActions = ['save', 'publish', 'preview'];
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
 export function writing(db: Pool, login: { origin: string; issuer?: string }, sessions: SessionStore, start: Challenge, withdraw: Withdraw) {
@@ -52,14 +52,16 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
     const post = req.method === 'POST';
     const csrf = sessions.csrfToken(req);
     let held = false;
+    let comparing = false;
     const fail = (status: number) => {
       const messages: Record<number, string> = {
         401: t.writerLogin, 403: t.forbidden, 404: t.missing, 409: t.draftConflict,
-        413: t.formTooLarge, 422: t.invalidEntry,
+        413: t.formTooLarge, 422: req.body?.action === 'reconcile' ? t.chooseFields : t.invalidEntry,
       };
       res.status(status).send(templates.render('error.njk', {
         ...context, message: messages[status] ?? t.unavailable, signIn: status === 401 && signInLink(path),
-        held, retry: !deleting && (status === 409 || (held && [403, 503].includes(status))) && path,
+        held, retry: !deleting && (status === 409 || (held && [403, 503].includes(status)) ||
+          (req.body?.action === 'reconcile' && [422, 503].includes(status))) && path,
       }));
     };
     if ((cid && !isUuid(cid)) || (eid && !isUuid(eid))) return fail(404);
@@ -84,6 +86,9 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           if (body.csrf !== csrf) return fail(403);
           if (toolFor(body.tool)?.kind !== 'translation') return fail(422);
           transfer = true;
+        } else if (body.action === 'reconcile' || body.action === 'compare') {
+          if (body.csrf !== csrf) return fail(403);
+          comparing = body.action === 'compare';
         } else if (body.action === 'restore' || body.action === 'discard') {
           if (body.csrf !== csrf || (body.action === 'discard' && body.confirm !== 'yes')) return fail(403);
           if ((body.action === 'restore' || body.recovery) && !isUuid(body.recovery)) return fail(422);
@@ -136,7 +141,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         await deleteEntry(sessions, actor, target, item, req.body.revision, withdraw);
         return res.redirect(303, collection);
       }
-      if (post && !submission && !transfer) {
+      if (post && !submission && !transfer && !comparing) {
         await selectVersion(sessions, actor, target, req.body);
         return res.redirect(303, req.body.action === 'discard' && !req.body.recovery ? cancel : path);
       }
@@ -156,9 +161,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
       }
       if (submission && submission.binding.owner_id !== owner) return fail(403);
       if (submission && !redisplay) {
-        const { saved, item, token } = await saveDraft(sessions, actor, target, submission.binding, {
-          reconcile: submission.action === 'reconcile', autosaveCsrf: autosave ? csrf : undefined,
-        });
+        const { saved, item, token } = await saveDraft(sessions, actor, target, submission.binding, autosave ? csrf : undefined);
         if (autosave) return res.json({ binding: token, draft: saved.id, revision: saved.revision, topic: saved.payload.topic });
         if (submission.action !== 'publish') return res.redirect(303, path);
         checkFields(saved.payload);
@@ -171,6 +174,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         target, role: writerRole(target),
         prepare: ({ db }) => prepareTarget(db, target, redisplay ? submission?.binding : undefined),
         async commit({ db, item, prepared: { draft, entry, copy } }) {
+          if (comparing) checkComparison(req.body, draft, entry);
           let terms;
           if (copy) {
             await db.query('DELETE FROM draft_recoveries WHERE id=$1', [copy.id]);
@@ -180,7 +184,8 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
               copy.payload.topic = invalidTopic;
             } else if (attempt === 'preview' || attempt === 'publish') terms = checkFields(copy.payload);
           }
-          const binding = await issueForm(db, target, csrf, entry?.revision ?? null, draft);
+          const stale = draft && draft.base_revision !== (entry?.revision ?? null);
+          const binding = !stale && await issueForm(db, target, csrf, entry?.revision ?? null, draft);
           const payload = { ...(copy?.payload ?? draft?.payload ?? fields(entry ?? {})) };
           const copies = await recoveries(db, target);
           // As on publication, an omitted topic keeps the Entry topic. An empty one clears it.
@@ -192,12 +197,12 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
             payload.signtext = [payload.signtext, value].filter(Boolean).join(' ');
             if (payload.signtext.length > limits.signtext) throw new AdminError(422);
           }
-          const stale = draft && draft.base_revision !== (entry?.revision ?? null);
           const changed = stale || copies.some(copy => copy.base_revision !== (entry?.revision ?? null));
           const saved = draft && !transfer && Object.entries(payload).every(
             ([key, value]) => value === (draft.payload[key as keyof Fields] ?? ''));
           const meaning = terms && displayTerms(await entryTerms(db, eid, terms), locale);
-          return { item, draft, binding, payload, saved, meaning, base: entry?.revision, copies, stale, changed };
+          const published = changed && entry && publishedFields(entry);
+          return { item, draft, binding, payload, saved, meaning, base: entry?.revision, copies, stale, changed, published };
         },
       });
       const images = [];
@@ -209,7 +214,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
       }
       res.status(invalid ? 422 : 200).send(templates.render('writer.njk', {
         ...context, ...editor, switches, timestamp, searchForm, root: collection, path, limits, topicLimit, csrf, cancel, eid,
-        images, invalid, feedback, attempt,
+        images, invalid, feedback, attempt, editorFields, choices: comparing ? req.body : {},
       }));
     } catch (error) {
       if (actor && error instanceof ConfirmationRequired) return start(res, path, 'step-up', actor.sessionId);

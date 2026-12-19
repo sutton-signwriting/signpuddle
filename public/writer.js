@@ -78,7 +78,7 @@ editor.addEventListener('input', event => {
   if (failed || submitting) return;
   changes++;
   statusLine.textContent = labels.unsaved;
-  if (!saving && !editor.hasAttribute('data-stale')) schedule();
+  if (!saving) schedule();
 });
 
 // Every write rotates the form binding. Wait for the in-flight response

@@ -391,6 +391,20 @@ main:has(> .access-title) { max-width: 34rem; margin: clamp(1rem, 6vh, 4rem) aut
   .writer-actions > * { width: 100%; text-align: center; }
 }
 
+.reconcile { display: grid; grid-template-columns: minmax(0, 1fr); margin-block: 1rem; }
+.reconcile dl, .reconcile dd { margin: 0; }
+.reconcile fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.reconcile legend { font-weight: 800; margin-block-end: .5rem; }
+.reconcile fieldset > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
+.reconcile label { padding: .85rem; border: 2px solid #dcd9ee; border-radius: .85rem; cursor: pointer; }
+.reconcile label:has(:checked) { border-color: var(--accent); background: #f3f2fd; }
+.reconcile input[type=radio] { display: inline; width: 1.2rem; height: 1.2rem; margin: 0; vertical-align: middle; accent-color: var(--accent); }
+.reconcile span { display: block; margin-top: .5rem; white-space: pre-wrap; font-weight: 500; }
+.reconcile [dir=ltr] { font-family: monospace; }
+@media (max-width: 40rem) {
+  .reconcile fieldset > div { grid-template-columns: minmax(0, 1fr); }
+}
+
 .draft-copies {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));

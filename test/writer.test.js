@@ -412,6 +412,11 @@ test('a changed Entry needs reconciliation before a saved edit can publish', asy
   await page.getByRole('link', { name: 'Resume draft' }).click();
   assert.match(await page.getByRole('alert').innerText(), /review the current Entry/i);
   await page.getByRole('button', { name: 'Use this version' }).click();
+  assert.equal(await page.getByRole('button', { name: 'Publish' }).count(), 0);
+  await page.getByRole('radio', { name: 'Keep draft my version' }).check();
+  await page.getByRole('button', { name: 'Save and review draft' }).click();
+  assert.match(await (await get(entry)).text(), /concurrent edit/);
+  assert.equal(await page.getByLabel('Description').inputValue(), 'my version');
   await page.getByRole('button', { name: 'Publish' }).click();
   assert.match(await (await get(entry)).text(), /my version/);
 });
@@ -522,7 +527,7 @@ test('a rotated browser session can only deposit an older form for the original 
   assert.match(await (await get(collection)).text(), /Entries \(1\)/);
 });
 
-test('recovery forms follow autosaves and stale drafts show unsaved edits during reconciliation', async t => {
+test('recovery forms follow autosaves and the reconciled draft remains editable before publication', async t => {
   await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
   const page = await browserPage(t, true);
   await page.goto(origin + edit);
@@ -562,9 +567,12 @@ test('recovery forms follow autosaves and stale drafts show unsaved edits during
   assert.equal(await page.locator('[name=text]').inputValue(), 'recovered work');
   await owner.query('UPDATE entries SET revision=revision+1');
   await page.reload();
+  for (const radio of await page.getByRole('radio', { name: /^Keep draft/ }).all()) await radio.check();
+  await page.getByRole('button', { name: 'Save and review draft' }).click();
+  assert.equal(await page.locator('[name=text]').inputValue(), 'recovered work');
   await page.locator('[name=text]').fill('combined work');
   assert.match(await page.getByRole('status').innerText(), /Unsaved/);
-  await page.getByRole('button', { name: 'Save draft against the current Entry' }).click();
+  await page.getByRole('button', { name: 'Save draft' }).click();
   assert.equal(await page.locator('[name=text]').inputValue(), 'combined work');
 });
 
@@ -1349,4 +1357,274 @@ test('an older edit with no topic keeps the published topic in both saved and re
   const compare = page.getByRole('region', { name: 'Compare drafts' });
   assert.equal(await compare.getByText('Garden birds', { exact: true }).count(), 2);
   assert.equal(await page.getByRole('status').innerText(), 'Draft saved');
+});
+
+const privateEdit = {
+  sign, terms: 'Oak\nGrove', detail: 'Private note\nLine two', text: 'A tree', source: 'Shared source',
+};
+const newerEdit = {
+  sign: 'R520x520S10011490x490', terms: 'Pine\nWood', detail: 'Published note\nLine two',
+  text: 'A tree', source: 'Shared source',
+};
+
+async function competingEdits(draft = privateEdit) {
+  await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+  const first = await signIn();
+  const second = await signIn();
+  assert.equal((await post(edit, first, { ...await form(edit, first), action: 'save', ...draft })).status, 303);
+  assert.equal((await post(edit, second, { ...await form(edit, second), action: 'publish', ...newerEdit })).status, 303);
+  return { first, second };
+}
+
+test('a stale draft compares the current publication with the private fields and identifies both revisions', async () => {
+  const { first, second } = await competingEdits();
+  const response = await get(edit, first);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  const comparison = await response.text();
+  assert.ok(comparison.includes('Published revision 2'));
+  for (const value of ['Draft revision 1', 'Based on revision 1', ...Object.values(privateEdit), ...Object.values(newerEdit)]) {
+    assert.ok(comparison.includes(value), value);
+  }
+  assert.doesNotMatch(await (await get(edit, second)).text(), /Private note|Oak/);
+});
+
+async function comparisonForm(cookie) {
+  const response = await get(edit, cookie);
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  const value = field => new RegExp('name="' + field + '" value="([^"]*)"').exec(html)?.[1];
+  return {
+    action: 'reconcile', csrf: value('csrf'), draft: value('draft'), revision: value('revision'),
+    base: value('base'), draftBase: value('draftBase'),
+    'keep-terms': 'draft', 'keep-sign': 'published', 'keep-detail': 'published',
+  };
+}
+
+test('choosing published notes and SignWriting with draft terms changes only the review draft', async () => {
+  const { first } = await competingEdits();
+  const choices = await comparisonForm(first);
+  const result = await post(edit, first, choices);
+  assert.equal(result.status, 303);
+  assert.equal(location(result), edit);
+  const reviewed = { ...privateEdit, sign: newerEdit.sign, detail: newerEdit.detail, topic: '', attribution: '', signtext: '' };
+  assert.deepEqual((await owner.query('SELECT revision, base_revision, payload FROM drafts')).rows,
+    [{ revision: 2, base_revision: 2, payload: reviewed }]);
+  const review = await (await get(edit, first)).text();
+  for (const value of Object.values(reviewed)) assert.ok(review.includes(value));
+  assert.doesNotMatch(review, /Private note|Pine/);
+  assert.match(await (await get(entry)).text(), /Pine/);
+  assert.equal((await post(edit, first, choices)).status, 409);
+  const published = await post(edit, first, { ...await form(edit, first), ...reviewed, action: 'publish' });
+  assert.equal(published.status, 303);
+  assert.equal(location(published), entry);
+  assert.deepEqual((await owner.query('SELECT revision, detail, sign FROM entries')).rows,
+    [{ revision: 3, detail: newerEdit.detail, sign: newerEdit.sign }]);
+  const visible = await (await get(entry)).text();
+  assert.match(visible, /Oak/);
+  assert.doesNotMatch(visible, /Private note|Pine/);
+  assert.equal((await owner.query('SELECT FROM drafts')).rowCount, 0);
+});
+
+test('tampered or incomplete decisions cannot replace a stale draft or inject field values', async () => {
+  const { first } = await competingEdits();
+  const choices = await comparisonForm(first);
+  const missing = { ...choices };
+  delete missing['keep-detail'];
+  for (const form of [
+    missing, { ...choices, 'keep-detail': 'both' }, { ...choices, 'keep-source': 'published' },
+    { ...choices, detail: 'Injected note' },
+  ]) {
+    const rejected = await post(edit, first, form);
+    assert.equal(rejected.status, 422);
+    assert.doesNotMatch(await rejected.text(), /Private note|Published note|Injected note/);
+  }
+  for (const drift of [{ draftBase: '2' }, { base: '1' }, { draft: randomUUID() }, { revision: '2' }]) {
+    assert.equal((await post(edit, first, { ...choices, ...drift })).status, 409);
+  }
+  assert.deepEqual((await owner.query("SELECT revision, base_revision, payload->>'detail' AS note FROM drafts")).rows,
+    [{ revision: 1, base_revision: 1, note: privateEdit.detail }]);
+  assert.equal((await owner.query('SELECT FROM draft_recoveries WHERE consumed_at IS NOT NULL')).rowCount, 0);
+  assert.deepEqual((await owner.query('SELECT revision, detail FROM entries')).rows, [{ revision: 2, detail: newerEdit.detail }]);
+});
+
+test('reconciliation rechecks the locked Entry and hides both versions after access is revoked', async () => {
+  const { first } = await competingEdits();
+  const choices = await comparisonForm(first);
+  async function behindLock(change, fields, status) {
+    await owner.query('BEGIN');
+    let pending;
+    try {
+      await owner.query(change);
+      pending = post(edit, first, fields);
+      await waitForBlockedWriter();
+      await owner.query('COMMIT');
+    } catch (error) {
+      await owner.query('ROLLBACK');
+      throw error;
+    }
+    const response = await pending;
+    assert.equal(response.status, status);
+    assert.doesNotMatch(await response.text(), /Private note|Published note|Third note|Pine|Oak/);
+  }
+  await behindLock("UPDATE entries SET revision=3, detail='Third note'", choices, 409);
+  const next = await comparisonForm(first);
+  assert.equal(next.base, '3');
+  await behindLock('UPDATE collections SET public_level=0, registered_level=0 WHERE legacy_sgn=42', next, 404);
+  const hidden = await get(edit, first);
+  assert.equal(hidden.status, 404);
+  assert.doesNotMatch(await hidden.text(), /Private note|Third note|Pine|Oak/);
+  assert.deepEqual((await owner.query('SELECT revision, detail FROM entries')).rows, [{ revision: 3, detail: 'Third note' }]);
+  assert.deepEqual((await owner.query("SELECT revision, base_revision, payload->>'detail' AS note FROM drafts")).rows,
+    [{ revision: 1, base_revision: 1, note: privateEdit.detail }]);
+});
+
+test('logout at the draft lock leaves the stale comparison private and resumable', async () => {
+  const { first } = await competingEdits();
+  const choices = await comparisonForm(first);
+  const { rows: [{ subject }] } = await owner.query('SELECT subject FROM principals JOIN drafts ON principals.id=owner_id');
+  const { result } = await logoutWhileBlocked(first, choices.csrf, 'SELECT id FROM drafts FOR UPDATE',
+    () => post(edit, first, choices));
+  assert.equal(result.status, 401);
+  assert.doesNotMatch(await result.text(), /Private note|Published note|Pine|Oak/);
+  const fresh = await signIn(subject);
+  const retry = await comparisonForm(fresh);
+  assert.equal(retry.revision, '1');
+  assert.equal(retry.draftBase, '1');
+  assert.match(await (await get(edit, fresh)).text(), /Private note/);
+  assert.deepEqual((await owner.query('SELECT revision, detail FROM entries')).rows, [{ revision: 2, detail: newerEdit.detail }]);
+});
+
+for (const change of ['another publication', 'autosave']) {
+  test(change + ' during review rejects Publish and retains both newer work and late input', async () => {
+    const { first, second } = await competingEdits();
+    const choices = { ...await comparisonForm(first), 'keep-detail': 'draft' };
+    assert.equal((await post(edit, first, choices)).status, 303);
+    const pending = { ...await form(edit, first), ...privateEdit, sign: newerEdit.sign, action: 'publish', detail: 'Late note' };
+    const other = change === 'autosave' ? first : second;
+    const action = change === 'autosave' ? 'autosave' : 'publish';
+    const changed = await post(edit, other, {
+      ...await form(edit, other), ...newerEdit, detail: 'Third note', action,
+    });
+    assert.equal(changed.status, change === 'autosave' ? 200 : 303);
+    const denied = await post(edit, first, pending);
+    assert.equal(denied.status, 409);
+    assert.doesNotMatch(await denied.text(), /Third note|Late note|Private note/);
+    const resumed = await (await get(edit, first)).text();
+    assert.match(resumed, /Third note/);
+    assert.match(resumed, /Late note/);
+    assert.deepEqual((await owner.query('SELECT revision, detail FROM entries')).rows, change === 'autosave'
+      ? [{ revision: 2, detail: newerEdit.detail }] : [{ revision: 3, detail: 'Third note' }]);
+    assert.deepEqual((await owner.query("SELECT revision, base_revision, payload->>'detail' AS note FROM drafts")).rows,
+      [{ revision: change === 'autosave' ? 3 : 2, base_revision: 2, note: change === 'autosave' ? 'Third note' : privateEdit.detail }]);
+    assert.deepEqual((await owner.query(`SELECT draft_revision, base_revision, payload->>'detail' AS note
+      FROM draft_recoveries WHERE consumed_at IS NOT NULL`)).rows, [{ draft_revision: 2, base_revision: 2, note: 'Late note' }]);
+  });
+}
+
+for (const javaScriptEnabled of [false, true]) {
+  test('localized reconciliation and separate publication with JavaScript ' + javaScriptEnabled, async t => {
+    await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+    let revision = 1;
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      serve(provider);
+      const page = await browserPage(t, javaScriptEnabled, { width, height });
+      const first = (await page.context().cookies(origin)).map(c => c.name + '=' + c.value).join('; ');
+      const second = await signIn();
+      const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+      for (const labels of [
+        { locale: 'en', revision: 'Published revision', draft: 'Keep draft', published: 'Keep published',
+          save: 'Save and review draft', saved: 'Draft saved', notes: 'Notes', publish: 'Publish' },
+        { locale: 'pt-BR', revision: 'Revisão publicada', draft: 'Manter rascunho', published: 'Manter publicação',
+          save: 'Salvar e revisar rascunho', saved: 'Rascunho salvo', notes: 'Notas', publish: 'Publicar' },
+        { locale: 'ar', revision: 'المراجعة المنشورة', draft: 'الاحتفاظ بالمسودة', published: 'الاحتفاظ بالمنشور',
+          save: 'حفظ المسودة ومراجعتها', saved: 'حُفظت المسودة', notes: 'ملاحظات', publish: 'نشر' },
+      ]) {
+        const path = origin + edit.replace('/en/', '/' + labels.locale + '/');
+        const detail = labels.notes.repeat(45) + '\n<&>';
+        const draft = { ...privateEdit, detail, signtext: sign, topic: 'Old topic', attribution: 'Draft author' };
+        const published = { ...newerEdit, topic: 'New topic', attribution: 'Other author' };
+        assert.equal((await post(edit, first, { ...await form(edit, first), ...draft, action: 'save' })).status, 303);
+        assert.equal((await post(edit, second, { ...await form(edit, second), ...published, action: 'publish' })).status, 303);
+        revision++;
+        await page.goto(path);
+        const alert = page.getByRole('alert');
+        await alert.and(page.locator(':focus')).waitFor();
+        const box = await alert.boundingBox();
+        assert.ok(box.y >= 0 && box.y + box.height <= height);
+        assert.ok(await page.getByText(labels.revision + ' ' + revision).isVisible());
+        assert.equal(await page.evaluate(() => document.dir), labels.locale === 'ar' ? 'rtl' : 'ltr');
+        assert.ok(await fits());
+        const button = name => page.getByRole('button', { name, exact: true });
+        assert.equal(await button(labels.publish).count(), 0);
+        await button(labels.save).press('Enter');
+        const radio = name => page.getByRole('radio', { name });
+        assert.ok(await radio(labels.published + ' Pine').evaluate(input => input === document.activeElement));
+        assert.equal(await page.getByRole('radio', { checked: true }).count(), 0);
+        for (const value of ['Pine', 'New topic', newerEdit.sign, 'Other author']) {
+          await radio(labels.published + ' ' + value).press('Space');
+        }
+        assert.equal(await page.getByText(newerEdit.sign, { exact: true }).evaluate(el => getComputedStyle(el).direction), 'ltr');
+        const passage = radio(labels.draft + ' ' + sign).last();
+        await passage.press('Space');
+        const note = radio(labels.draft + ' ' + labels.notes);
+        if (width < 1000) await note.tap();
+        else await note.press('Space');
+        await button(labels.save).press('Enter');
+        await page.getByText(labels.saved, { exact: true }).waitFor();
+        assert.equal(await page.getByRole('textbox', { name: labels.notes, exact: true }).inputValue(), detail);
+        assert.equal(await page.locator('[name=signtext]').inputValue(), sign);
+        assert.equal(await page.locator('[name=sign]').inputValue(), newerEdit.sign);
+        assert.equal(await page.locator('[name=terms]').inputValue(), 'Pine\nWood');
+        assert.ok(await fits());
+        assert.deepEqual((await owner.query('SELECT revision, detail FROM entries')).rows, [{ revision, detail: newerEdit.detail }]);
+        await button(labels.publish).press('Enter');
+        await page.waitForURL(path.slice(0, -5));
+        revision++;
+        assert.deepEqual((await owner.query('SELECT revision, detail, topic, attribution FROM entries')).rows,
+          [{ revision, detail, topic: 'New topic', attribution: 'Other author' }]);
+        assert.equal((await owner.query('SELECT FROM drafts')).rowCount, 0);
+      }
+      await page.context().close();
+    }
+  });
+}
+
+test('switching language carries partial choices only for the same compared revisions', async t => {
+  await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+  const page = await browserPage(t);
+  const first = (await page.context().cookies(origin)).map(c => c.name + '=' + c.value).join('; ');
+  const second = await signIn();
+  assert.equal((await post(edit, first, { ...await form(edit, first), ...privateEdit, action: 'save' })).status, 303);
+  assert.equal((await post(edit, second, { ...await form(edit, second), ...newerEdit, action: 'publish' })).status, 303);
+  await page.goto(origin + edit);
+  await page.getByRole('radio', { name: /Keep draft Private note/ }).check();
+  await page.getByText('Português (Brasil)', { exact: true }).click();
+  assert.equal(await page.getByRole('radio', { checked: true }).count(), 1);
+  assert.ok(await page.getByRole('radio', { name: /Manter rascunho Private note/ }).isChecked());
+  assert.equal(page.url(), origin + edit.replace('/en/', '/pt-BR/'));
+  assert.equal((await post(edit, second, { ...await form(edit, second), ...newerEdit, detail: 'Third note', action: 'publish' })).status, 303);
+  await page.getByText('English', { exact: true }).click();
+  assert.match(await page.getByRole('heading').innerText(), /draft or Entry changed/);
+  await page.getByRole('link', { name: 'Resume draft' }).click();
+  assert.equal(await page.getByRole('radio', { checked: true }).count(), 0);
+  assert.ok(await page.getByRole('radio', { name: /Keep published Third note/ }).isVisible());
+  assert.deepEqual((await owner.query('SELECT revision, base_revision FROM drafts')).rows, [{ revision: 1, base_revision: 1 }]);
+});
+
+test('unfinished SignWriting can be kept for correction but cannot publish from review', async () => {
+  const unfinished = { ...privateEdit, sign: 'L520' };
+  const { first } = await competingEdits(unfinished);
+  const choices = { ...await comparisonForm(first), 'keep-sign': 'draft', 'keep-detail': 'draft' };
+  assert.equal((await post(edit, first, choices)).status, 303);
+  const review = await (await get(edit, first)).text();
+  assert.match(review, /L520/);
+  assert.match(review, /Private note/);
+  const rejected = await post(edit, first, { ...await form(edit, first), ...unfinished, action: 'publish' });
+  assert.equal(rejected.status, 422);
+  assert.match(await rejected.text(), /Invalid/);
+  assert.deepEqual((await owner.query("SELECT base_revision, payload->>'sign' AS sign, payload->>'detail' AS note FROM drafts")).rows,
+    [{ base_revision: 2, sign: 'L520', note: privateEdit.detail }]);
+  assert.deepEqual((await owner.query('SELECT revision, sign, detail FROM entries')).rows,
+    [{ revision: 2, sign: newerEdit.sign, detail: newerEdit.detail }]);
 });
