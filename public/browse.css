@@ -248,4 +248,7 @@ nav.modes { gap: .5rem; border: 0; margin-block: 1rem .5rem; }
 .modes a { display: flex; align-items: center; min-height: 44px; padding-inline: .75rem; border-radius: .75rem; }
 .modes a[aria-current] { color: white; background: var(--accent); text-decoration: none; }
 #search-example { overflow-wrap: anywhere; }
-.filters label:has(#word, #query) { flex-grow: 3; }
+.filters label:has(#word, #query, #sign) { flex-grow: 3; }
+.filters:has(option[value="exact"]:checked) fieldset { display: none; }
+.filters fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.filters fieldset label { display: inline-flex; align-items: center; gap: .35rem; min-height: 44px; margin-inline-end: .75rem; }

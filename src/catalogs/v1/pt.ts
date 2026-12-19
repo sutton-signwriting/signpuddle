@@ -77,7 +77,8 @@ export default {
   any: 'Qualquer',
   invalidSymbol: 'Confira a base ISWA, o preenchimento, a rotação, a parte e a página. Para incluir todas as variantes, deixe as opções em aberto.',
   invalidQuery: 'Use uma consulta FSW completa com símbolos válidos, até 16 itens, coordenadas de 250 a 749 e tolerância de até 250. Confira a página.',
-  invalidSearch: 'Verifique a pesquisa SignWriting e a página.',
+  signExample: 'Cole um sinal, por exemplo',
+  invalidSearch: 'Use um sinal FSW completo com símbolos válidos dentro da caixa. Na pesquisa estrutural, inclua no máximo 16 símbolos no padrão. Confira o número da página.',
 
   invalidWord: 'Insira uma palavra de até 256 caracteres e verifique o tipo de correspondência e a página.',
   broadSearch: 'A pesquisa demorou demasiado. Tente uma palavra mais específica.',

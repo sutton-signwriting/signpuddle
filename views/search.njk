@@ -11,7 +11,7 @@
   <a href="{{ search.frequency.base }}">{{ t.frequency }}</a>
   {% endif %}
   {% if result.items %}
-  {% if result.topics and search.type != 'sign' %}
+  {% if result.topics %}
   {% set entryCount = result.total %}
   {% set topics = result.topics %}
   {% set filterAction = searchForm(root) %}
@@ -22,8 +22,8 @@
   {% if not result.items.length %}
   <p role="status" tabindex="-1" autofocus>
     {% if result.total %}{{ t.emptyPage }} <a href="{{ firstPage }}">{{ t.firstPage }}</a>
-    {% elif search.type != 'sign' %}{{ t.noMatches }} <a href="#{{ search.type }}">{{ t.editSearch }}</a> · <a href="{{ root }}">{{ t.browseEntries }}</a>
-    {% else %}{{ t.noMatches }}{% endif %}
+    {% else %}{{ t.noMatches }} <a href="#{{ search.type }}">{{ t.editSearch }}</a> · <a href="{{ root }}">{{ t.browseEntries }}</a>
+    {% endif %}
   </p>
   {% endif %}
   {% include "results.njk" %}

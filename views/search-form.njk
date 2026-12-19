@@ -9,9 +9,9 @@
     {% if topic %}<input type="hidden" name="topic" value="{{ topic }}">{% endif %}
     {% if sort and sort != "featured" %}<input type="hidden" name="sort" value="{{ sort }}">{% endif %}
     {% if message %}<p class="full" role="alert" id="search-error">{{ message }}</p>{% endif %}
-    {% if search.type != "sign" %}
     <div class="full" id="search-example">
       {% if search.type == 'symbol' %}{{ t.symbolExample }} <bdi dir="ltr">15a</bdi>
+      {% elif search.type == "sign" %}{{ t.signExample }} <bdi dir="ltr">M520x520S10000490x490</bdi>
       {% elif search.type == 'query' %}
         {{ t.wildcardExample }} <bdi dir="ltr">QS15auu</bdi> ·
         {{ t.rangeExample }} <bdi dir="ltr">QR100t15a</bdi> ·
@@ -20,12 +20,12 @@
       {% else %}{{ t.wordExample }}{% endif %}
     </div>
     {% if search.type != 'word' %}<input type="hidden" name="type" value="{{ search.type }}">{% endif %}
-    <label>{{ t[{symbol: 'base', query: 'querySearch', word: 'word'}[search.type]] }}
+    <label>{{ t[{sign: 'fswSign', symbol: 'base', query: 'querySearch', word: 'word'}[search.type]] }}
       <input id="{{ search.type }}" dir="{{ 'auto' if search.type == 'word' else 'ltr' }}" name="q"
+        {% if search.type == "sign" %}data-compose="sign"{% endif %}
         {% if message %}autofocus aria-describedby="search-error search-example"{% else %}aria-describedby="search-example"{% endif %}
-        value="{{ search.q }}" required maxlength="{{ 4 if search.type == 'symbol' else 256 }}">
+        value="{{ search.q }}" required maxlength="{{ {symbol: 4, sign: 4096}[search.type] or 256 }}">
     </label>
-    {% endif %}
     {% if search.type == "symbol" %}
     {% for name in ["fill", "rotation", "part"] %}
     <label>{{ t[name] }} <select name="{{ name }}">
@@ -36,8 +36,6 @@
     </select></label>
     {% endfor %}
     {% elif search.type == "sign" %}
-    <input type="hidden" name="type" value="sign">
-    <label>{{ t.fswSign }} <input data-compose="sign" name="q" dir="ltr" value="{{ search.q }}" placeholder="M520x520S10000490x490" required maxlength="4096"></label>
     <label>{{ t.match }} <select name="mode">
       <option value="exact">{{ t.exact }}</option>
       <option value="structural"{% if search.mode == "structural" %} selected{% endif %}>{{ t.structural }}</option>

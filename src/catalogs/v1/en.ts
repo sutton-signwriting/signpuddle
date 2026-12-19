@@ -77,7 +77,8 @@ export default {
   any: 'Any',
   invalidSymbol: 'Check the ISWA base, fill, rotation, part and page. Choose Any to include all variants.',
   invalidQuery: 'Use a complete FSW query with valid symbols, up to 16 items, coordinates from 250 to 749 and variance up to 250. Check the page number.',
-  invalidSearch: 'Check your SignWriting search and page.',
+  signExample: 'Paste one sign, for example',
+  invalidSearch: 'Use one complete FSW sign with valid symbols inside the signbox. For Structural, include at most 16 symbols in the pattern. Check the page number.',
 
   invalidWord: 'Enter a word of up to 256 characters and check the match type and page.',
   broadSearch: 'Search took too long. Try a more specific word.',

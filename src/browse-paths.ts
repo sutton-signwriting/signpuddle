@@ -190,11 +190,8 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
   const state = frequencyQuery(params, search.submitted);
   const reading = readingOptions(params);
   const { topic, sort, invalid: invalidFilters } = collectionFilters(params);
-  const inlinePattern = search.type === 'symbol' || search.type === 'query';
-  const unsupportedFilters = !inlinePattern && (
-    (!!reading.spoken && !search.submitted) ||
-    ((params.topic !== undefined || params.sort !== undefined) && (search.type === 'sign' || !search.submitted))
-  );
+  const unsupportedFilters = search.type === 'word' && !search.submitted &&
+    (!!reading.spoken || params.topic !== undefined || params.sort !== undefined);
   const hit = matchAnchor(params.hit);
   const invalidHit = params.hit !== undefined && (!hit || !reading.selection || search.type === 'word');
   const invalidSelection = !!reading.selection && (!search.submitted || (!!state.level && !state.focus));

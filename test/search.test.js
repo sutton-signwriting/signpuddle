@@ -214,6 +214,7 @@ test('sign equality and derived queries keep selected options and position links
   await submit.click();
   assert.equal(await page.locator('a[href*="#sign-"]').count(), 1);
   assert.equal(await page.locator('a[href*="#signtext-"]').count(), 0);
+  assert.equal(await page.getByLabel('Sequence').isVisible(), false);
   await page.getByLabel('Match').selectOption('structural');
   await submit.click();
   assert.equal(await page.locator('a[href*="#signtext-"]').count(), 2);
@@ -231,12 +232,19 @@ test('sign equality and derived queries keep selected options and position links
   assert.equal(await page.locator(':target').innerText(), sign);
 });
 
+test('a partial sign prompts for a complete FSW sign', async () => {
+  const response = await fetch(origin + collection + '/search?type=sign&q=M520x520S10000490x490xyz');
+  assert.equal(response.status, 422);
+  assert.match(await response.text(), /complete FSW sign/);
+});
+
 test('malformed, partial and excessive searches are rejected', async () => {
   const path = origin + collection + '/search?';
   for (const query of ['type=query&q=QS3ffuu', 'type=query&q=QS10000junk', 'type=query&q=QS10000%0A', 'type=query&q=Q',
     'type=query&q=QAS38b5fT', 'type=query&q=QR15at3ff', 'type=query&q=QS15auu249x490',
     'type=query&q=QR300t100', 'type=query&q=QS100uu490x490V999', 'type=query&q=QS00000oS10000',
     'type=query&q=Q' + 'S100uu'.repeat(17), 'type=query&q=QS10000&q=QS10011',
+    'type=sign&mode=structural&q=M550x550' + 'S10000490x490'.repeat(17),
     'type=sign&q=M520x520S10000490x490xyz', 'type=symbol&q=100&fill=6',
     'type=symbol&q=100&rotation=g', 'type=symbol&q=100&part=bad', 'type=query&q=QS100uu&mode=bad']) {
     const response = await fetch(path + query, { headers: { 'x-forwarded-for': '192.0.2.23' } });
@@ -284,7 +292,13 @@ test('structural search preserves sequence separators and options across pages',
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
-  const response = await page.goto(origin + collection + '/search?type=sign&q=' + sign + '&mode=structural&sequence=1&locations=1');
+  const path = origin + collection + '/search?type=sign&q=' + sign;
+  await page.goto(path + '&mode=exact');
+  await page.locator('[rel=next]').click();
+  assert.equal(page.url(), path + '&mode=exact&page=2');
+  assert.equal(await page.getByLabel('Match').inputValue(), 'exact');
+  assert.equal(await page.getByRole('link', { name: 'Sign 1' }).count(), 1);
+  const response = await page.goto(path + '&mode=structural&sequence=1&locations=1');
   assert.equal(response.status(), 200);
   assert.equal(await page.locator('h2').innerText(), 'Entries (13)');
   assert.equal(await page.locator('main li').count(), 12);
@@ -336,11 +350,14 @@ test('a broad sign query asks for a narrower pattern without returning partial r
     SELECT $1,trim(repeat('M550x550S10011490x490 ',64)) FROM generate_series(1,79) RETURNING id`,
   [collection.split('/').pop()]);
   t.after(() => owner.query('DELETE FROM entries WHERE id=ANY($1)', [rows.map(row => row.id)]));
-  const response = await fetch(origin + collection + '/search?type=query&q=QS10011');
-  assert.equal(response.status, 422);
-  const feedback = await response.text();
-  assert.match(feedback, /more specific pattern/);
-  assert.ok(!rows.some(row => feedback.includes(row.id)));
+  for (const query of ['type=query&q=QS10011', 'type=sign&q=M550x550S10011490x490&mode=structural']) {
+    const response = await fetch(origin + collection + '/search?' + query);
+    assert.equal(response.status, 422);
+    const feedback = await response.text();
+    assert.match(feedback, /more specific pattern/);
+    assert.ok(feedback.includes(new URLSearchParams(query).get('q')));
+    assert.ok(!rows.some(row => feedback.includes(row.id)));
+  }
 });
 
 async function frequencyBrowser(t) {
@@ -577,8 +594,9 @@ test('localized prefix searches return to page two through Split and browser Bac
   }
 });
 
-test('inline Symbol and Query return to the late passage hit in localized results', async t => {
-  const late = 'M550x550S10000490x490 '.repeat(63) + 'M550x550S15a10490x490';
+test('inline Sign, Symbol and Query return to the late passage hit in localized results', async t => {
+  const target = 'AS10011S00000M550x550S15a10490x490';
+  const late = 'M550x550S10000490x490 '.repeat(63) + target;
   const { rows } = await owner.query(`WITH added AS (
     INSERT INTO entries(collection_id, topic, sign, signtext)
     SELECT $1, CASE WHEN n <= 13 THEN 'Tea' END, 'AS15a10M550x550S10000490x490', $2
@@ -590,14 +608,21 @@ test('inline Symbol and Query return to the late passage hit in localized result
   for await (const { page, javaScriptEnabled } of searchPages(t, 130)) {
     const filters = { spoken: 'pt', topic: 'Tea', sort: 'desc' };
     await page.goto(origin + collection + '?' + new URLSearchParams(filters));
-    for (const type of ['symbol', 'query']) {
+    for (const criteria of [
+      { type: 'symbol', q: '15a', fill: '1', rotation: '0', part: 'any' },
+      { type: 'query', q: 'QS15auu' },
+      { type: 'sign', q: target, mode: 'structural', sequence: '1', locations: '1', variants: '1' },
+    ]) {
+      const { type } = criteria;
       await page.locator('nav a[href*="type=' + type + '"]').first().click();
       const input = page.getByRole('textbox');
-      const criteria = type === 'symbol' ? { type, q: '15a', fill: '1', rotation: '0', part: 'any' }
-        : { type, q: 'QS15auu' };
-      assert.match(await input.evaluate(el => el.ariaDescribedByElements[0].innerText), /15a/);
+      assert.match(await input.evaluate(el => el.ariaDescribedByElements[0].innerText),
+        type === 'sign' ? /M520x520S10000490x490/ : /15a/);
       await input.fill(criteria.q);
-      if (type === 'symbol') {
+      if (type === 'sign') {
+        await page.getByLabel('Match').selectOption('structural');
+        for (const label of ['Sequence', 'Locations', 'Exact variants']) await page.getByLabel(label).check();
+      } else if (type === 'symbol') {
         for (const name of ['fill', 'rotation', 'part']) await page.locator('[name=' + name + ']').selectOption(criteria[name]);
       }
       await input.press('Enter');
@@ -622,7 +647,7 @@ test('inline Symbol and Query return to the late passage hit in localized result
         await check();
         await hit.press('Enter');
         await page.waitForURL(/#signtext-64$/);
-        assert.equal(await page.locator(':focus').textContent(), 'M550x550S15a10490x490');
+        assert.equal(await page.locator(':focus').textContent(), target);
         await page.goBack();
         await check();
         await hit.click();
@@ -648,19 +673,22 @@ test('inline Symbol and Query return to the late passage hit in localized result
   }
 });
 
-test('localized Symbol and Query forms distinguish correction from empty results', async t => {
+test('localized Sign, Symbol and Query forms distinguish correction from empty results', async t => {
   for await (const { page } of searchPages(t, 150)) {
-    for (const [locale, symbol, query, none] of [
-      ['pt-BR', /Confira a base ISWA/, /consulta FSW completa/, /Nenhuma entrada correspondente/],
-      ['ar', /تحقق من قاعدة ISWA/, /استعلام FSW كاملًا/, /لا توجد مداخل مطابقة/],
-      ['en', /Check the ISWA base/, /complete FSW query/, /No matching Entries/],
+    for (const [locale, symbol, query, sign, none] of [
+      ['pt-BR', /Confira a base ISWA/, /consulta FSW completa/, /sinal FSW completo/, /Nenhuma entrada correspondente/],
+      ['ar', /تحقق من قاعدة ISWA/, /استعلام FSW كاملًا/, /إشارة FSW كاملة/, /لا توجد مداخل مطابقة/],
+      ['en', /Check the ISWA base/, /complete FSW query/, /complete FSW sign/, /No matching Entries/],
     ]) {
       const path = origin + '/' + locale + collection.slice(3);
-      for (const [type, invalid, empty] of [['symbol', '3ff', '15a'], ['query', 'QS15auu!', 'QS15auu']]) {
+      for (const [type, invalid, empty, hint] of [
+        ['symbol', '3ff', '15a', symbol], ['query', 'QS15auu!', 'QS15auu', query],
+        ['sign', 'M550x550S15a10490x490!', 'M550x550S15a10490x490', sign],
+      ]) {
         const response = await page.goto(path + '/search?type=' + type + '&q=' + invalid);
         assert.equal(response.status(), 422);
         const input = page.getByRole('textbox');
-        assert.match(await page.getByRole('alert').innerText(), type === 'symbol' ? symbol : query);
+        assert.match(await input.evaluate(el => el.ariaDescribedByElements[0].innerText), hint);
         assert.equal(await input.inputValue(), invalid);
         assert.ok(await input.evaluate(el => el === document.activeElement));
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -673,6 +701,63 @@ test('localized Symbol and Query forms distinguish correction from empty results
         await feedback.getByRole('link').last().click();
         assert.equal(page.url(), path);
       }
+    }
+  }
+});
+
+test('each structural option excludes only the corresponding difference in a passage', async t => {
+  const signs = [
+    'AS10011S00000M550x550S15a10490x490',
+    'AS10011M550x550S15a10490x490',
+    'AS10011S00000M550x550S15a10450x490',
+    'AS10011S00000M550x550S15a00490x490',
+  ];
+  const { rows: [entry] } = await owner.query(
+    'INSERT INTO entries(collection_id, signtext) VALUES ($1,$2) RETURNING id',
+    [collection.split('/').pop(), signs.join(' ')]);
+  t.after(() => owner.query('DELETE FROM entries WHERE id=$1', [entry.id]));
+  const path = origin + collection + '/search?type=sign&q=' + signs[0];
+  for (const [mode, expected] of [
+    ['exact', [1]], ['structural', [1, 2, 3, 4]], ['structural&sequence=1', [1, 3, 4]],
+    ['structural&locations=1', [1, 2, 4]], ['structural&variants=1', [1, 2, 3]],
+  ]) {
+    const response = await fetch(path + '&mode=' + mode, { headers: { 'x-forwarded-for': '192.0.2.180' } });
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    assert.deepEqual([...html.matchAll(/#signtext-(\d+)"/g)].map(match => Number(match[1])), expected, mode);
+  }
+});
+
+test('SignMaker returns to the search field and waits for explicit submission', async t => {
+  const original = 'AS10011L520x520S10000490x490';
+  const edited = 'AS10011R520x520S10000490x490';
+  for await (const { page, javaScriptEnabled } of searchPages(t, 170)) {
+    if (!javaScriptEnabled) continue;
+    for (const [locale, cancel, accept] of [
+      ['en', 'Cancel', 'Accept'], ['pt-BR', 'Cancelar', 'Aceitar'], ['ar', 'إلغاء', 'قبول'],
+    ]) {
+      const path = origin + '/' + locale + collection.slice(3) + '/search?type=sign';
+      await page.goto(path);
+      const input = page.getByRole('textbox');
+      await input.fill(original);
+      await page.locator('[name=mode]').selectOption('structural');
+      await page.locator('[name=sequence]').check();
+      const launch = page.getByRole('button', { name: 'SignMaker' });
+      for (const [action, expected] of [[cancel, original], [accept, edited]]) {
+        await launch.press('Enter');
+        const dialog = page.getByRole('dialog');
+        await dialog.locator('#lane').selectOption('R');
+        await dialog.getByRole('button', { name: action, exact: true }).click();
+        await dialog.waitFor({ state: 'hidden' });
+        assert.equal(page.url(), path);
+        assert.equal(await input.inputValue(), expected);
+        assert.equal(await page.locator('[name=mode]').inputValue(), 'structural');
+        assert.ok(await page.locator('[name=sequence]').isChecked());
+        assert.ok(await launch.evaluate(el => el === document.activeElement));
+      }
+      await input.press('Enter');
+      assert.equal(new URL(page.url()).searchParams.get('q'), edited);
+      await page.locator('a[href$="#sign-1"]').waitFor();
     }
   }
 });

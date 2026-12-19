@@ -167,8 +167,9 @@ for (const input of document.querySelectorAll('[data-compose]')) {
   error.role = 'alert';
   input.closest('label').after(button, error);
   button.onclick = async () => {
+    if (button.ariaDisabled === 'true') return;
     error.textContent = '';
-    button.disabled = true;
+    button.ariaDisabled = 'true';
     const original = input.value;
     const encoding = input.form.elements.encoding;
     try {
@@ -185,7 +186,7 @@ for (const input of document.querySelectorAll('[data-compose]')) {
     } catch (err) {
       error.textContent = message(err);
     } finally {
-      button.disabled = false;
+      button.ariaDisabled = null;
     }
   };
 }

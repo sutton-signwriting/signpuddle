@@ -114,7 +114,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     }
     const root = localized(locale, browse.root);
     function modeLink(type: 'word' | 'sign' | 'symbol' | 'query') {
-      if (type === 'word' || type === 'sign') return searchForm(root, type);
+      if (type === 'word') return searchForm(root, type);
       const { layout, spoken, topic, sort } = browse;
       return searchPage(cid!, { type, layout, spoken, topic, sort }, locale).path();
     }
@@ -129,8 +129,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     if (search?.invalid || invalid || (eid && req.query.from !== undefined && !split)) {
       const hints = { word: t.invalidWord, symbol: t.invalidSymbol, query: t.invalidQuery, sign: t.invalidSearch };
       const message = !search ? t.invalid : search.frequency.invalid ? t.invalidFrequency : hints[search.type];
-      if (search && search.type !== 'sign') return searchError(message);
-      const recovery = cid && !eid && !search && !req.params.tool
+      if (search) return searchError(message);
+      const recovery = cid && !eid && !req.params.tool
         ? localized(locale, browse.path()) : directoryReturn(locale);
       res.status(422).send(templates.render('error.njk', {
         ...context, message, recovery, recoveryLabel: t.reviewFilters,
@@ -326,10 +326,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         return;
       }
       if (search && (error instanceof BroadSearch || error instanceof Error && 'code' in error && error.code === '57014')) {
-        if (search.type !== 'sign') return searchError(search.type === 'word' ? t.broadSearch : t.broadPattern);
-        const message = t.broadPattern;
-        res.status(422).send(templates.render('error.njk', { ...context, message }));
-        return;
+        return searchError(search.type === 'word' ? t.broadSearch : t.broadPattern);
       }
       return unavailable(context);
     }
