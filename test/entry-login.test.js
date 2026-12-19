@@ -19,7 +19,7 @@ const eid = '10000000-0000-4000-8000-000000000001';
 const entry = '/ar/collections/' + cid + '/entries/' + eid;
 const split = entry + '?from=search&q=Flower&mode=exact&layout=reader';
 const location = response => response.headers.get('location');
-let owner, provider, partner, localIssuer, base;
+let owner, ownerUrl, provider, partner, localIssuer, base;
 const start = (path = split, cookie = '', origin = base) => fetch(origin + '/auth/sign-in?returnTo=' + encodeURIComponent(path), {
   redirect: 'manual', headers: { cookie },
 });
@@ -27,7 +27,8 @@ const start = (path = split, cookie = '', origin = base) => fetch(origin + '/aut
 before(async t => {
   t.after(() => owner?.end());
   t.after(() => db?.end());
-  const { ownerUrl, webUrl } = await startDatabase(t);
+  const database = await startDatabase(t);
+  ownerUrl = database.ownerUrl;
   const migrate = () => execFileSync(process.execPath, ['dist/migrate.js'], { env: { DATABASE_URL: ownerUrl } });
   owner = new Client({ connectionString: ownerUrl });
   await owner.connect();
@@ -39,7 +40,7 @@ before(async t => {
   migrate();
   await grantWebAccess(owner);
   await owner.query('REVOKE ALL ON entries FROM health_probe; GRANT SELECT (id, entry_reference) ON entries TO health_probe');
-  const db = new Pool({ connectionString: webUrl });
+  const db = new Pool({ connectionString: database.webUrl });
   const listen = await httpsFixture(t);
   provider = await login(async (host, app) => {
     localIssuer = await listen(host, app);
@@ -489,9 +490,10 @@ test('a returned save keeps the localized hit and requires one explicit confirma
 test('an expired save at Login keeps the session and restarts without saving or reauthorizing', async t => {
   t.after(() => owner.query('DELETE FROM saved_entries'));
   const origin = await partner();
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60_000 });
   const flow = await authorize(await startSave(split, origin), '', origin);
   const pushes = provider.pushes.length;
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 301_000 });
+  t.mock.timers.tick(599_999);
   const reader = await finishSave(flow, origin);
   assert.equal(reader.path, split);
   const restart = await saveForm(reader);
@@ -504,11 +506,27 @@ test('an expired save at Login keeps the session and restarts without saving or 
   assert.equal((await submitSave(restart)).status, 403);
   assert.equal(provider.pushes.length, pushes);
   await saves(0);
+  t.mock.timers.tick(299_999);
   const fresh = await saveForm(reader);
   assert.equal(fresh.values.change, 'confirm');
-  assert.equal((await submitSave(fresh)).status, 303);
+  t.mock.timers.tick(1);
+  assert.equal(location(await submitSave(fresh)), split);
+  await saves(0);
+  const again = await saveForm(reader);
+  assert.equal(again.values.change, 'restart');
+  assert.equal(location(await submitSave(again)), split);
+  assert.equal((await submitSave(await saveForm(reader))).status, 303);
   await saves(1);
 });
+
+async function waitForSave(blocker) {
+  for (let count = 0; ; count++) {
+    const blocked = await blocker.query('SELECT FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))');
+    if (blocked.rowCount) break;
+    assert.ok(count < 150, 'Expected a pending account save');
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
 
 test('a pending save expiring during a blocked insert rolls back and its old form cannot confirm a restart', async t => {
   t.after(() => owner.query('DELETE FROM saved_entries'));
@@ -519,12 +537,7 @@ test('a pending save expiring during a blocked insert rolls back and its old for
   try {
     await owner.query('LOCK TABLE saved_entries IN SHARE MODE');
     response = submitSave(old);
-    for (let count = 0; ; count++) {
-      const blocked = await owner.query('SELECT FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))');
-      if (blocked.rowCount) break;
-      assert.ok(count < 150, 'Expected a pending account save');
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
+    await waitForSave(owner);
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 301_000 });
   } finally {
     await owner.query('ROLLBACK');
@@ -706,4 +719,95 @@ test('a returned save and cancellation both preserve the selected page of a filt
   }
   assert.match(await reader.read(back), /Rose 013/);
   await saves(0);
+});
+
+test('an existing account save can be removed from Saved while a returned save is pending', async t => {
+  t.after(() => owner.query('DELETE FROM saved_entries'));
+  const origin = await partner();
+  const returning = await returnSave(split, origin);
+  const stale = await saveForm(returning);
+  const other = await returnSave(entry, origin);
+  assert.equal((await submitSave(await saveForm(other))).status, 303);
+  const saved = '/ar/collections/' + cid + '?list=saved';
+  const remove = await saveForm(returning, saved);
+  assert.equal(remove.values.change, 'remove');
+  assert.equal((await submitSave(remove)).status, 303);
+  await saves(0);
+  assert.doesNotMatch(await returning.read(saved), /Flower/);
+  assert.equal((await submitSave(stale)).status, 403);
+  await saves(0);
+});
+
+test('a pending save uses the database deadline when the application clock lags', async t => {
+  const origin = await partner();
+  const reader = await returnSave(split, origin);
+  await owner.query(`UPDATE partner_sessions SET save_expires_at=clock_timestamp()
+    WHERE handle_digest=sha256(convert_to($1, 'UTF8'))`, [reader.cookie.split('=')[1]]);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() - 30_000 });
+  const expired = await saveForm(reader);
+  assert.equal(expired.values.change, 'restart');
+  await saves(0);
+});
+
+test('a pending save cannot cross its deadline waiting for the final session lock', async t => {
+  t.after(() => owner.query('DELETE FROM saved_entries'));
+  const status = new Client({ connectionString: ownerUrl });
+  await status.connect();
+  t.after(() => status.end());
+  const reader = await returnSave(split, await partner());
+  const form = await saveForm(reader);
+  let response;
+  await owner.query('BEGIN');
+  try {
+    await owner.query('LOCK TABLE saved_entries IN SHARE MODE');
+    response = submitSave(form);
+    await waitForSave(owner);
+    await status.query('BEGIN');
+    await status.query(`SELECT FROM partner_session_status WHERE session_id=(
+      SELECT id FROM partner_sessions WHERE handle_digest=sha256(convert_to($1, 'UTF8'))) FOR UPDATE`,
+      [reader.cookie.split('=')[1]]);
+    await owner.query('ROLLBACK');
+    await waitForSave(status);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 301_000 });
+  } finally {
+    await owner.query('ROLLBACK');
+    await status.query('ROLLBACK');
+  }
+  assert.equal(location(await response), split);
+  await saves(0);
+  assert.equal((await saveForm(reader)).values.change, 'restart');
+});
+
+test('a returned save can be confirmed just before the five-minute deadline', async t => {
+  t.after(() => owner.query('DELETE FROM saved_entries'));
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60_000 });
+  const reader = await returnSave(split, await partner());
+  t.mock.timers.tick(299_999);
+  const form = await saveForm(reader);
+  assert.equal(form.values.change, 'confirm');
+  assert.equal((await submitSave(form)).status, 303);
+  await saves(1);
+});
+
+test('a returned save on a matched position keeps focus on the hit and shows the saved status', async t => {
+  const browser = await interactiveReader(t);
+  t.after(() => owner.query('DELETE FROM saved_entries'));
+  const path = site + entry + '?from=search&type=symbol&q=100&layout=reader&hit=signtext-2';
+  for (const javaScriptEnabled of [false, true]) {
+    const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true });
+    page.setDefaultTimeout(4000);
+    await page.goto(path);
+    await page.getByRole('link', { name: 'تسجيل الدخول للحفظ' }).click();
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.getByRole('button', { name: 'Allow' }).click();
+    await page.waitForURL(path + '#signtext-2');
+    await page.getByRole('button', { name: 'حفظ في الحساب' }).click();
+    await page.getByRole('button', { name: 'إزالة من الحساب' }).waitFor();
+    assert.equal(page.url(), path + '#signtext-2');
+    assert.equal(await page.locator(':focus').getAttribute('id'), 'signtext-2');
+    assert.ok(await page.getByText('تم الحفظ في حسابك.', { exact: true }).isVisible());
+    await saves(1);
+    await page.close();
+    await owner.query('DELETE FROM saved_entries');
+  }
 });

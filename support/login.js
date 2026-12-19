@@ -226,7 +226,7 @@ export async function grantWebAccess(owner) {
     GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON partner_ended_sessions TO health_probe;
     GRANT SELECT, INSERT, UPDATE (closing_at, grant_cache) ON partner_session_status TO health_probe;
     GRANT SELECT, INSERT, UPDATE (locale) ON principals TO health_probe;
-    GRANT SELECT, INSERT, DELETE, UPDATE (recent_auth_time, additional_sids, last_activity, first_activity, refresh_ciphertext, access_token, access_expires_at,
-  save_entry, save_path, save_confirmation, save_expires_at) ON partner_sessions TO health_probe;
+    GRANT SELECT, INSERT, DELETE, UPDATE (recent_auth_time, additional_sids, last_activity, first_activity,
+      refresh_ciphertext, access_token, access_expires_at, save_entry, save_path, save_confirmation, save_expires_at) ON partner_sessions TO health_probe;
   `);
 }

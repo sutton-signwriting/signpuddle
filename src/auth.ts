@@ -2,7 +2,7 @@ import { destination, localized, resolveDestination, signedInDestination, sessio
 import { entryReference } from './entries.js';
 import { parseCookie } from 'cookie';
 import type { Sessions } from './sessions.js';
-import { AuthorizationRequired, digest, sessionName, type SessionStore } from './session-store.js';
+import { AuthorizationRequired, digest, saveWindow, sessionName, type SessionStore } from './session-store.js';
 import { exchange, recentAge, type Intent, type Login } from './login.js';
 import nunjucks from 'nunjucks';
 import { Router, urlencoded, type ErrorRequestHandler, type RequestHandler, type Response } from 'express';
@@ -144,10 +144,10 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     await db.query(`INSERT INTO auth_transactions
       (state_digest, browser_digest, issuer, client_id, redirect_uri, intent, nonce, verifier, return_path,
         session_id, initiator_digest, save_expires_at, expires_at)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, CASE WHEN $12 THEN $13::timestamptz + interval '5 minutes' END,
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, CASE WHEN $12 THEN $13::timestamptz + $14::interval END,
         $13::timestamptz + interval '10 minutes')`,
       [digest(state), digest(binding), login.issuer, login.clientId, login.callback, intent, nonce, verifier, target.path, sessionId,
-        initiator?.binding, save, started]);
+        initiator?.binding, save, started, saveWindow]);
     res.cookie(bindingName, binding, { ...cookie, maxAge: 600_000 }).redirect(303, url.href);
   }
   routes.get('/auth/callback', async (req, res) => {

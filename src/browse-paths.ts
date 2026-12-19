@@ -58,10 +58,12 @@ function unsafeReturnValue(key: string, data: string) {
   return /\p{Cc}/u.test(key === 'q' ? data.replaceAll('\t', '') : data);
 }
 
-export function signInLink(path: string) {
+export function signInLink(path: string): string;
+export function signInLink(path: string, task: 'save'): string | undefined;
+export function signInLink(path: string, task?: 'save') {
   const query = new URLSearchParams(path.split('?')[1]);
-  for (const [key, data] of query) if (unsafeReturnValue(key, data)) return '/auth/sign-in';
-  return '/auth/sign-in?returnTo=' + encodeURIComponent(path);
+  for (const [key, data] of query) if (unsafeReturnValue(key, data)) return task ? undefined : '/auth/sign-in';
+  return '/auth/sign-in?returnTo=' + encodeURIComponent(path) + (task ? '&task=' + task : '');
 }
 
 export const layouts = ['cards', 'reader', 'columns'] as const;

@@ -330,7 +330,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
           csrf: sessions?.csrfToken(req), media: media && await attachments(db, cid, eid, principal?.id),
           termLanguages: [...new Set(terms.map(item => item.label).filter(Boolean))],
           ...context, drafts, terms, cid, levels, signIn, root, entryUrl, bookmark,
-          signInToSave: registration?.isNexus && signIn?.includes('?') && signIn + '&task=save',
+          signInToSave: registration?.isNexus && offerSignIn && signInLink(destination, 'save'),
           destination: entryUrl(eid), switches: switches(),
           back: unselected ? localized(locale, unselected) : split && localized(locale, split.back) + '#' + (split.hit ?? 'card') + '-' + entry.id, hit: split?.hit,
         }));

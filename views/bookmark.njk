@@ -16,7 +16,7 @@
       {% else %}{{ t.removeVisit if saved else t.saveVisit }}{% endif %}
     </button>
     {% if signedIn and not pending %}
-    <span role="status">{{ t.accountSaved if saved else (t.accountUnsaved if previewButton else t.accountRemoved) }}</span>
+    <span role="status"{% if hit and saved %} class="saved-hit"{% endif %}>{{ t.accountSaved if saved else (t.accountUnsaved if previewButton else t.accountRemoved) }}</span>
     {% endif %}
   </form>
   {% endif %}

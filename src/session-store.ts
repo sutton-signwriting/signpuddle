@@ -36,10 +36,12 @@ export class SessionEnded extends Error {}
 export class ConfirmationRequired extends Error {}
 export class AuthorizationRequired extends Error {}
 export type Activity = 'user' | 'background' | 'poll';
+export const saveWindow = '5 minutes';
 export type PendingSave = { entry: string; path: string; expires: Date };
-export type Actor = { sessionId: string; id: string; pendingSave?: PendingSave & { confirmation: string } };
+export type SaveConfirmation = Pick<PendingSave, 'entry' | 'path'> & { confirmation: string; expired: boolean };
+export type Actor = { sessionId: string; id: string; pendingSave?: SaveConfirmation };
 
-type Session = { sessionId: string; locale: Locale; recent: boolean } & ({ id: string } | { id: undefined });
+type Session = { sessionId: string; locale: Locale; recent: boolean } & (Actor | { id: undefined });
 export type WriteCheck = 'ordinary' | 'site' | 'privileged';
 export type Authority = {
   mode: 'oidc' | 'local';

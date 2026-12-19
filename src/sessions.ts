@@ -155,7 +155,7 @@ export class Sessions extends SessionStore {
     const current = value && await this.liveSnapshot(value);
     const sessionId = current ? current.row.id : undefined;
     const actor = current && current.at < seconds(current.row.access_expires_at) ? current.row.principal_id : undefined;
-    return { actor, sessionId, binding: digest(JSON.stringify([value, sessionId, path, save])) };
+    return { actor, sessionId, binding: digest(JSON.stringify(save ? [value, sessionId, path, 'save'] : [value, sessionId, path])) };
   }
 
   async open(req: Request, authorization: Authorization, expires: Date, sessionId?: string, pending?: PendingSave) {
@@ -382,8 +382,9 @@ export class Sessions extends SessionStore {
     if (touch && beforeSave !== undefined && beforeSave < limit && at > seconds(row.last_activity)) {
       row.last_activity = new Date(at * 1000);
     }
-    await db.query(`UPDATE partner_sessions SET access_token=$2, access_expires_at=$3,
-      refresh_ciphertext=$4, first_activity=$5, last_activity=$6, additional_sids=$7, recent_auth_time=$8 WHERE id=$1`,
+    const { rows: [updated] } = await db.query(`UPDATE partner_sessions SET access_token=$2, access_expires_at=$3,
+      refresh_ciphertext=$4, first_activity=$5, last_activity=$6, additional_sids=$7, recent_auth_time=$8 WHERE id=$1
+      RETURNING save_expires_at <= clock_timestamp() AS save_expired`,
       [row.id, row.access_token, row.access_expires_at, row.refresh_ciphertext,
         row.first_activity, row.last_activity, row.additional_sids, row.recent_auth_time]);
     // Even if logout won, commit the successor so it can be revoked.
@@ -393,7 +394,8 @@ export class Sessions extends SessionStore {
     const confirmed = recent(row.recent_auth_time, checkedAt);
     if (authorization?.intent === 'step-up' && !confirmed) return;
     const pendingSave = row.save_entry && row.save_confirmation && row.save_path && row.save_expires_at
-      ? { entry: row.save_entry, confirmation: row.save_confirmation, path: row.save_path, expires: row.save_expires_at }
+      ? { entry: row.save_entry, confirmation: row.save_confirmation, path: row.save_path,
+          expired: updated.save_expired || Date.now() >= row.save_expires_at.getTime() }
       : undefined;
     return { ...session, id: row.principal_id, recent: confirmed, pendingSave };
   }
