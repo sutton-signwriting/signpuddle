@@ -1809,6 +1809,14 @@ test('Entry SignMaker keeps SWU on cancel and returns only the accepted sign wit
   assert.equal(await field.inputValue(), 'AS10011L520x520S10000490x490');
 });
 
+async function assertDialogFits(dialog, width, height, actions) {
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+  for (const name of actions) {
+    const box = await dialog.getByRole('button', { name, exact: true }).boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= height);
+  }
+}
+
 test('localized SignMaker previews an edited Entry seed and hands it to Customize privately', async t => {
   const edited = 'AS10011R520x520S10000490x490';
   for (const javaScriptEnabled of [false, true]) {
@@ -1830,11 +1838,7 @@ test('localized SignMaker previews an edited Entry seed and hands it to Customiz
           await launch.press('Enter');
           const dialog = page.getByRole('dialog');
           await dialog.locator('#lane').selectOption('R');
-          assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
-          for (const name of [cancel, accept]) {
-            const box = await dialog.getByRole('button', { name, exact: true }).boundingBox();
-            assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= height);
-          }
+          await assertDialogFits(dialog, width, height, [cancel, accept]);
           await editorButton(page)(accept);
           await dialog.waitFor({ state: 'hidden' });
           assert.ok(await launch.evaluate(el => el === document.activeElement));
@@ -1968,7 +1972,10 @@ test('Entry SignText cancels one sign or the entire passage and restores keyboar
   await page.locator('#lane').selectOption('R');
   await page.keyboard.press('Escape');
   assert.ok(await focused(editSign));
-  assert.equal(await dialog.getByRole('combobox', { name: 'Lane' }).inputValue(), 'L');
+  await dialog.locator('[data-accept]').press('Enter');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await field.inputValue(), original);
+  await launch.press('Enter');
   await editSign.press('Enter');
   await page.locator('#lane').selectOption('R');
   await page.locator('#maker [data-accept]').press('Enter');
@@ -2019,11 +2026,7 @@ for (const javaScriptEnabled of [false, true]) {
           await dialog.getByRole('combobox').first().focus();
           await dialog.getByRole('combobox').first().selectOption('M');
           assert.ok(await dialog.getByRole('combobox').first().evaluate(el => el === document.activeElement));
-          assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
-          for (const name of [cancel, accept]) {
-            const box = await dialog.getByRole('button', { name, exact: true }).boundingBox();
-            assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= height);
-          }
+          await assertDialogFits(dialog, width, height, [cancel, accept]);
           await editorButton(page)(accept);
           await dialog.waitFor({ state: 'hidden' });
           assert.ok(await launch.evaluate(el => el === document.activeElement));
@@ -2071,8 +2074,17 @@ test('SignText keeps nested insertion private and recovers the last draft after 
   assert.equal(await field.inputValue(), sign);
   assert.deepEqual(writes, []);
   await owner.query('UPDATE collections SET registered_level=1 WHERE legacy_sgn=42');
+  const autosave = Promise.withResolvers();
+  await page.route(origin + create, async route => {
+    const response = await route.fetch();
+    autosave.resolve(response);
+    await route.fulfill({ response });
+  }, { times: 1 });
   await button('Accept');
   await page.getByText(/Autosave stopped/).waitFor();
+  const rejected = await autosave.promise;
+  assert.equal(rejected.status(), 403);
+  assert.doesNotMatch(await rejected.text(), /S38800|L520/);
   assert.equal(await field.inputValue(), sign + ' S38800463x496');
   assert.equal(writes.length, 1);
   assert.equal(new URLSearchParams(writes[0]).get('action'), 'autosave');
@@ -2138,10 +2150,57 @@ test('SignText focuses failed sign reuse and clears feedback when the passage ch
   assert.ok(await error.evaluate(el => el === document.activeElement));
   await button('Punctuation');
   assert.ok(await error.isHidden());
+  assert.ok(await page.getByRole('button', { name: 'Move down' }).first().isEnabled());
   await button('Move up');
   assert.ok(await page.getByRole('combobox', { name: 'Punctuation' }).evaluate(el => el === document.activeElement));
   await button('Accept');
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   assert.equal(await field.inputValue(), 'S38700463x496 ' + sign);
   assert.equal(await page.locator('[name=sign]').inputValue(), 'unfinished');
+});
+
+test('delayed sign reuse keeps the nested sign visible and ignores a discarded passage', async t => {
+  const page = await browserPage(t, true);
+  await page.goto(origin + entry);
+  const field = page.locator('[name=signtext]');
+  const source = page.locator('[name=sign]');
+  await field.fill(sign);
+  const button = editorButton(page);
+  const reuseLater = async () => {
+    await page.getByRole('dialog').waitFor();
+    const pending = Promise.withResolvers();
+    await page.route('**/validate-fsw', pending.resolve, { times: 1 });
+    await button('Use current sign');
+    return pending.promise;
+  };
+  for (const input of [sign, 'unfinished']) {
+    await source.fill(input);
+    await button('SignText');
+    const route = await reuseLater();
+    await button('Cancel');
+    await button('SignText');
+    await page.getByRole('dialog').waitFor();
+    const response = page.waitForResponse(r => r.url().endsWith('/validate-fsw'));
+    await route.continue();
+    await response;
+    await page.getByRole('dialog').getByRole('heading').focus();
+    assert.ok(await page.getByText(/Invalid SignWriting/).isHidden());
+    await button('Accept');
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    assert.equal(await field.inputValue(), sign);
+  }
+  await source.fill(sign);
+  await button('SignText');
+  const route = await reuseLater();
+  await button('Edit');
+  await route.continue();
+  await page.locator('#passage select').nth(1).waitFor({ state: 'attached' });
+  await page.locator('#lane').selectOption('R');
+  await page.locator('#maker [data-accept]').click();
+  await page.locator('#maker').waitFor({ state: 'hidden' });
+  assert.ok(await page.getByRole('button', { name: 'Edit', exact: true }).first().evaluate(el => el === document.activeElement));
+  assert.equal(await page.getByRole('combobox', { name: 'Lane' }).first().inputValue(), 'R');
+  await button('Accept');
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  assert.equal(await field.inputValue(), 'R520x520S10000490x490 ' + sign);
 });

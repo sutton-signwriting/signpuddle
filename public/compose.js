@@ -224,51 +224,58 @@ function editPassage(value, accept) {
 
   const list = dialog.querySelector('ol');
   const error = dialog.querySelector('[role=alert]');
+
+  function tokenRow(token, index) {
+    const row = document.createElement('li');
+    row.className = 'actions';
+    const choice = document.createElement('select');
+    if (token.startsWith('S')) {
+      const symbol = document.createElement('fsw-symbol');
+      symbol.symbol = token.slice(0, 6);
+      choice.ariaLabel = dialog.dataset.punctuation;
+      options(choice, punctuation, symbol.symbol, key => {
+        error.textContent = '';
+        items[index] = key + token.slice(6);
+        symbol.symbol = key;
+      });
+      row.append(symbol, choice);
+    } else {
+      const image = document.createElement('fsw-sign');
+      image.sign = token;
+      const edit = document.createElement('button');
+      edit.textContent = dialog.dataset.edit;
+      const replace = value => {
+        error.textContent = '';
+        items[index] = value;
+        image.sign = value;
+        choice.value = fsw.parse.sign(value).box;
+      };
+      edit.onclick = () => editSign(items[index], replace);
+      choice.ariaLabel = dialog.dataset.lane;
+      options(choice, [...'BLMR'], fsw.parse.sign(token).box, box => {
+        replace(fsw.compose.sign({ ...fsw.parse.sign(items[index]), box }));
+      });
+      row.append(image, choice, edit);
+    }
+    order(row, items, index, render);
+    return row;
+  }
+
   function render(focusIndex) {
     error.textContent = '';
-    list.replaceChildren(...items.map((token, index) => {
-      const row = document.createElement('li');
-      row.className = 'actions';
-      const choice = document.createElement('select');
-      if (token.startsWith('S')) {
-        const symbol = document.createElement('fsw-symbol');
-        symbol.symbol = token.slice(0, 6);
-        choice.ariaLabel = dialog.dataset.punctuation;
-        options(choice, punctuation, symbol.symbol, key => {
-          error.textContent = '';
-          items[index] = key + token.slice(6);
-          symbol.symbol = key;
-        });
-        row.append(symbol, choice);
-      } else {
-        const image = document.createElement('fsw-sign');
-        image.sign = token;
-        const edit = document.createElement('button');
-        edit.textContent = dialog.dataset.edit;
-        const replace = value => {
-          error.textContent = '';
-          items[index] = value;
-          image.sign = value;
-          choice.value = fsw.parse.sign(value).box;
-        };
-        edit.onclick = () => editSign(items[index], replace);
-        choice.ariaLabel = dialog.dataset.lane;
-        options(choice, [...'BLMR'], fsw.parse.sign(token).box, box => {
-          replace(fsw.compose.sign({ ...fsw.parse.sign(items[index]), box }));
-        });
-        row.append(image, choice, edit);
-      }
-      order(row, items, index, render);
-      return row;
-    }));
+    list.replaceChildren(...items.map(tokenRow));
     if (focusIndex !== undefined) {
       (list.children[focusIndex]?.querySelector('select') ?? dialog.querySelector('#insert')).focus();
     }
   }
 
   function append(token) {
+    // A delayed reuse can finish while SignMaker still needs its original row.
+    const previous = list.lastElementChild;
+    if (previous) previous.querySelector('[data-down]').disabled = false;
+    error.textContent = '';
     items.push(token);
-    render();
+    list.append(tokenRow(token, items.length - 1));
   }
   dialog.querySelector('#insert').onclick = () => editSign('', append);
   dialog.querySelector('#punctuate').onclick = () => append('S38700463x496');
