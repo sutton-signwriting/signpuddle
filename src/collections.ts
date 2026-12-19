@@ -134,10 +134,12 @@ export async function findCollection(db: Pool, id: string, { page, selection, to
     const preferred = spoken ?? [locale, locale.split('-')[0]].find(tag => tags.has(tag));
     const preferredLanguages = preferred ? [...byTag.keys()].filter(key => byTag.get(key) === preferred) : [];
     const termOrder = 'CASE WHEN language=ANY($7::text[]) THEN 0 ELSE 1 END, ordinal';
-    const sortKey = sort === 'featured' ? 'e.updated_at' :
-      `(SELECT search_key FROM tagged WHERE entry_id=e.id ORDER BY ${termOrder} LIMIT 1) COLLATE "und-x-icu"`;
-    const cardOrder = sort === 'featured' ? 'sort_key DESC, id DESC'
-      : `sort_key ${sort === 'asc' ? 'ASC' : 'DESC'} NULLS LAST, id`;
+    const { sortKey, cardOrder } = sort === 'featured'
+      ? { sortKey: 'e.updated_at', cardOrder: 'sort_key DESC, id DESC' }
+      : {
+        sortKey: `(SELECT search_key FROM tagged WHERE entry_id=e.id ORDER BY ${termOrder} LIMIT 1) COLLATE "und-x-icu"`,
+        cardOrder: `sort_key ${sort === 'asc' ? 'ASC' : 'DESC'} NULLS LAST, id`,
+      };
     const { rows } = await client.query<Detail>(`
       ${entryScope(actor)}, matches AS NOT MATERIALIZED (
         SELECT e.id, e.sign, e.signtext, ${sortKey} AS sort_key

@@ -124,6 +124,7 @@ export default {
   invalid: 'Filtros inválidos',
   noCollections: 'Nenhuma coleção corresponde a estes filtros.',
   topic: 'Tema',
+  invalidTopic: 'Escreva o tema em uma linha sem tabulações, até 100 caracteres.',
   clearTopic: 'Limpar tema',
   sortBy: 'Ordenar por', featured: 'Destaques', asc: 'A–Z', desc: 'Z–A',
   spoken: 'Idioma dos termos',

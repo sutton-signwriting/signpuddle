@@ -36,7 +36,7 @@
   {{ discard(copy.id) }}
 </article>
 {% endfor %}
-{% if invalid %}<p role="alert" id="invalid-field">{{ t[invalid] }} · {{ t.invalidEntry }}</p>{% endif %}
+{% if invalid %}<p role="alert" id="invalid-field">{{ t[invalid] }} · {{ t.invalidTopic if invalid == 'topic' else t.invalidEntry }}</p>{% endif %}
 {% if images.length %}
 <article>
   <h2>{{ t.preview }}</h2>
@@ -55,7 +55,8 @@
   <input type="hidden" name="binding" value="{{ binding }}">
   <p class="full">{{ t.entryHelp }} {{ t.termHelp }}</p>
   <label class="full">{{ t.topic }}
-    <input type="text" name="topic" maxlength="{{ topicLimit }}" dir="auto" value="{{ payload.topic or '' }}">
+    <input type="text" name="topic" maxlength="{{ topicLimit }}" dir="auto" value="{{ payload.topic or '' }}"
+      {% if invalid == 'topic' %}autofocus aria-invalid="true" aria-describedby="invalid-field"{% endif %}>
   </label>
   {% for field, limit in limits %}
   <label class="full">{{ t[field] }}{% if field in ["sign", "signtext"] %} (FSW){% endif %}
@@ -64,7 +65,7 @@
   </label>
   {% endfor %}
   <p role="status" class="full" data-saved="{{ t.saved }}" data-unsaved="{{ t.unsaved }}"
-    data-saving="{{ t.saving }}" data-failed="{{ t.autosaveFailed }}">{{ t.saved if draft and not preview and not transfer else t.unsaved }}</p>
+    data-invalid-topic="{{ t.invalidTopic }}" data-saving="{{ t.saving }}" data-failed="{{ t.autosaveFailed }}">{{ t.saved if draft and not preview and not transfer else t.unsaved }}</p>
   <a id="resume" hidden target="_blank" rel="noopener" href="{{ path }}">{{ t.resume }}</a>
   {% if stale %}
   <button name="action" value="reconcile">{{ t.reconcile }}</button>

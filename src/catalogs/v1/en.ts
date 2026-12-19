@@ -124,6 +124,7 @@ export default {
   invalid: 'Invalid filters',
   noCollections: 'No Collections match these filters.',
   topic: 'Topic',
+  invalidTopic: 'Enter a topic on a single line without tabs, up to 100 characters.',
   clearTopic: 'Clear topic',
   sortBy: 'Sort by', featured: 'Featured', asc: 'A–Z', desc: 'Z–A',
   spoken: 'Term language',

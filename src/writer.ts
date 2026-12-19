@@ -7,7 +7,7 @@ import type { Pool } from 'pg';
 import { AdminError, type Withdraw } from './administration.js';
 import type { Challenge } from './auth.js';
 import { locales, uiContext } from './catalogs/v1/index.js';
-import { isUuid, topicLimit } from './collections.js';
+import { entryTopic, isUuid, topicLimit } from './collections.js';
 import { preflightCollection, writeCollection } from './write-auth.js';
 import { InvalidField, deleteEntry, publish, validateEntry } from './publication.js';
 import { render } from './render.js';
@@ -65,6 +65,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
     let autosave = false;
     let transfer = false;
     try {
+      let invalidTopic: string | undefined;
       let submission: { binding: Binding; action: string } | undefined;
       if (post) {
         if (!cid || req.get('origin') !== login.origin) return fail(403);
@@ -89,6 +90,15 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           autosave = body.action === 'autosave';
           if (!autosave && !['save', 'publish', 'preview', 'reconcile'].includes(body.action)) return fail(422);
           const payload = fields(body);
+          if (body.topic !== undefined) {
+            payload.topic = entryTopic(body.topic);
+            if (payload.topic === undefined) {
+              // Leave the binding usable for a corrected autosave. Ordinary forms
+              // use preview authorization and redisplay the invalid value only here.
+              if (autosave) return res.status(422).json({ invalid: 'topic' });
+              invalidTopic = body.topic.replaceAll('\0', '');
+            }
+          }
           const binding = await deposit(db, cid, eid, body.csrf, body.binding, payload);
           held = true;
           // The browser may have signed in again, even as another account.
@@ -124,7 +134,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         await selectVersion(sessions, actor, target, req.body);
         return res.redirect(303, req.body.action === 'discard' && !req.body.recovery ? cancel : path);
       }
-      const preview = submission?.action === 'preview';
+      const preview = submission?.action === 'preview' || invalidTopic !== undefined;
       let invalid: string | undefined;
       function checkFields(payload: Fields) {
         try { validateEntry(payload); } catch (error) {
@@ -151,7 +161,10 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         async commit({ db, item, prepared: { draft, entry, copy } }) {
           if (copy) {
             await db.query('DELETE FROM draft_recoveries WHERE id=$1', [copy.id]);
-            checkFields(copy.payload);
+            if (invalidTopic !== undefined) {
+              invalid = 'topic';
+              copy.payload.topic = invalidTopic;
+            } else checkFields(copy.payload);
           }
           const binding = await issueForm(db, target, csrf, entry?.revision ?? null, draft);
           const payload = copy?.payload ?? draft?.payload ?? fields(entry ?? {});

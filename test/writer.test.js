@@ -52,10 +52,10 @@ beforeEach(async () => {
   await owner.query('UPDATE collections SET registered_level=2 WHERE public_level=1');
 });
 
-async function browserPage(t, javaScriptEnabled = false) {
+async function browserPage(t, javaScriptEnabled = false, viewport) {
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const context = await browser.newContext({ ignoreHTTPSErrors: true, javaScriptEnabled });
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, javaScriptEnabled, viewport, hasTouch: viewport?.width < 1000 });
   const page = await context.newPage();
   page.setDefaultTimeout(4000);
   await page.goto(origin + collection);
@@ -815,5 +815,50 @@ test('writer sign-in links return to the canonical form and recheck current acce
     const resumed = await get(location(result), cookie);
     assert.equal(resumed.status, status);
     if (path === create) assert.ok((await resumed.text()).includes('action="' + path + '"'));
+  }
+});
+
+test('a writer can correct a pasted topic and publish retained fields across languages and screen sizes', async t => {
+  for (const javaScriptEnabled of [false, true]) {
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      const page = await browserPage(t, javaScriptEnabled, { width, height });
+      for (const [locale, label, publish, hint] of [
+        ['en', 'Topic', 'Publish', /single line/],
+        ['pt-BR', 'Tema', 'Publicar', /uma linha/],
+        ['ar', 'الموضوع', 'نشر', /سطر واحد/],
+      ]) {
+        const path = origin + collection.replace('/en/', '/' + locale + '/');
+        await page.goto(path + '/entries/new');
+        const topic = page.getByLabel(label, { exact: true });
+        const value = label + ' ' + width + ' ' + javaScriptEnabled;
+        await page.locator('[name=sign]').fill(sign);
+        await page.locator('[name=terms]').fill('Palmeira');
+        const submitted = page.waitForResponse(r => r.request().method() === 'POST' && r.url() === path + '/entries/new');
+        await topic.fill('Plants\u2028Trees');
+        const button = page.getByRole('button', { name: publish, exact: true });
+        if (!javaScriptEnabled) await button.press('Enter');
+        assert.equal((await submitted).status(), 422);
+        const message = page.getByRole(javaScriptEnabled ? 'status' : 'alert');
+        await message.filter({ hasText: hint }).waitFor();
+        assert.equal(await topic.inputValue(), 'Plants\u2028Trees');
+        assert.equal(await page.locator(':focus').getAttribute('name'), 'topic');
+        assert.equal(await page.locator('[name=terms]').inputValue(), 'Palmeira');
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await topic.fill(value);
+        if (javaScriptEnabled && width === 390) {
+          const saved = await page.waitForResponse(r => r.request().resourceType() === 'fetch' && r.url() === path + '/entries/new');
+          assert.equal(saved.status(), 200);
+        }
+        if (width < 1000) await button.tap();
+        else await button.press('Enter');
+        await page.waitForURL(/entries\/[a-f0-9-]{36}$/);
+        assert.ok(await page.getByText(value, { exact: true }).isVisible());
+        await page.goto(path + '?' + new URLSearchParams({ topic: value }));
+        assert.equal(await page.getByRole('combobox', { name: label, exact: true }).inputValue(), value);
+        assert.equal(await page.getByRole('listitem').count(), 1);
+        assert.match(await page.getByRole('listitem').innerText(), /Palmeira/);
+      }
+      await page.context().close();
+    }
   }
 });

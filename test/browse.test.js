@@ -854,9 +854,14 @@ test('page two keeps its selection through Cards, Reader, Columns, Split and Bac
   }
 });
 
-test('topic choices, counts, previews and pages cover only readable Entries of this Collection', async () => {
+async function publicDictionary(name) {
   const { rows: [book] } = await owner.query(`INSERT INTO collections(name,kind,icon,language,country,public_level,published)
-    VALUES ('Birds','dictionary','📘','ASL','US',1,true) RETURNING id`);
+    VALUES ($1,'dictionary','📘','ASL','US',1,true) RETURNING id`, [name]);
+  return book;
+}
+
+test('topic choices, counts, previews and pages cover only readable Entries of this Collection', async () => {
+  const book = await publicDictionary('Birds');
   const root = origin + '/en/collections/' + book.id;
   await owner.query(`INSERT INTO entries (collection_id, sign, topic, updated_at)
     SELECT $1, 'M520x520S10000490x490', CASE WHEN n=14 THEN 'Elsewhere' WHEN n<14 THEN 'Garden' END,
@@ -883,8 +888,7 @@ test('topic choices, counts, previews and pages cover only readable Entries of t
 });
 
 test('term order uses the first displayed spelling, stable ID ties and the same order to locate a selection', async () => {
-  const { rows: [book] } = await owner.query(`INSERT INTO collections(name,kind,icon,language,country,public_level,published)
-    VALUES ('Fruit','dictionary','📘','ASL','US',1,true) RETURNING id`);
+  const book = await publicDictionary('Fruit');
   const prefix = '60000000-0000-4000-8000-';
   const key = n => prefix + String(n).padStart(12, '0');
   await owner.query(`INSERT INTO entries(id,collection_id,sign,topic,updated_at)
@@ -916,8 +920,7 @@ test('term order uses the first displayed spelling, stable ID ties and the same 
 });
 
 test('readers filter, sort and clear a topic across layouts and languages with or without scripts', async t => {
-  const { rows: [book] } = await owner.query(`INSERT INTO collections(name,kind,icon,language,country,public_level,published)
-    VALUES ('Nature','dictionary','📘','ASL','US',1,true) RETURNING id`);
+  const book = await publicDictionary('Nature');
   const topic = 'Chá & ' + '森'.repeat(94);
   await owner.query(`WITH added AS (
     INSERT INTO entries(collection_id,sign,topic)

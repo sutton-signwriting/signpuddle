@@ -1,4 +1,3 @@
-import { entryTopic } from './collections.js';
 import { randomBytes } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { AdminError } from './administration.js';
@@ -20,10 +19,6 @@ export function fields(body: Partial<Fields>) {
     const value = body[key] ?? '';
     if (typeof value !== 'string' || value.includes('\0') || value.length > limits[key]) throw new AdminError(422);
     result[key] = value.replace(/\r\n?/g, '\n');
-  }
-  if (body.topic != null) {
-    result.topic = entryTopic(body.topic);
-    if (result.topic === undefined) throw new AdminError(422);
   }
   return result;
 }

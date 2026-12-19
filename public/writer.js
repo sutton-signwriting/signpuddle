@@ -15,6 +15,13 @@ async function save(version) {
     const data = new URLSearchParams(new FormData(editor));
     data.set('action', 'autosave');
     const response = await fetch(editor.getAttribute('action'), { method: 'POST', body: data, redirect: 'error' });
+    if (response.status === 422 && (await response.json()).invalid === 'topic') {
+      if (version === changes) {
+        editor.elements.topic.setAttribute('aria-invalid', 'true');
+        statusLine.textContent = labels.invalidTopic;
+      }
+      return;
+    }
     if (!response.ok) throw Error();
     const { binding, draft, revision } = await response.json();
     editor.elements.binding.value = binding;
@@ -40,7 +47,8 @@ function schedule() {
   timer = setTimeout(() => { saving = save(changes); }, 900);
 }
 
-editor.addEventListener('input', () => {
+editor.addEventListener('input', event => {
+  if (event.target === editor.elements.topic) editor.elements.topic.removeAttribute('aria-invalid');
   if (failed || submitting) return;
   changes++;
   statusLine.textContent = labels.unsaved;
