@@ -194,6 +194,29 @@ test('correcting a word to a phrase keeps fallback choices even when the phrase 
   ]);
 });
 
+test('correcting a gap to a repeated word preserves the choice at its unchanged position', async t => {
+  const page = await browserPage(t, false, false);
+  await review(page, 'Translate', 'missing flower');
+  await page.getByRole('combobox', { name: 'flower', exact: true }).selectOption(other);
+  await page.locator('[name=text]').fill('flower flower');
+  await button(page, 'Translate').click();
+  await button(page, 'Open in SignText').click();
+  assert.equal(await page.locator('textarea[name=value]').inputValue(), signs[flower] + ' ' + signs[other]);
+});
+
+test('deleting an unmapped grapheme keeps the selected alphabet variant attached to its letter', async t => {
+  const page = await browserPage(t, false, false);
+  await review(page, 'Translate', '?Ab');
+  await page.locator('[name=alphabet]').selectOption(source);
+  await button(page, 'Translate').click();
+  assert.match(await page.getByRole('alert').innerText(), /Unmapped character/);
+  await page.getByRole('combobox', { name: 'A', exact: true }).selectOption(flower);
+  await page.locator('[name=text]').fill('Ab');
+  await button(page, 'Translate').click();
+  await button(page, 'Open in SignText').click();
+  assert.equal(await page.locator('textarea[name=value]').inputValue(), signs[flower] + ' ' + signs[phrase]);
+});
+
 test('identical terms expose the ordered signs and their source Entries before a choice is made', async t => {
   const page = await browserPage(t, false, false);
   await owner.query('DELETE FROM terms WHERE entry_id=$1 AND ordinal=1', [flower]);

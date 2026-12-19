@@ -6,7 +6,7 @@ import { digest } from './session-store.js';
 import { canonical } from './signwriting.js';
 
 type Form = Record<string, string>;
-const choiceField = /^choice(\d{1,2})(_\d{1,2})?$/;
+const choiceField = /^choice\d{1,2}(_\d{1,2})?$/;
 type Source = { id: string; name: string; kind: string; alphabet: boolean };
 type TranslationForm = {
   text: string; dictionaries: Source[]; alphabets: Source[]; dictionary: string; alphabet: string; tool: string; spell: boolean;
@@ -73,15 +73,12 @@ function wordsIn(text: string): string[] {
   return text.match(/[^\s\u0085]+/gu) ?? [];
 }
 
-// Align unchanged source words before phrase grouping, including repeated words.
-// The previous text only helps redisplay a review. Handoffs always use the
-// current fields and current matches. Both sequences are bounded to 64 words.
-function correctedChoices(form: Form, words: string[]) {
-  const before = wordsIn(form.previous ?? '').map(normalizedLookupKey);
-  if (!before.length || before.length > 64) return form;
-  const after = words.map(normalizedLookupKey);
-  // Longest common subsequence of the two inputs.
-  const lengths = Array.from({ length: before.length + 1 }, () => new Uint8Array(after.length + 1));
+// Preserve the longest common subsequence. Prefer a replacement over
+// shifting a repeated word or letter when both keep as many matches.
+function align(original: string[], edited: string[]) {
+  const before = original.map(normalizedLookupKey);
+  const after = edited.map(normalizedLookupKey);
+  const lengths = Array.from({ length: before.length + 1 }, () => new Uint16Array(after.length + 1));
   for (let i = before.length - 1; i >= 0; i--) {
     for (let j = after.length - 1; j >= 0; j--) {
       lengths[i][j] = before[i] === after[j] ? lengths[i + 1][j + 1] + 1
@@ -90,17 +87,35 @@ function correctedChoices(form: Form, words: string[]) {
   }
   const positions = new Map<number, number>();
   for (let i = 0, j = 0; i < before.length && j < after.length;) {
-    if (before[i] === after[j]) positions.set(i++, j++);
+    if (before[i] === after[j] || lengths[i][j] === lengths[i + 1][j + 1]) positions.set(i++, j++);
     else if (lengths[i + 1][j] >= lengths[i][j + 1]) i++;
     else j++;
   }
+  return positions;
+}
+
+// Previous text is only a hint for redisplay. A handoff uses current fields
+// and live matches. Bound both inputs before aligning words and graphemes.
+function correctedChoices(form: Form, words: string[]) {
+  const previous = form.previous?.replace(/\r\n?/g, '\n');
+  if (!previous || previous.length > 512 || previous === form.text) return form;
+  const original = wordsIn(previous);
+  if (original.length > 64) return form;
   const choices: Form = {};
-  for (const [field, id] of Object.entries(form)) {
-    const parts = choiceField.exec(field);
-    if (!parts) continue;
-    const position = positions.get(Number(parts[1]));
-    if (position !== undefined) choices['choice' + position + (parts[2] ?? '')] = id;
-    else if (parts[2] && before.length === after.length) choices[field] ??= id;
+  for (const [from, to] of align(original, words)) {
+    const field = 'choice' + from;
+    const target = 'choice' + to;
+    if (form[field]) {
+      if (normalizedLookupKey(original[from]) === normalizedLookupKey(words[to])) choices[target] = form[field];
+      continue;
+    }
+    const before = characters(original[from]);
+    const after = characters(words[to]);
+    for (const [i, j] of align(before, after)) {
+      if (normalizedLookupKey(before[i]) === normalizedLookupKey(after[j])) {
+        choices[target + '_' + j] = form[field + '_' + i];
+      }
+    }
   }
   return choices;
 }
