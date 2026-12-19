@@ -54,6 +54,11 @@ export default {
   variants: 'أشكال مطابقة',
   locations: 'المواقع',
 
+  symbolExample: 'جرّب قاعدة ISWA مثل',
+  wildcardExample: 'أي تعبئة ودوران',
+  rangeExample: 'نطاق القواعد',
+  sequenceExample: 'التسلسل بالترتيب',
+  varianceExample: 'الموضع ضمن 5 وحدات',
   querySearch: 'البحث باستعلام FSW',
   symbolSearch: 'البحث بالرمز',
   base: 'قاعدة ISWA',
@@ -70,6 +75,8 @@ export default {
   spatial: 'الموضع',
   sequence: 'التسلسل',
   any: 'الكل',
+  invalidSymbol: 'تحقق من قاعدة ISWA والتعبئة والدوران والجزء والصفحة. اختر الكل لتضمين جميع الأشكال.',
+  invalidQuery: 'استخدم استعلام FSW كاملًا برموز صالحة وبحد أقصى 16 عنصرًا وإحداثيات من 250 إلى 749 وتفاوت لا يتجاوز 250. تحقق من رقم الصفحة.',
   invalidSearch: 'تحقق من بحث SignWriting والصفحة.',
 
   invalidWord: 'أدخل كلمة لا تتجاوز 256 حرفًا وتحقق من نوع المطابقة والصفحة.',

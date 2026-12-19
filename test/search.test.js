@@ -171,6 +171,7 @@ test('indexed FSW queries agree with a per-sign scan of passages', async () => {
     'AS10000S10011M550x550S10000490x490 M550x550S10011490x490',
     'AS10011S10000M550x550S10000495x495S10011490x490 S38700463x496 M550x550S10000496x490',
     'M550x550S10011490x490 M550x550S10000485x485',
+    'AS15a10M550x550S10000490x490 M550x550S15a10490x490',
   ];
   const ids = [];
   for (const signtext of passages) {
@@ -179,11 +180,14 @@ test('indexed FSW queries agree with a per-sign scan of passages', async () => {
       [signtext]);
     ids.push(entry.id);
   }
-  for (const q of ['QS10000S10011', 'QAS10000S10011T', 'QAS10011TS100uu', 'QR100t105',
-    'QS100uu490x490V5', 'QS10000490x490V0', 'QS100u1', 'QS10000oS10011', 'QT']) {
+  const queries = ['QS15auu', 'QS15auuS10000', 'QAS15auuT', 'QS10000S10011', 'QAS10000S10011T', 'QAS10011TS100uu', 'QR100t105',
+    'QS100uu490x490V5', 'QS10000490x490V0', 'QS100u1', 'QS10000oS10011', 'QT'];
+  const cases = queries.map(q => ['type=query&q=' + q, q]);
+  cases.push(['type=symbol&q=15a', 'QS15auu'], ['type=symbol&q=15a&part=sequence', 'QAS15auuT']);
+  for (const [params, q] of cases) {
     const expected = passages.flatMap((passage, i) => passage.split(' ').flatMap((sign, n) =>
       fswquery.results(q, sign).length ? [ids[i] + '#signtext-' + (n + 1)] : []));
-    const response = await fetch(origin + ocean + '/search?type=query&q=' + q);
+    const response = await fetch(origin + ocean + '/search?' + params);
     assert.equal(response.status, 200, q);
     const html = await response.text();
     assert.deepEqual([...html.matchAll(/entries\/([\da-f-]+)\?[^"]+(#signtext-\d+)/g)].map(m => m[1] + m[2]), expected.sort(), q);
@@ -223,7 +227,8 @@ test('sign equality and derived queries keep selected options and position links
 
 test('malformed, partial and excessive searches are rejected', async () => {
   const path = origin + collection + '/search?';
-  for (const query of ['type=query&q=QS10000junk', 'type=query&q=QS10000%0A', 'type=query&q=Q',
+  for (const query of ['type=query&q=QS3ffuu', 'type=query&q=QS10000junk', 'type=query&q=QS10000%0A', 'type=query&q=Q',
+    'type=query&q=QAS38b5fT', 'type=query&q=QR15at3ff', 'type=query&q=QS15auu249x490',
     'type=query&q=QR300t100', 'type=query&q=QS100uu490x490V999', 'type=query&q=QS00000oS10000',
     'type=query&q=Q' + 'S100uu'.repeat(17), 'type=query&q=QS10000&q=QS10011',
     'type=sign&q=M520x520S10000490x490xyz', 'type=symbol&q=100&fill=6',
@@ -327,7 +332,9 @@ test('a broad sign query asks for a narrower pattern without returning partial r
   t.after(() => owner.query('DELETE FROM entries WHERE id=ANY($1)', [rows.map(row => row.id)]));
   const response = await fetch(origin + collection + '/search?type=query&q=QS10011');
   assert.equal(response.status, 422);
-  assert.match(await response.text(), /more specific pattern/);
+  const feedback = await response.text();
+  assert.match(feedback, /more specific pattern/);
+  assert.ok(!rows.some(row => feedback.includes(row.id)));
 });
 
 async function frequencyBrowser(t) {
@@ -551,6 +558,106 @@ test('localized prefix searches return to page two through Split and browser Bac
         assert.ok(await word.evaluate(el => el === document.activeElement));
         await feedback.getByRole('link').last().click();
         assert.equal(page.url(), path);
+      }
+      await page.close();
+    }
+  }
+});
+
+test('inline Symbol and Query return to the late passage hit in localized results', async t => {
+  const late = 'M550x550S10000490x490 '.repeat(63) + 'M550x550S15a10490x490';
+  const { rows } = await owner.query(`WITH added AS (
+    INSERT INTO entries(collection_id, topic, sign, signtext)
+    SELECT $1, CASE WHEN n <= 13 THEN 'Tea' END, 'AS15a10M550x550S10000490x490', $2
+    FROM generate_series(1,14) n RETURNING id, topic
+  ) INSERT INTO terms(entry_id,ordinal,term,language)
+    SELECT id,1,CASE WHEN topic IS NULL THEN 'Other' ELSE 'Tea ' || chr(64+row_number() OVER (PARTITION BY topic)::int) END,'pt'
+    FROM added RETURNING entry_id`, [collection.split('/').pop(), late]);
+  t.after(() => owner.query('DELETE FROM entries WHERE id=ANY($1)', [rows.map(row => row.entry_id)]));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  let client = 130;
+  for (const javaScriptEnabled of [false, true]) {
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      const page = await browser.newPage({ javaScriptEnabled, viewport: { width, height }, hasTouch: width < 1000,
+        extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.' + client++ } });
+      page.setDefaultTimeout(4000);
+      const filters = { spoken: 'pt', topic: 'Tea', sort: 'desc' };
+      await page.goto(origin + collection + '?' + new URLSearchParams(filters));
+      for (const type of ['symbol', 'query']) {
+        await page.locator('nav a[href*="type=' + type + '"]').first().click();
+        const input = page.getByRole('textbox');
+        const criteria = type === 'symbol' ? { type, q: '15a', fill: '1', rotation: '0', part: 'any' }
+          : { type, q: 'QS15auu' };
+        assert.match(await input.evaluate(el => el.ariaDescribedByElements[0].innerText), /15a/);
+        await input.fill(criteria.q);
+        if (type === 'symbol') {
+          for (const name of ['fill', 'rotation', 'part']) await page.locator('[name=' + name + ']').selectOption(criteria[name]);
+        }
+        await input.press('Enter');
+        await page.getByRole('button', { name: 'Filter', exact: true }).click();
+        await page.locator('[rel=next]').click();
+        const hit = page.locator('li a[href$="#signtext-64"]');
+        for (const [index, locale] of [[1, 'pt-BR'], [2, 'ar'], [0, 'en']]) {
+          await page.locator('[hreflang="' + locale + '"]').click();
+          await page.locator('.layouts a').nth(index).click();
+          const check = async () => {
+            const url = new URL(page.url());
+            assert.ok(url.pathname.startsWith('/' + locale + '/'));
+            for (const [key, value] of Object.entries({ ...filters, ...criteria, page: '2' })) {
+              assert.equal(url.searchParams.get(key), value, key);
+            }
+            assert.equal(url.searchParams.get('layout') ?? 'cards', ['cards', 'reader', 'columns'][index]);
+            if (index !== 1) assert.equal(url.searchParams.get('hit'), 'signtext-64');
+            assert.equal((await page.locator('li a.open').innerText()).trim(), 'Tea A');
+            assert.equal(await page.locator('li a[href$="#sign-1"]').count(), type === 'symbol' ? 1 : 0);
+            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+          };
+          await check();
+          await hit.press('Enter');
+          await page.waitForURL(/#signtext-64$/);
+          assert.equal(await page.locator(':focus').textContent(), 'M550x550S15a10490x490');
+          await page.goBack();
+          await check();
+          await hit.click();
+          await page.locator('[rel=up]').click();
+          await check();
+          assert.equal(new URL(page.url()).hash, '#' + await hit.getAttribute('id'));
+          assert.ok(await hit.evaluate(el => el === document.activeElement));
+        }
+      }
+      await page.close();
+    }
+  }
+});
+
+test('localized Symbol and Query forms distinguish correction from empty results', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  let client = 150;
+  for (const javaScriptEnabled of [false, true]) {
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      const page = await browser.newPage({ javaScriptEnabled, viewport: { width, height }, hasTouch: width < 1000,
+        extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.' + client++ } });
+      page.setDefaultTimeout(3000);
+      for (const locale of ['pt-BR', 'ar', 'en']) {
+        const path = origin + '/' + locale + collection.slice(3);
+        for (const [type, invalid, empty] of [['symbol', '3ff', '15a'], ['query', 'QS15auu!', 'QS15auu']]) {
+          const response = await page.goto(path + '/search?type=' + type + '&q=' + invalid);
+          assert.equal(response.status(), 422);
+          const input = page.getByRole('textbox');
+          assert.ok(await page.getByRole('alert').isVisible());
+          assert.equal(await input.inputValue(), invalid);
+          assert.ok(await input.evaluate(el => el === document.activeElement));
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+          await input.fill(empty);
+          await input.press('Enter');
+          const feedback = page.getByRole('status');
+          await feedback.getByRole('link').first().click();
+          assert.ok(await input.evaluate(el => el === document.activeElement));
+          await feedback.getByRole('link').last().click();
+          assert.equal(page.url(), path);
+        }
       }
       await page.close();
     }

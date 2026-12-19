@@ -247,5 +247,5 @@ nav.layouts { gap: .25rem; margin-top: 1rem; padding: .25rem; border: 0; backgro
 nav.modes { gap: .5rem; border: 0; margin-block: 1rem .5rem; }
 .modes a { display: flex; align-items: center; min-height: 44px; padding-inline: .75rem; border-radius: .75rem; }
 .modes a[aria-current] { color: white; background: var(--accent); text-decoration: none; }
-#word-example { flex-basis: 100%; }
-.filters label:has(#word) { flex-grow: 3; }
+#search-example { overflow-wrap: anywhere; }
+.filters label:has(#word, #query) { flex-grow: 3; }

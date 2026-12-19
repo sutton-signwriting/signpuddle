@@ -190,12 +190,15 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
   const state = frequencyQuery(params, search.submitted);
   const reading = readingOptions(params);
   const { topic, sort, invalid: invalidFilters } = collectionFilters(params);
-  const unsupportedFilters = (params.topic !== undefined || params.sort !== undefined)
-    && (search.type !== 'word' || !search.submitted);
+  const inlinePattern = search.type === 'symbol' || search.type === 'query';
+  const unsupportedFilters = !inlinePattern && (
+    (!!reading.spoken && !search.submitted) ||
+    ((params.topic !== undefined || params.sort !== undefined) && (search.type === 'sign' || !search.submitted))
+  );
   const hit = matchAnchor(params.hit);
   const invalidHit = params.hit !== undefined && (!hit || !reading.selection || search.type === 'word');
   const invalidSelection = !!reading.selection && (!search.submitted || (!!state.level && !state.focus));
-  const invalid = invalidFilters || unsupportedFilters || reading.invalid || (!!reading.spoken && !search.submitted) || invalidSelection || invalidHit
+  const invalid = invalidFilters || unsupportedFilters || reading.invalid || invalidSelection || invalidHit
     || unexpected || paging.invalid || search.invalid || state.invalid;
   const { level, focus, returnPage } = state;
   // Switching the form back to exact can still submit checked structural options.
@@ -229,7 +232,7 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
   };
   const query = (page = paging.page, entry = page === paging.page ? reading.selection : undefined, layout = reading.layout) =>
     link(page, level, focus && selection(focus.part, focus.key), layout, entry);
-  return { ...search, ...reading, topic, sort, frequency, query, hit, invalid, ignored };
+  return { ...search, ...reading, criteria: Object.fromEntries(criteria), topic, sort, frequency, query, hit, invalid, ignored };
 }
 
 export const signText = { name: 'signtext', title: 'SignText', kind: 'editor', field: 'signtext' } as const;

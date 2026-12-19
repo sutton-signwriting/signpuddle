@@ -1,8 +1,8 @@
-import { frequencyPage, type Frequency } from './frequency.js';
-import { type SearchItem, searchItems, pageSize, searchSnapshot } from './search-db.js';
+import { searchRank, searchResults, type SearchOptions } from './search-results.js';
+import { searchSnapshot } from './search-db.js';
 import type { Pool } from 'pg';
 import { caseFold } from 'unicode-case-folding';
-import { entryScope, isUuid, selectedTermKey, termChoices, termPriority, topicChoices, type Sort } from './collections.js';
+import { entryScope, isUuid, termChoices } from './collections.js';
 
 const modes = ['exact', 'prefix', 'contains'] as const;
 type WordSearch = { key: string; mode: typeof modes[number] };
@@ -17,12 +17,7 @@ export function wordQuery(params: Record<string, unknown>) {
   return { type: 'word' as const, submitted: !!key, q, key, mode, modes, invalid };
 }
 
-type WordItem = SearchItem & { translation: string | null };
-type Result = { name: string; total: number; items: WordItem[]; topics: string[] };
-
-type WordOptions = WordSearch & { frequency: Frequency; topic?: string; sort: Sort; spoken?: string };
-
-export async function searchWords(db: Pool, cid: string, search: WordOptions, page: number,
+export async function searchWords(db: Pool, cid: string, search: WordSearch & SearchOptions, page: number,
   locale: string, actor?: string) {
   if (!isUuid(cid)) return;
   return searchSnapshot(db, async client => {
@@ -33,9 +28,7 @@ export async function searchWords(db: Pool, cid: string, search: WordOptions, pa
     const predicate = search.mode === 'exact' ? 'search_key=$3' : "search_key LIKE $5 ESCAPE '!'";
     if (search.mode !== 'exact') values.push(pattern);
     const languages = '$' + values.push(preferredLanguages);
-    const priority = termPriority(languages);
-    const rank = search.sort === 'featured' ? 'best' :
-      `row_number() OVER (ORDER BY ${selectedTermKey(priority)} ${search.sort === 'asc' ? 'ASC' : 'DESC'}, e.id)`;
+    const rank = searchRank(search.sort, languages, 'best');
     const sql = `
       ${entryScope(actor)}, spellings AS (
         SELECT entry_id, term, min(ordinal) AS ordinal,
@@ -51,16 +44,7 @@ export async function searchWords(db: Pool, cid: string, search: WordOptions, pa
         WHERE e.collection_id=$2 AND ($4::text IS NULL OR e.topic=$4)
       )
     `;
-    if (search.frequency.level) {
-      const result = await frequencyPage(client, sql, values, search.frequency, page, actor);
-      return result && { ...result, tags, preferred };
-    }
-    const { rows: [result] } = await client.query<Result>(sql + `
-      SELECT name, (SELECT count(*)::int FROM matches) AS total, ${topicChoices} AS topics,
-        ARRAY(SELECT row_to_json(item) FROM (
-          ${searchItems('matches', '$' + (values.length + 1), languages)}
-        ) item) AS items FROM visible WHERE id=$2
-    `, [...values, (page - 1) * pageSize]);
-    if (result) return { ...result, tags, preferred, hasNext: page * pageSize < result.total };
+    const result = await searchResults(client, sql, values, languages, search.frequency, page, actor);
+    return result && { ...result, tags, preferred };
   });
 }

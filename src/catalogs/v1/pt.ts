@@ -54,6 +54,11 @@ export default {
   variants: 'Variantes exatas',
   locations: 'Localizações',
 
+  symbolExample: 'Experimente uma base ISWA como',
+  wildcardExample: 'Qualquer preenchimento e rotação',
+  rangeExample: 'Intervalo de bases',
+  sequenceExample: 'Sequência em ordem',
+  varianceExample: 'Posição com tolerância de 5 unidades',
   querySearch: 'Pesquisar por consulta FSW',
   symbolSearch: 'Pesquisar por símbolo',
   base: 'Base ISWA',
@@ -70,6 +75,8 @@ export default {
   spatial: 'Espacial',
   sequence: 'Sequência',
   any: 'Qualquer',
+  invalidSymbol: 'Confira a base ISWA, o preenchimento, a rotação, a parte e a página. Para incluir todas as variantes, deixe as opções em aberto.',
+  invalidQuery: 'Use uma consulta FSW completa com símbolos válidos, até 16 itens, coordenadas de 250 a 749 e tolerância de até 250. Confira a página.',
   invalidSearch: 'Verifique a pesquisa SignWriting e a página.',
 
   invalidWord: 'Insira uma palavra de até 256 caracteres e verifique o tipo de correspondência e a página.',

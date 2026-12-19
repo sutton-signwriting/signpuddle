@@ -113,18 +113,23 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       else search.q = transfer.fsw;
     }
     const root = localized(locale, browse.root);
-    function wordError(message: string) {
+    function modeLink(type: 'word' | 'sign' | 'symbol' | 'query') {
+      if (type === 'word' || type === 'sign') return searchForm(root, type);
+      const { layout, spoken, topic, sort } = browse;
+      return searchPage(cid!, { type, layout, spoken, topic, sort }, locale).path();
+    }
+    function searchError(message: string) {
       res.status(422).send(templates.render('search.njk', {
-        ...context, root, search, message, layout: browse.layout, spoken: browse.spoken,
+        ...context, modeLink, root, search, message, layout: browse.layout, spoken: browse.spoken,
         topic: browse.topic, sort: browse.sort,
       }));
     }
     const { switch: languageSwitch, ...options } = req.query;
     const split = cid && eid && options.from !== undefined ? splitContext(cid, eid, options) : undefined;
     if (search?.invalid || invalid || (eid && req.query.from !== undefined && !split)) {
-      const message = !search ? t.invalid : search.frequency.invalid ? t.invalidFrequency
-        : search.type === 'word' ? t.invalidWord : t.invalidSearch;
-      if (search?.type === 'word') return wordError(message);
+      const hints = { word: t.invalidWord, symbol: t.invalidSymbol, query: t.invalidQuery, sign: t.invalidSearch };
+      const message = !search ? t.invalid : search.frequency.invalid ? t.invalidFrequency : hints[search.type];
+      if (search && search.type !== 'sign') return searchError(message);
       const recovery = cid && !eid && !search && !req.params.tool
         ? localized(locale, browse.path()) : directoryReturn(locale);
       res.status(422).send(templates.render('error.njk', {
@@ -154,8 +159,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       const names = new Intl.DisplayNames(locale, { type: 'language' });
       const { tags = new Set<string>(), preferred } = detail ?? {};
       const params = { spoken: browse.spoken, layout: browse.layout, sort: browse.sort };
-      const clearTopic = search?.type === 'word'
-        ? searchPage(cid!, { ...params, q: search.q, mode: search.mode }, locale).path()
+      const clearTopic = search
+        ? searchPage(cid!, { ...params, ...search.criteria }, locale).path()
         : localized(locale, browsePage({ cid, params }).path());
       return {
         ...params, preferred, topic: browse.topic, sorts, clearTopic: browse.topic && clearTopic,
@@ -259,15 +264,15 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       if (cid && search) {
         const result = search.type === 'word'
           ? await searchWords(db, cid, search, page, locale, principal?.id)
-          : await searchSigns(db, cid, search, page, principal?.id);
+          : await searchSigns(db, cid, search, page, locale, principal?.id);
         if (!result) return missing();
         const selected = result.items?.find(row => row.id === browse.selection);
         if (browse.selection && !selected) return missing(t.noEntry);
         if (search.hit && (!selected ||
           !selected.positions?.some(pos => pos.field + '-' + pos.position === search.hit))) return missing(t.noEntry);
-        const filters = resultFilters('tags' in result ? result : undefined);
+        const filters = resultFilters(result);
         // Alphabetical order depends on the effective term language, even when it came from the UI.
-        const links = search.type === 'word' && search.sort !== 'featured' && !search.spoken
+        const links = search.sort !== 'featured' && !search.spoken
           ? searchPage(cid, { ...req.query, spoken: filters.preferred ?? locale }, locale) : search;
         const preferred = filters.preferred;
         const languageName = preferred && new Intl.DisplayNames(locale, { type: 'language' }).of(preferred);
@@ -281,7 +286,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         });
         res.send(templates.render('search.njk', {
           ...reading(cards ?? [], links), cards, ...filters,
-          ...context, search: links, result, root, entryUrl, signIn: signInFor(links.path()), switches: switches(links.path()),
+          ...context, modeLink, search: links, result, root, entryUrl, signIn: signInFor(links.path()), switches: switches(links.path()),
           firstPage: links.path(1),
           previous: page > 1 && result.total ? links.path(page - 1) : null,
           next: result.hasNext ? links.path(page + 1) : null,
@@ -321,7 +326,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         return;
       }
       if (search && (error instanceof BroadSearch || error instanceof Error && 'code' in error && error.code === '57014')) {
-        if (search.type === 'word') return wordError(t.broadSearch);
+        if (search.type !== 'sign') return searchError(search.type === 'word' ? t.broadSearch : t.broadPattern);
         const message = t.broadPattern;
         res.status(422).send(templates.render('error.njk', { ...context, message }));
         return;
@@ -351,7 +356,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       })),
     }));
     res.send(templates.render('browse.njk', {
-      search: cid && searchPage(cid, {}),
+      modeLink, search: cid && searchPage(cid, {}),
       ...context,
       signIn, switches: switches(),
       choices: detail?.choices.map(choice => ({

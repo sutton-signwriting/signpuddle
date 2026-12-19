@@ -298,13 +298,15 @@ test('Collection topics and sorting survive paging, language switches, Split and
   }
 });
 
-test('only submitted word searches accept topic and ordering on results and Split returns', () => {
+test('Word, Symbol and Query searches accept topic and ordering on results and Split returns', () => {
   const options = 'q=tea&mode=prefix&spoken=pt&topic=Tea+%26+coffee&sort=asc&page=2&layout=columns';
-  for (const path of [search + '?' + options, entry + '?from=search&' + options]) {
-    assert.equal(navigation.destination(path).path, path);
+  for (const query of [options, 'type=symbol&q=100&sort=asc', 'type=query&q=QS100uu&topic=Tea']) {
+    for (const path of [search + '?' + query, entry + '?from=search&' + query]) {
+      assert.equal(navigation.destination(path).path, path);
+    }
   }
   for (const query of ['sort=asc', 'topic=Tea', 'q=tea&topic=A&topic=B', 'q=tea&sort=featured&sort=asc',
-    'q=tea&topic=%0A', 'q=tea&sort=wrong', 'type=symbol&q=100&sort=asc', 'type=query&q=QS100uu&topic=Tea']) {
+    'q=tea&topic=%0A', 'q=tea&sort=wrong', 'type=symbol&q=100&sort=bad', 'type=query&q=QS100uu&topic=A&topic=B']) {
     for (const path of [search + '?' + query, entry + '?from=search&' + query]) {
       assert.equal(navigation.destination(path), undefined, path);
     }

@@ -1,14 +1,13 @@
-{% macro wordCriteria() %}
-    {% if search.submitted %}
-    <input type="hidden" name="q" value="{{ search.q }}">
-    <input type="hidden" name="mode" value="{{ search.mode }}">
-    {% endif %}
+{% macro searchCriteria() %}
+    {% for key, value in search.criteria %}
+    <input type="hidden" name="{{ key }}" value="{{ value }}">
+    {% endfor %}
 {% endmacro %}
   <div class="card-heading">
   <h2>{{ t.entries }} ({{ entryCount }})</h2>
   {% if languages.length or unavailableLanguage %}
   <form class="filters" method="get" action="{{ filterAction }}">
-    {{ wordCriteria() }}
+    {{ searchCriteria() }}
     <label>{{ t.spoken }}
       <select name="spoken">
         {% if not preferred %}<option disabled selected>{{ t.all }}</option>{% endif %}
@@ -29,7 +28,7 @@
   </form>
   {% endif %}
   <form class="filters" method="get" action="{{ filterAction }}">
-    {{ wordCriteria() }}
+    {{ searchCriteria() }}
     {% if spoken %}<input type="hidden" name="spoken" value="{{ spoken }}">{% endif %}
     {% if layout != 'cards' %}<input type="hidden" name="layout" value="{{ layout }}">{% endif %}
     <label>{{ t.topic }}

@@ -54,6 +54,11 @@ export default {
   variants: 'Exact variants',
   locations: 'Locations',
 
+  symbolExample: 'Try an ISWA base such as',
+  wildcardExample: 'Any fill and rotation',
+  rangeExample: 'Base range',
+  sequenceExample: 'Sequence in order',
+  varianceExample: 'Position within 5 units',
   querySearch: 'Search by FSW query',
   symbolSearch: 'Search by symbol',
   base: 'ISWA base',
@@ -70,6 +75,8 @@ export default {
   spatial: 'Spatial',
   sequence: 'Sequence',
   any: 'Any',
+  invalidSymbol: 'Check the ISWA base, fill, rotation, part and page. Choose Any to include all variants.',
+  invalidQuery: 'Use a complete FSW query with valid symbols, up to 16 items, coordinates from 250 to 749 and variance up to 250. Check the page number.',
   invalidSearch: 'Check your SignWriting search and page.',
 
   invalidWord: 'Enter a word of up to 256 characters and check the match type and page.',

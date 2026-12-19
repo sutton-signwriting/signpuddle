@@ -1,6 +1,6 @@
   <nav class="modes" aria-label="{{ t.search }}">
     {% for type in ['word', 'symbol', 'sign', 'query'] %}
-    <a href="{{ searchForm(root, type) }}"{% if type == search.type %} aria-current="page"{% endif %}>{{ t[type + 'Search'] }}</a>
+    <a href="{{ modeLink(type) }}"{% if type == search.type %} aria-current="page"{% endif %}>{{ t[type + 'Search'] }}</a>
     {% endfor %}
   </nav>
   <form class="filters" method="get" action="{{ searchForm(root) }}">
@@ -8,9 +8,25 @@
     {% if spoken %}<input type="hidden" name="spoken" value="{{ spoken }}">{% endif %}
     {% if topic %}<input type="hidden" name="topic" value="{{ topic }}">{% endif %}
     {% if sort and sort != "featured" %}<input type="hidden" name="sort" value="{{ sort }}">{% endif %}
+    {% if message %}<p class="full" role="alert" id="search-error">{{ message }}</p>{% endif %}
+    {% if search.type != "sign" %}
+    <div class="full" id="search-example">
+      {% if search.type == 'symbol' %}{{ t.symbolExample }} <bdi dir="ltr">15a</bdi>
+      {% elif search.type == 'query' %}
+        {{ t.wildcardExample }} <bdi dir="ltr">QS15auu</bdi> ·
+        {{ t.rangeExample }} <bdi dir="ltr">QR100t15a</bdi> ·
+        {{ t.sequenceExample }} <bdi dir="ltr">QAS15auuS100uuT</bdi> ·
+        {{ t.varianceExample }} <bdi dir="ltr">QS15auu490x490V5</bdi>
+      {% else %}{{ t.wordExample }}{% endif %}
+    </div>
+    {% if search.type != 'word' %}<input type="hidden" name="type" value="{{ search.type }}">{% endif %}
+    <label>{{ t[{symbol: 'base', query: 'querySearch', word: 'word'}[search.type]] }}
+      <input id="{{ search.type }}" dir="{{ 'auto' if search.type == 'word' else 'ltr' }}" name="q"
+        {% if message %}autofocus aria-describedby="search-error search-example"{% else %}aria-describedby="search-example"{% endif %}
+        value="{{ search.q }}" required maxlength="{{ 4 if search.type == 'symbol' else 256 }}">
+    </label>
+    {% endif %}
     {% if search.type == "symbol" %}
-    <input type="hidden" name="type" value="symbol">
-    <label>{{ t.base }} <input name="q" dir="ltr" value="{{ search.q }}" placeholder="100" required maxlength="4"></label>
     {% for name in ["fill", "rotation", "part"] %}
     <label>{{ t[name] }} <select name="{{ name }}">
       {% if name != "part" %}<option value="">{{ t.any }}</option>{% endif %}
@@ -31,13 +47,7 @@
       <label><input name="{{ flag }}" type="checkbox" value="1"{% if search[flag] %} checked{% endif %}> {{ t[flag] }}</label>
       {% endfor %}
     </fieldset>
-    {% elif search.type == "query" %}
-    <input type="hidden" name="type" value="query">
-    <label>{{ t.querySearch }} <input name="q" dir="ltr" value="{{ search.q }}" placeholder="QS100uu490x490V5" required maxlength="256"></label>
-    {% else %}
-    {% if message %}<p class="full" role="alert" id="word-error">{{ message }}</p>{% endif %}
-    <span id="word-example">{{ t.wordExample }}</span>
-    <label>{{ t.word }} <input id="word" dir="auto" name="q" {% if message %}autofocus aria-describedby="word-error word-example"{% else %}aria-describedby="word-example"{% endif %} value="{{ search.q }}" required maxlength="256"></label>
+    {% elif search.type == "word" %}
     <label>{{ t.match }} <select name="mode">
       {% for mode in search.modes %}
       <option value="{{ mode }}"{% if mode == search.mode %} selected{% endif %}>{{ t[mode] }}</option>

@@ -1,8 +1,8 @@
-import { frequencyPage, type Frequency } from './frequency.js';
-import { type Position, type SearchItem, pageSize, searchSnapshot } from './search-db.js';
+import { searchRank, searchResults, type SearchOptions } from './search-results.js';
+import { type Position, searchSnapshot } from './search-db.js';
 import type { Pool } from 'pg';
 import { fswquery } from '@sutton-signwriting/core/core.js';
-import { isUuid, readScope } from './collections.js';
+import { entryScope, isUuid, readScope, termChoices, termPriority } from './collections.js';
 import { canonical, inventory } from './signwriting.js';
 
 const fills = [...'012345'];
@@ -16,14 +16,29 @@ export const signParams = ['type', 'q', ...Object.values(optionNames).flat()];
 
 type Pattern = { exact?: string; part: string; alternatives: string[]; tests: RegExp[] };
 
+const variants = new Set<string>();
+for (const { symkey } of inventory) {
+  const base = symkey.slice(0, 4);
+  for (const fill of [symkey[4], 'u']) {
+    for (const rotation of [symkey[5], 'u']) variants.add(base + fill + rotation);
+  }
+}
+
+function validItem(item: string) {
+  if (!item.startsWith('R')) return item === 'S00000' || variants.has(item);
+  const start = item.slice(1, 4);
+  const end = item.slice(5);
+  return start <= end && variants.has('S' + start + 'uu') && variants.has('S' + end + 'uu');
+}
+
 function symbolPattern(q: string, { fill = '', rotation = '', part = 'spatial' }: Record<string, unknown>): Pattern | undefined {
   if (typeof fill !== 'string' || (fill && !fills.includes(fill)) ||
       typeof rotation !== 'string' || (rotation && !rotations.includes(rotation)) ||
       typeof part !== 'string' || !parts.includes(part)) return;
   const base = q.replace(/^S/, '');
-  if (!/^[123][0-9a-f]{2}$/.test(base) || !inventory.some(({ symkey }) =>
-    symkey.startsWith('S' + base) && (!fill || symkey[4] === fill) && (!rotation || symkey[5] === rotation))) return;
-  return { part, alternatives: ['S' + base + (fill || 'u') + (rotation || 'u')], tests: [] };
+  const item = 'S' + base + (fill || 'u') + (rotation || 'u');
+  if (!variants.has(item)) return;
+  return { part, alternatives: [item], tests: [] };
 }
 
 const complete = new RegExp('^' + fswquery.re.full + '$');
@@ -36,7 +51,7 @@ function queryPattern(q: string): Pattern | undefined {
   if (variance > 250 || q.slice(q.indexOf('T') + 1).includes('S00000') ||
       parsed.signbox?.some(item => item.coord?.some(n => n < 250 || n > 749))) return;
   const items = q.match(new RegExp(fswquery.re.item, 'g')) ?? [];
-  if (items.length > 16 || items.some(item => item.startsWith('R') && item.slice(1, 4) > item.slice(5))) return;
+  if (items.length > 16 || !items.every(validItem)) return;
   // Every match must contain the first list in this part. Keep alternatives together.
   const part = parsed.signbox?.length ? 'spatial' : 'sequence';
   const section = part === 'spatial' ? q.slice(q.indexOf('T') + 1) : q;
@@ -96,14 +111,15 @@ type Candidate = Position & { entry_id: string; fsw: string };
 const limit = 5000;
 export class BroadSearch extends Error {}
 
-export async function searchSigns(db: Pool, cid: string, search: ReturnType<typeof signQuery> & { frequency: Frequency }, page: number, actor?: string) {
+export async function searchSigns(db: Pool, cid: string, search: ReturnType<typeof signQuery> & SearchOptions, page: number, locale: string, actor?: string) {
   if (!isUuid(cid)) return;
   const scope = actor ? 'active' : 'public';
   return searchSnapshot(db, async client => {
     const { rows: [collection] } = await client.query<{ name: string }>(
       readScope(actor) + ' SELECT name FROM visible WHERE id=$2', [actor, cid]);
+    if (!collection) return;
     const matches = new Map<string, Position[]>();
-    if (collection && search.pattern) {
+    if (search.pattern) {
       const values = [cid];
       const { tests } = search.pattern;
       const predicate = search.pattern.exact
@@ -113,9 +129,12 @@ export async function searchSigns(db: Pool, cid: string, search: ReturnType<type
           WHERE (o.entry_id,o.field,o.position)=(s.entry_id,s.field,s.position)
             AND ${candidates(search.pattern, values)}
         )`;
+      const topic = search.topic ? `AND entry_id IN (
+        SELECT id FROM ${scope}_entries WHERE collection_id=$1 AND topic=$${values.push(search.topic)}
+      )` : '';
       const { rows } = await client.query<Candidate>(`
         SELECT entry_id, field, position, fsw FROM ${scope}_signs s
-        WHERE collection_id=$1 AND ${predicate}
+        WHERE collection_id=$1 ${topic} AND ${predicate}
         ORDER BY entry_id, field, position LIMIT ${limit + 1}`, values);
       if (rows.length > limit) throw new BroadSearch();
       const deadline = performance.now() + 150;
@@ -128,18 +147,18 @@ export async function searchSigns(db: Pool, cid: string, search: ReturnType<type
         matches.set(entry_id, positions);
       }
     }
-    const withPositions = (row: SearchItem) => ({ ...row, positions: matches.get(row.id) });
-    if (collection && search.frequency.level) {
-      const result = await frequencyPage(client, readScope(actor) + `, matches AS (
-        SELECT id, terms, 0 AS rank FROM readable WHERE collection_id=$2 AND id=ANY($3)
-      )`, [actor, cid, [...matches.keys()]], search.frequency, page, actor);
-      if (result?.items) return { ...result, items: result.items.map(withPositions) };
-      return result;
-    }
-    const ids = [...matches.keys()].slice((page - 1) * pageSize, page * pageSize);
-    const items = ids.length ? (await client.query<SearchItem>(
-      readScope(actor) + ' SELECT id, terms, sign, signtext FROM readable WHERE collection_id=$2 AND id=ANY($3) ORDER BY id',
-      [actor, cid, ids])).rows.map(withPositions) : [];
-    if (collection) return { ...collection, items, total: matches.size, hasNext: matches.size > page * pageSize };
+    const { tags, preferred, preferredLanguages } = await termChoices(client, cid, locale, search.spoken, actor);
+    const languages = '$4';
+    const rank = searchRank(search.sort, languages, '0');
+    const sql = `${entryScope(actor)}, matches AS (
+      SELECT e.id, ARRAY(SELECT term FROM tagged WHERE entry_id=e.id
+        ORDER BY ${termPriority(languages)}) AS terms, ${rank} AS rank
+      FROM readable e WHERE collection_id=$2 AND e.id=ANY($3)
+    )`;
+    const result = await searchResults(client, sql, [actor, cid, [...matches.keys()], preferredLanguages],
+      languages, search.frequency, page, actor);
+    if (!result) return;
+    for (const item of result.items ?? []) item.positions = matches.get(item.id);
+    return { ...result, tags, preferred };
   });
 }
