@@ -149,6 +149,20 @@ async function writeMedia(db: Pool, store: MediaStorage, sessions: SessionStore,
 
 export function mediaRoutes(db: Pool, store: MediaStorage, login: { origin: string; issuer?: string }, sessions: SessionStore, start: Challenge) {
   const routes = Router({ strict: true, caseSensitive: true });
+  // nginx rejected the request before it could reach the upload form.
+  // Offer a fresh Entry read without disclosing whether the target exists.
+  routes.get(`${route}/too-large`, (req, res) => {
+    const { cid, eid } = req.params;
+    const locale = locales.find(tag => tag === req.params.locale);
+    res.set('Cache-Control', 'private, no-store');
+    if (!locale || !isUuid(cid) || !isUuid(eid)) return res.status(404).end();
+    const context = uiContext(locale);
+    res.status(413).send(templates.render('error.njk', {
+      ...context, message: context.t.mediaTooLarge + ' ' + context.t.mediaHint,
+      recovery: protectedPages(locale).entry(cid, eid), recoveryLabel: context.t.entry,
+    }));
+  });
+
   routes.get(`${route}/:mid`, async (req, res) => {
     const { eid, mid } = req.params;
     const cid = req.params.cid.toLowerCase();

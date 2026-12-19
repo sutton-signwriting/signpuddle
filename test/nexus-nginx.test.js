@@ -19,6 +19,7 @@ async function exerciseOrigin(t, frozen, access) {
   const root = await mkdtemp('/tmp/nexus-nginx-');
   t.after(() => rm(root, { recursive: true }));
   const uuid = '00000000-0000-4000-8000-000000000001';
+  const notice = '__Host-signpuddle-media=' + 'a'.repeat(43);
   const media = '/' + uuid + '/' + uuid + '/' + uuid + '.gif';
   const entry = '/' + uuid + '/entries.json';
   let config = '';
@@ -59,7 +60,7 @@ async function exerciseOrigin(t, frozen, access) {
       'x-forwarded-host': 'wrong.test', 'x-forwarded-proto': 'http', 'x-forwarded-for': '192.0.2.1',
       forwarded: 'for=wrong', 'x-real-ip': 'wrong', origin: 'https://' + host,
       'x-login-window': 'attempt',
-      cookie: 'CF_Authorization=gate; __Host-signpuddle=abc; __Host-signpuddle-login=xyz; __Host-signpuddle-visit=visit; __Host-signpuddle-reader=reader; __Host-signpuddle-window=attempt; __Host-signpuddle-focus=focus',
+      cookie: 'CF_Authorization=gate; __Host-signpuddle=abc; __Host-signpuddle-login=xyz; __Host-signpuddle-visit=visit; __Host-signpuddle-reader=reader; __Host-signpuddle-window=attempt; __Host-signpuddle-focus=focus; ' + notice,
     };
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
       const response = await send('/en/collections/new', {
@@ -100,7 +101,7 @@ async function exerciseOrigin(t, frozen, access) {
       if (path.startsWith('/oidc')) assert.equal(response.status, 404);
       else if (path.includes(uuid)) assert.equal(response.body, stage ? 'staging' : 'production');
       else assert.equal(response.body, (stage ? '3201' : '3200') +
-        '|' + host + '|' + host + '|192.0.2.33|https||||||__Host-signpuddle=abc; __Host-signpuddle-login=xyz; __Host-signpuddle-visit=visit; __Host-signpuddle-reader=reader; __Host-signpuddle-window=attempt; __Host-signpuddle-focus=focus|attempt|https://' + host);
+        '|' + host + '|' + host + '|192.0.2.33|https||||||__Host-signpuddle=abc; __Host-signpuddle-login=xyz; __Host-signpuddle-visit=visit; __Host-signpuddle-reader=reader; __Host-signpuddle-window=attempt; __Host-signpuddle-focus=focus; ' + notice + '|attempt|https://' + host);
     }
   }
 }
@@ -166,7 +167,7 @@ test('paired nginx keeps apex reading links anonymous and isolates the www servi
   const origin = 'https://www.signpuddle.org';
   const env = { SIGNPUDDLE_ORIGIN: origin, OIDC_CLIENT_SECRET: 'synthetic' };
   const seen = [];
-  const app = createApp(web, env);
+  const app = createApp(web, { ...env, MEDIA_ROOT: root });
   const server = http.createServer((req, res) => {
     seen.push(req.headers);
     app(req, res);
@@ -189,6 +190,21 @@ test('paired nginx keeps apex reading links anonymous and isolates the www servi
   });
   const collection = '/pt-BR/collections/00000000-0000-4000-8000-000000000001';
   const entry = collection + '/entries/10000000-0000-4000-8000-000000000001';
+  for (const [target, action, message] of [
+    [entry, '/media', 'O arquivo é muito grande'],
+    [entry.replace('/pt-BR/', '/ar/'), '/media/20000000-0000-4000-8000-000000000001/replace', 'الملف كبير جدًا'],
+  ]) {
+    const rejected = await request(base, 'www.signpuddle.org', target + action, 'POST', {
+      'content-length': '55000000', cookie: '__Host-signpuddle=private',
+    });
+    assert.equal(rejected.status, 413);
+    assert.ok(rejected.body.includes(message));
+    assert.match(rejected.body, /PNG.*GIF.*JPEG.*10.*MP4.*50/);
+    assert.ok(rejected.body.includes('href="' + target + '"'));
+    assert.equal(rejected.headers.get('cache-control'), 'private, no-store');
+    assert.equal(seen.at(-1).cookie, undefined);
+    assert.equal(seen.at(-1)['content-length'], undefined);
+  }
   for (const path of ['/', '/ar/?country=BR', collection, collection + '/search?q=Flor&mode=exact', entry]) {
     for (const method of ['GET', 'HEAD']) {
       const response = await apex(path, method);

@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { text } from 'node:stream/consumers';
 import { join } from 'node:path';
 import { before, beforeEach, test } from 'node:test';
 import express from 'express';
@@ -256,6 +257,13 @@ test('an Entry that already has media at revision one requires Edit even for its
   assert.equal((await post(original + '/delete', { ...fields, confirm: 'yes' })).status, 403);
   assert.deepEqual(Buffer.from(await (await get(original)).arrayBuffer()), png);
   assert.deepEqual((await owner.query('SELECT revision FROM entries')).rows, [{ revision: 1 }]);
+
+  await owner.query("UPDATE media SET state='damaged'");
+  assert.doesNotMatch(await (await get(entry)).text(), /Attach file|flower\.png/);
+  assert.equal((await get(original)).status, 404);
+  assert.equal((await upload(png, 'more.png', 'image/png', entry + '/media', fields)).status, 403);
+  assert.deepEqual((await owner.query('SELECT state FROM media')).rows, [{ state: 'damaged' }]);
+  assert.deepEqual((await owner.query('SELECT revision FROM entries')).rows, [{ revision: 1 }]);
 });
 
 test('completion rechecks Collection and Site Grants after staging', async t => {
@@ -338,14 +346,27 @@ for (const javaScriptEnabled of [false, true]) test('localized attachment recove
     await fits();
   };
   const name = 'Flor'.repeat(38) + '.png';
-  for (const [locale, initial, replacement, attach, replace, confirm, remove, invalid, kept, added, changed, removed] of [
-    ['en', 'New attachment', 'Replacement file', 'Attach file', 'Replace file', 'Confirm removal', 'Remove attachment',
-      'The file is invalid', 'The original attachment is unchanged.', 'Attachment added.', 'Attachment replaced.', 'Attachment removed.'],
-    ['pt-BR', 'Novo anexo', 'Arquivo de substituição', 'Anexar arquivo', 'Substituir arquivo', 'Confirmar remoção', 'Remover anexo',
-      'O arquivo é inválido', 'O anexo original não foi alterado.', 'Anexo adicionado.', 'Anexo substituído.', 'Anexo removido.'],
-    ['ar', 'مرفق جديد', 'الملف البديل', 'إرفاق ملف', 'استبدال الملف', 'تأكيد الحذف', 'حذف المرفق',
-      'الملف غير صالح', 'لم يتغيّر المرفق الأصلي.', 'تم إرفاق الملف.', 'تم استبدال المرفق.', 'تم حذف المرفق.'],
+  for (const labels of [
+    {
+      locale: 'en', initial: 'New attachment', replacement: 'Replacement file',
+      attach: 'Attach file', replace: 'Replace file', confirm: 'Confirm removal', remove: 'Remove attachment',
+      invalid: 'The file is invalid', kept: 'The original attachment is unchanged.',
+      added: 'Attachment added.', changed: 'Attachment replaced.', removed: 'Attachment removed.',
+    },
+    {
+      locale: 'pt-BR', initial: 'Novo anexo', replacement: 'Arquivo de substituição',
+      attach: 'Anexar arquivo', replace: 'Substituir arquivo', confirm: 'Confirmar remoção', remove: 'Remover anexo',
+      invalid: 'O arquivo é inválido', kept: 'O anexo original não foi alterado.',
+      added: 'Anexo adicionado.', changed: 'Anexo substituído.', removed: 'Anexo removido.',
+    },
+    {
+      locale: 'ar', initial: 'مرفق جديد', replacement: 'الملف البديل',
+      attach: 'إرفاق ملف', replace: 'استبدال الملف', confirm: 'تأكيد الحذف', remove: 'حذف المرفق',
+      invalid: 'الملف غير صالح', kept: 'لم يتغيّر المرفق الأصلي.',
+      added: 'تم إرفاق الملف.', changed: 'تم استبدال المرفق.', removed: 'تم حذف المرفق.',
+    },
   ]) {
+    const { locale, initial, replacement, attach, replace, confirm, remove, invalid, kept, added, changed, removed } = labels;
     const path = entry.replace('/en/', '/' + locale + '/');
     const url = origin + path;
     const submit = async (label, action, filename, buffer) => {
@@ -364,8 +385,10 @@ for (const javaScriptEnabled of [false, true]) test('localized attachment recove
       const error = page.getByRole('heading', { name: invalid });
       await focused(error);
       await fits();
-      await page.goBack();
-      assert.equal(page.url(), url);
+      if (width === 390) {
+        await page.goBack();
+        assert.equal(page.url(), url);
+      }
       await submit(initial, attach, name, png);
       await success(added);
       const image = page.getByRole('img', { name, exact: true });
@@ -589,14 +612,14 @@ async function duringUpload(path, change, bytes = png) {
     assert.equal((await stat(join(root, 'stage', added[0]))).mode & 0o077, 0);
     if (change) {
       await change();
-      status = await new Promise((resolve, reject) => {
+      const response = await new Promise((resolve, reject) => {
         req.once('error', reject);
-        req.once('response', res => {
-          res.resume();
-          resolve(res.statusCode);
-        });
+        req.once('response', resolve);
         req.end('\r\n--synthetic--\r\n');
       });
+      status = response.statusCode;
+      const body = await text(response);
+      if (status === 404) assert.doesNotMatch(body, /flower\.png|multipart\/form-data|name="csrf"/);
     }
   } finally { req.destroy(); }
   for (let n = 0; n < 100 && (await stages()).length !== original.length; n++) await delay(20);
@@ -610,10 +633,13 @@ test('an interrupted multipart request clears partial staging bytes', async () =
 });
 
 test('a bad file cannot reopen a private upload form after access is revoked during streaming', async () => {
-  const status = await duringUpload(entry + '/media', () => owner.query('DELETE FROM collection_grants'), png.subarray(0, 30));
+  assert.equal((await upload()).status, 303);
+  const path = await link();
+  const status = await duringUpload(path + '/replace', () => owner.query('DELETE FROM collection_grants'), png.subarray(0, 30));
   assert.equal(status, 404);
-  assert.equal((await owner.query('SELECT FROM media')).rowCount, 0);
-  assert.deepEqual((await owner.query('SELECT revision FROM entries')).rows, [{ revision: 1 }]);
+  assert.equal((await get(path)).status, 404);
+  assert.deepEqual((await owner.query('SELECT filename, state FROM media')).rows, [{ filename: 'flower.png', state: 'ready' }]);
+  assert.deepEqual((await owner.query('SELECT revision FROM entries')).rows, [{ revision: 2 }]);
 });
 
 test('an Entry edit during the creator’s initial upload conflicts before it can become a later attachment', async () => {

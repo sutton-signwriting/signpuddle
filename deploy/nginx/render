@@ -64,6 +64,10 @@ map \$http_cookie \$sp_${port}_focus {
     default "";
     "~(?:^|; *)__Host-signpuddle-focus=([A-Za-z0-9_-]+)(?:;|$)" "__Host-signpuddle-focus=\$1";
 }
+map \$http_cookie \$sp_${port}_media {
+    default "";
+    "~(?:^|; *)__Host-signpuddle-media=([A-Za-z0-9_-]{43})(?:;|$)" "__Host-signpuddle-media=\$1";
+}
 server {
     listen 127.0.0.1:$origin;
     server_name $host;
@@ -80,6 +84,7 @@ server {
         $freeze
         proxy_pass http://127.0.0.1:$port;
         proxy_http_version 1.1;
+        error_page 413 =413 @upload_limit;
         proxy_request_buffering off;
         proxy_buffering off;
         proxy_cache off;
@@ -89,7 +94,7 @@ server {
         proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-For \$remote_addr;
-        proxy_set_header Cookie "\$sp_${port}_session; \$sp_${port}_binding; \$sp_${port}_visit; \$sp_${port}_reader; \$sp_${port}_window; \$sp_${port}_focus";
+        proxy_set_header Cookie "\$sp_${port}_session; \$sp_${port}_binding; \$sp_${port}_visit; \$sp_${port}_reader; \$sp_${port}_window; \$sp_${port}_focus; \$sp_${port}_media";
         proxy_set_header X-Login-Window \$http_x_login_window;
         proxy_set_header Origin \$http_origin;
         proxy_set_header Content-Type \$http_content_type;
@@ -102,6 +107,20 @@ server {
         proxy_set_header Purpose \$http_purpose;
         proxy_set_header Sec-Purpose \$http_sec_purpose;
         proxy_set_header X-Moz \$http_x_moz;
+    }
+
+    # The proxy may reject a large Content-Length before the app sees a
+    # single byte. Request only localized guidance, without credentials.
+    location @upload_limit {
+        rewrite "^(/[A-Za-z-]+/collections/[a-fA-F0-9-]{36}/entries/[a-fA-F0-9-]{36}/media)(?:/[a-fA-F0-9-]{36}/replace)?$" \$1/too-large? break;
+        return 413;
+        proxy_pass http://127.0.0.1:$port;
+        proxy_method GET;
+        proxy_pass_request_headers off;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
     }
 CONFIG
 if [ "$claims" ]; then
