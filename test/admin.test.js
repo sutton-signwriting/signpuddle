@@ -2258,7 +2258,8 @@ test('Partner Lookup is off by default and never inspects an account on prefetch
   const { actor, send, admin } = await createPrivate();
   const members = admin + '/members';
   const detail = members + '?member=' + known.sub;
-  assert.equal((await send(members, { action: 'search', query: 'New Writer' })).status, 422);
+  await privateDenial(await send(members, { action: 'search', query: 'New Writer' }), 422, actor.sub, known.sub);
+  assert.equal((await owner.query('SELECT FROM partner_choices')).rowCount, 0);
   const fallback = await (await get(detail, actor.cookie)).text();
   assert.doesNotMatch(fallback, /Community Handle|name="choice"/);
   assert.match(fallback, /Details are unavailable.*Review grant/s);
