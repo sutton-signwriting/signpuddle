@@ -791,6 +791,15 @@ test('Reader offers the same selected Entry in Columns and a contextual Split', 
   assert.equal((await fetch(origin + entry + '?from=browse&layout=reader&layout=columns')).status, 422);
 });
 
+// Navigation can commit before the stylesheet for the new document arrives.
+async function assertPageFits(page) {
+  await page.waitForLoadState();
+  assert.ok(await page.evaluate(async () => {
+    await document.fonts.ready;
+    return document.documentElement.scrollWidth <= innerWidth;
+  }), page.url());
+}
+
 test('page two keeps its selection through Cards, Reader, Columns, Split and Back', async t => {
   const { rows: [book] } = await owner.query(`INSERT INTO collections(name,kind,icon,language,country,public_level,published)
     VALUES ('Reading','literature','📚','ASL','US',1,true) RETURNING id`);
@@ -815,13 +824,6 @@ test('page two keeps its selection through Cards, Reader, Columns, Split and Bac
       assert.equal(ids.length, 2);
       await rows.last().locator('a:last-child').press('Enter');
       await page.waitForURL(/selected=.*page=2/);
-      const fits = async () => {
-        await page.waitForLoadState();
-        assert.ok(await page.evaluate(async () => {
-          await document.fonts.ready;
-          return document.documentElement.scrollWidth <= innerWidth;
-        }), page.url());
-      };
       for (const [index, locale] of [[1, 'pt-BR'], [2, 'ar'], [0, 'en']]) {
         await page.locator('[hreflang="' + locale + '"]').click();
         await page.locator('.layouts a').nth(index).press('Enter');
@@ -829,7 +831,7 @@ test('page two keeps its selection through Cards, Reader, Columns, Split and Bac
         assert.equal(await page.locator('.layouts a').nth(index).getAttribute('aria-current'), 'page');
         assert.deepEqual(await order(), ids);
         assert.equal(await rows.last().locator('[aria-current]').count(), 1);
-        await fits();
+        await assertPageFits(page);
         if (index === 1) {
           const panel = page.locator('#preview');
           assert.ok(await panel.isVisible());
@@ -860,7 +862,7 @@ test('page two keeps its selection through Cards, Reader, Columns, Split and Bac
         await page.locator('[rel=up]').click();
         assert.equal(new URL(page.url()).hash, '#' + ids[1]);
         assert.match(page.url(), /spoken=pt&selected=.*page=2/);
-        await fits();
+        await assertPageFits(page);
       }
       if (javaScriptEnabled && width === 1440) {
         await page.goto(origin + '/en/collections/' + book.id + '?layout=reader');
@@ -962,7 +964,6 @@ test('readers filter, sort and clear a topic across layouts and languages with o
       const page = await browser.newPage({ javaScriptEnabled, viewport: { width, height }, hasTouch: width < 1000 });
       page.setDefaultTimeout(4000);
       const params = () => new URL(page.url()).searchParams;
-      const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await page.goto(origin + '/en/collections/' + book.id + '?spoken=pt&page=2');
       await page.getByLabel('Topic').selectOption(topic);
       const sort = page.getByLabel('Sort by');
@@ -976,19 +977,19 @@ test('readers filter, sort and clear a topic across layouts and languages with o
       await page.getByRole('heading', { name: 'Entries (13)' }).waitFor();
       assert.ok(!params().has('page'));
       assert.equal(params().get('spoken'), 'pt');
-      await fits();
+      await assertPageFits(page);
       await page.getByRole('link', { name: 'Next', exact: true }).click();
       await page.getByRole('link', { name: 'Português (Brasil)' }).click();
       assert.equal(await page.getByLabel('Tema').inputValue(), topic);
       assert.equal(await page.getByLabel('Ordenar por').inputValue(), 'asc');
       await page.getByRole('link', { name: 'Colunas' }).click();
-      await fits();
+      await assertPageFits(page);
       await page.getByRole('link', { name: 'العربية' }).click();
       assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
       assert.equal(await page.getByLabel('الموضوع').inputValue(), topic);
       assert.equal(await page.getByRole('listitem').count(), 1);
       assert.equal(params().get('page'), '2');
-      await fits();
+      await assertPageFits(page);
       const clear = page.getByRole('link', { name: 'مسح الموضوع' });
       if (width < 1000) await clear.tap();
       else await clear.click();
@@ -1002,7 +1003,7 @@ test('readers filter, sort and clear a topic across layouts and languages with o
       assert.equal(await page.getByLabel('الموضوع').inputValue(), topic);
       await page.goto(origin + '/ar/collections/' + book.id + '?topic=Withdrawn');
       assert.match(await page.locator(':focus').innerText(), /لا توجد مداخل/);
-      await fits();
+      await assertPageFits(page);
       await page.close();
     }
   }
