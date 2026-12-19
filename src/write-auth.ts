@@ -54,8 +54,10 @@ async function lockCollection(db: PoolClient, actor: string, cid: string, role: 
     if (!target?.eid || target.mid) throw new AdminError(404);
     // A demoted editor who no longer owns this Entry is forbidden even if
     // the same change advanced the policy revision.
-    await lockWriterEntry(db, item, target);
-  } else if (role !== 'recover') {
+    await checkWriterEntry(db, item, target, 'read');
+    return { item, lockEntry: () => checkWriterEntry(db, item, target, 'lock') };
+  }
+  if (role !== 'recover') {
     // A viewer can distinguish a missing Entry or attachment from a forbidden change.
     if (target?.eid && item.level >= levels.view) {
       // Entry changes also lock the Collection for update. Its shared lock keeps
@@ -69,15 +71,15 @@ async function lockCollection(db: PoolClient, actor: string, cid: string, role: 
     }
     requireLevel(item, levels[role]);
   }
-  return item;
+  return { item };
 }
 
-// Only the writer can use ownership in place of Collection Edit. Evaluate
-// the row returned after any lock wait, before reading a draft.
-async function lockWriterEntry(db: PoolClient, item: CollectionPolicySnapshot, target: EntryTarget) {
+// Only the writer can use ownership in place of Collection Edit. After policy
+// and Site Grant checks, repeat the decision on the locked row before drafts.
+async function checkWriterEntry(db: PoolClient, item: CollectionPolicySnapshot, target: EntryTarget, mode: 'read' | 'lock') {
   const { rows: [entry] } = await db.query(`
     SELECT can_edit_entry($3, owner_id, $4) AS allowed FROM entries
-    WHERE collection_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE
+    WHERE collection_id=$1 AND id=$2 AND deleted_at IS NULL ${mode === 'lock' ? 'FOR UPDATE' : ''}
   `, [item.id, target.eid, item.level, target.owner]);
   if (!entry) throw new AdminError(404);
   if (!entry.allowed) throw new AdminError(403);
@@ -90,11 +92,12 @@ export function preflightCollection<T>(sessions: SessionStore, actor: Actor, tar
   previous?: CollectionPolicySnapshot) {
   return sessions.write(actor, previous?.require_site_grant ? 'site' : 'ordinary', async (db, authority) => {
     if (target.owner !== actor.id) throw new AdminError(403);
-    const item = await lockCollection(db, actor.id, target.cid, role, target);
+    const { item, lockEntry } = await lockCollection(db, actor.id, target.cid, role, target);
     if (previous) {
       if (hasDrift(previous, item)) throw new AdminError(409);
       requireSiteGrant(item, authority, role);
     }
+    await lockEntry?.();
     return { item, prepared: await prepare(db, target) };
   });
 }
@@ -120,7 +123,7 @@ export async function writeCollection<T, P>(sessions: SessionStore, actor: Actor
     if (target && target.owner !== actor.id) throw new AdminError(403);
     const cid = target?.cid ?? previous?.id;
     if (!cid) throw new AdminError(404);
-    const item = await lockCollection(db, actor.id, cid, role, target);
+    const { item, lockEntry } = await lockCollection(db, actor.id, cid, role, target);
     const ctx = { db, item, authority };
     const contentRevision = 'contentRevision' in write ? write.contentRevision : undefined;
     if (previous && hasDrift(previous, item, revision, contentRevision)) {
@@ -130,6 +133,7 @@ export async function writeCollection<T, P>(sessions: SessionStore, actor: Actor
     if (check !== 'ordinary' && role !== 'recover' && !('validationRetry' in write)) {
       requireSiteGrant(item, authority, role);
     }
+    await lockEntry?.();
     if (!write.prepare) {
       await recheck();
       return write.commit(ctx);

@@ -2535,6 +2535,29 @@ test('an Entry Owner with View needs a fresh matching Edit Site Grant to publish
   assert.deepEqual((await owner.query('SELECT revision FROM entry_revisions')).rows, [{ revision: 2 }]);
 });
 
+test('a missing Edit Site Grant denies publication before waiting on the owned Entry', async () => {
+  const cookie = await signIn();
+  await owner.query(`UPDATE collections SET registered_level=1, require_site_grant=true WHERE legacy_sgn=42;
+    UPDATE entries SET owner_id=(SELECT id FROM principals)`);
+  const data = { ...await form(edit, cookie), action: 'publish', sign, text: 'Held privately' };
+  const timeout = Promise.withResolvers();
+  provider.response.onUserInfo = async () => {
+    await owner.query('BEGIN; SELECT id FROM entries FOR UPDATE');
+    setTimeout(timeout.resolve, 2000).unref();
+  };
+  const pending = post(edit, cookie, data);
+  try {
+    const response = await Promise.race([pending, timeout.promise]);
+    assert.equal(response?.status, 403);
+  } finally {
+    await owner.query('ROLLBACK');
+    await pending;
+    delete provider.response.onUserInfo;
+  }
+  assert.match(await readPage(edit, cookie), /Held privately/);
+  assert.doesNotMatch(await readPage(entry), /Held privately/);
+});
+
 for (const action of ['autosave', 'publish']) {
   test('ownership lost while waiting for the Entry lock blocks ' + action, async () => {
     const cookie = await signIn();
