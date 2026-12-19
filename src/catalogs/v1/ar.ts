@@ -3,7 +3,7 @@ export default {
   missingBookmark: "هذا الرابط غير متاح. تصفح المجموعات أو سجل الدخول للمتابعة.",
   noDownloads: 'لا تتوفر تنزيلات بعد.', currentVersion: 'الإصدار الحالي', lastVersion: 'آخر إصدار ناجح',
   manifest: 'بيان الملفات', checksums: 'قيم التحقق',
-  checkBuild: 'التحقق من حالة الإنشاء', verifiedFiles: 'الملفات التي تم التحقق منها',
+  checkBuild: 'التحقق من حالة الإنشاء', writtenFiles: 'الملفات المكتوبة',
   exportStatus: { queued: 'في الانتظار', running: 'قيد المعالجة', succeeded: 'جاهز', failed: 'فشل' },
   exportFailure: { build: 'تعذر إنشاء الملفات.', switch: 'تعذر نشر الملفات.', lease: 'انتهت مهلة المعالجة.' },
   exports: 'التنزيلات', checkExport: 'تحقق من التنزيل', prepareExport: 'تحضير التنزيل', refreshExports: 'تحديث التنزيلات',

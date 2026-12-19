@@ -17,9 +17,13 @@ export function grantConfirmation(html) {
   return review;
 }
 
+export function formSender(get, origin, cookie, csrf) {
+  return (url, data) => get(url, { method: 'POST', redirect: 'manual', headers: { origin, cookie },
+    body: new URLSearchParams({ csrf, ...data }) });
+}
+
 export async function submitWithReview(get, origin, cookie, path, form) {
-  const send = (url, data) => get(url, { method: 'POST', redirect: 'manual', headers: { origin, cookie },
-    body: new URLSearchParams({ csrf: form.csrf, ...data }) });
+  const send = formSender(get, origin, cookie, form.csrf);
   return confirmSettings(await send(path, form), get, send);
 }
 

@@ -582,7 +582,7 @@ beyond the initial lease and session closure after renewal on synthetic data.
 
 ## Collection exports
 
-Migrate through 030. Every authenticated writer needs the queue grants
+Migrate through 038. Every authenticated writer needs the queue grants
 because the Collection trigger runs inside the writing transaction.
 Apply the [offline grants](db/import-grants.sql) to the migration role.
 For the authenticated web and worker role, also apply the Web import,
@@ -611,12 +611,18 @@ from logs, apply staging access controls and run `nginx -t` before reload.
 
 Run the supervised `npm run worker` described above. With storage configured,
 each cycle also claims up to one export. Public changes coalesce by Collection.
-Managers can choose **Refresh downloads** in Collection settings. A build
-uses one repeatable-read snapshot and a 30-second renewable lease. The worker
-checks SHA-256 by reading each completed file back before switching the
-directory pointer. Collection settings show progress, the verified file
-count and any build or publication failure. The worker makes up to three
-attempts.
+Managers with recent sign-in and any required Manage Site Grant can choose
+**Refresh downloads** in Collection settings. Use **Check build status** while
+a job is queued or running. Readers keep the last successful version until
+the replacement is ready. If a switch transaction fails, the worker checks
+the live pointer and restores the eligible committed generation or withdraws
+the failed first publication. Reconciliation covers interrupted recovery.
+
+A build uses one repeatable-read snapshot and a 30-second renewable lease.
+The worker checks SHA-256 by reading each completed file back before switching
+the directory pointer. Collection settings show the target revision, the
+number of files written and any build or publication failure. The worker
+makes up to three attempts.
 Run `npm run reconcile-media` before serving a restored instance and daily
 to verify every file, restore committed pointers, requeue damaged generations,
 remove ineligible exports and clean abandoned builds and private files older

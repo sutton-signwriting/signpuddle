@@ -1551,10 +1551,12 @@ test('disabled downloads stay hidden from readers and cannot be refreshed by man
   for (const path of [collection, admin]) {
     const page = await get(path, cookie);
     assert.equal(page.status, 200);
-    assert.doesNotMatch(await page.text(), /Downloads|\/exports\/|Files verified|Refresh downloads/);
+    assert.doesNotMatch(await page.text(), /Downloads|\/exports\/|Files written|Refresh downloads/);
   }
   const before = await owner.query('SELECT * FROM exports ORDER BY id');
-  assert.equal((await post(admin, cookie, { csrf, revision: 1, action: 'refresh' })).status, 404);
+  const denied = await post(admin, cookie, { csrf, revision: 1, action: 'refresh' });
+  assert.equal(denied.status, 404);
+  assert.doesNotMatch(await denied.text(), /Refresh downloads|Files written|Queued|Jardim/);
   assert.deepEqual((await owner.query('SELECT * FROM exports ORDER BY id')).rows, before.rows);
   assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
 });

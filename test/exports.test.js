@@ -10,7 +10,7 @@ import { interchange } from '../dist/interchange.js';
 import express from 'express';
 import { chromium } from 'playwright';
 import { createApp } from '../dist/app.js';
-import { grantConfirmation, submitWithReview, grantWebAccess, httpsFixture, login } from '../support/login.js';
+import { formSender, grantConfirmation, submitWithReview, grantWebAccess, httpsFixture, login } from '../support/login.js';
 import { revisionForm } from '../support/media.js';
 import { docker, startDatabase } from '../support/service.js';
 
@@ -21,11 +21,14 @@ const collection = '/en/collections/' + cid;
 let origin, cookie, issuer, foreign, provider;
 const get = (path, options = {}) => fetch(origin + path, { headers: { cookie }, ...options });
 
-async function post(path, fields) {
+async function form(path) {
   const html = await (await get(path)).text();
   const value = field => new RegExp('name="' + field + '" value="([^"]*)"').exec(html)?.[1];
-  const form = path.endsWith('/delete') ? revisionForm(html) : { csrf: value('csrf'), revision: value('revision') };
-  return submitWithReview(get, origin, cookie, path, { ...form, ...fields });
+  return path.endsWith('/delete') ? revisionForm(html) : { csrf: value('csrf'), revision: value('revision') };
+}
+
+async function post(path, fields) {
+  return submitWithReview(get, origin, cookie, path, { ...await form(path), ...fields });
 }
 
 const policy = public_level => post(collection + '/admin', {
@@ -111,11 +114,11 @@ test('readers see the published revision and checksums even while a newer revisi
   assert.match(current, /Current version · Collection revision 1/);
   assert.ok(current.includes(manifest.timestamp));
   assert.ok(current.includes('/exports/' + cid + '/manifest.json'));
-  assert.doesNotMatch(current, /alphabet\.json|Refresh downloads|Files verified/);
+  assert.doesNotMatch(current, /alphabet\.json|Refresh downloads|Files written/);
   await owner.query('UPDATE collections SET content_revision=2');
   const previous = await read();
   assert.match(previous, /Last successful version · Collection revision 1/);
-  assert.doesNotMatch(previous, /Current version|Queued|Files verified/);
+  assert.doesNotMatch(previous, /Current version|Queued|Files written/);
   for (const name of ['entries.csv', 'entries.json', 'dictionary.json']) {
     const bytes = await (await fetch(base + name)).arrayBuffer();
     const checksum = createHash('sha256').update(Buffer.from(bytes)).digest('hex');
@@ -215,28 +218,44 @@ test('a manager refreshing exports needs the exact Site Grant when required', as
   t.after(() => { delete provider.profile; });
   const grant = { site: 'synthetic.test', scope: 'country', country: 'BR', role: 'admin' };
   provider.profile = { site_grants: [grant] };
-  assert.doesNotMatch(await status(), /Refresh downloads|Files verified/);
-  assert.equal((await refresh()).status, 403);
+  assert.doesNotMatch(await status(), /Refresh downloads|Files written/);
+  const denied = await refresh();
+  assert.equal(denied.status, 403);
+  assert.doesNotMatch(await denied.text(), /Refresh downloads|Files written|Ready|Jardim/);
   assert.equal(await work(), false);
   grant.role = 'manage';
-  assert.match(await status(), /Files verified 3/);
+  assert.match(await status(), /Files written 3/);
   const accepted = await refresh();
   assert.equal(accepted.status, 303);
   assert.equal(accepted.headers.get('location'), collection + '/admin#downloads');
-  assert.match(await status(), /Queued · Collection revision 1 · Files verified 0/);
+  assert.match(await status(), /Queued · Collection revision 1 · Files written 0/);
   assert.match(await (await fetch(origin + collection)).text(), /Last successful version/);
   assert.equal(await work(), true);
   assert.deepEqual((await owner.query('SELECT action FROM audit_events')).rows, [{ action: 'export-refresh' }]);
 });
 
+for (const [change, sql, status] of [
+  ['revocation', 'DELETE FROM collection_grants', 403],
+  ['archive', 'UPDATE collections SET archived_at=now()', 404],
+]) {
+  test(change + ' during the build status check hides the entire settings page', async t => {
+    await owner.query('UPDATE collections SET require_site_grant=true WHERE id=$1', [cid]);
+    t.after(() => { delete provider.onUserInfo; });
+    provider.onUserInfo = () => owner.query(sql);
+    const denied = await get(collection + '/admin');
+    assert.equal(denied.status, status);
+    assert.doesNotMatch(await denied.text(), /Jardim|Refresh downloads|Files written|Save details/);
+    assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+  });
+}
+
 test('step-up returns to review without refreshing and a revoked manager cannot reuse the form', async t => {
   await work();
   const path = collection + '/admin';
-  const html = await (await get(path)).text();
-  const csrf = /name="csrf" value="([^"]+)"/.exec(html)[1];
-  const refresh = () => submitWithReview(get, origin, cookie, path, { csrf, revision: 1, action: 'refresh' });
+  const original = await form(path);
+  const refresh = () => submitWithReview(get, origin, cookie, path, { ...original, action: 'refresh' });
   await owner.query('UPDATE partner_sessions SET recent_auth_time=NULL');
-  assert.doesNotMatch(await (await get(path)).text(), /Refresh downloads|Files verified/);
+  assert.doesNotMatch(await (await get(path)).text(), /Refresh downloads|Files written/);
   const start = await refresh();
   assert.equal(start.status, 303);
   assert.equal(new URL(start.headers.get('location')).searchParams.get('max_age'), '900');
@@ -248,11 +267,9 @@ test('step-up returns to review without refreshing and a revoked manager cannot 
   assert.equal(await work(), false);
   t.after(() => { delete provider.onUserInfo; });
   provider.onUserInfo = () => owner.query('DELETE FROM collection_grants');
-  const denied = await refresh();
-  assert.equal(denied.status, 403);
-  for (const response of [denied, await get(path)]) {
+  for (const response of [await refresh(), await get(path)]) {
     assert.equal(response.status, 403);
-    assert.doesNotMatch(await response.text(), /Refresh downloads|Files verified/);
+    assert.doesNotMatch(await response.text(), /Refresh downloads|Files written/);
   }
   assert.equal(await work(), false);
   assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
@@ -268,6 +285,7 @@ test('failed builds keep the previous files and a manager can refresh them', asy
     [{ status: 'queued', failure: 'build', progress: 2 }]);
   const retry = await owner.query('SELECT extract(epoch FROM available_at-clock_timestamp())::float AS seconds FROM exports');
   assert.ok(Math.abs(retry.rows[0].seconds - 5) < 0.5);
+  assert.match(await (await get(collection + '/admin')).text(), /Files written 2/);
   assert.equal(await work(), false);
   assert.deepEqual(await (await fetch(base + 'manifest.json')).json(), previous);
   for (let i = 0; i < 2; i++) {
@@ -307,12 +325,35 @@ async function waitForBlockedWorker(client, count = 1) {
   assert.fail('worker did not reach the lock');
 }
 
+test('a refresh waiting for the export row rechecks recent sign-in before queueing', async t => {
+  await work();
+  const now = Math.floor(Date.now() / 1000) + 15;
+  t.mock.timers.enable({ apis: ['Date'], now: now * 1000 });
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=to_timestamp($1)', [now - 900]);
+  const lock = await owner.connect();
+  let refresh;
+  try {
+    await lock.query('BEGIN; SELECT FROM exports FOR UPDATE');
+    refresh = post(collection + '/admin', { action: 'refresh' });
+    await waitForBlockedWorker(lock);
+    t.mock.timers.tick(1000);
+  } finally {
+    await lock.query('ROLLBACK');
+    lock.release();
+  }
+  const challenge = await refresh;
+  assert.equal(challenge.status, 303);
+  assert.equal(new URL(challenge.headers.get('location')).searchParams.get('max_age'), '900');
+  assert.equal(await work(), false);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+});
+
 test('a manager can check progress without replacing or auditing a running attempt', async () => {
   await owner.query(`UPDATE exports SET status='running', attempts=1, lease=gen_random_uuid(),
     lease_until=clock_timestamp()+interval '30 seconds', progress=2`);
   const before = await owner.query('SELECT * FROM exports');
   const admin = await (await get(collection + '/admin')).text();
-  assert.match(admin, /Processing · Collection revision 1 · Files verified 2/);
+  assert.match(admin, /Processing · Collection revision 1 · Files written 2/);
   assert.doesNotMatch(admin, /Refresh downloads/);
   const response = await post(collection + '/admin', { action: 'refresh' });
   assert.equal(response.status, 409);
@@ -334,13 +375,11 @@ for (const action of ['restrict', 'archive']) {
     try {
       // Queue the visibility confirmation before the worker at the switch lock.
       const path = collection + '/admin';
-      const html = await (await get(path)).text();
-      const csrf = /name="csrf" value="([^"]+)"/.exec(html)[1];
-      const send = (url, fields) => get(url, { method: 'POST', redirect: 'manual', headers: { origin, cookie },
-        body: new URLSearchParams({ csrf, ...fields }) });
+      const { csrf, revision } = await form(path);
+      const send = formSender(get, origin, cookie, csrf);
       const proposal = await send(path, action === 'restrict'
-        ? { action: 'policy', revision: 1, public_level: 0, registered_level: 0, country: 'BR', region: 'BR-SP' }
-        : { action, revision: 1 });
+        ? { action: 'policy', revision, public_level: 0, registered_level: 0, country: 'BR', region: 'BR-SP' }
+        : { action, revision });
       const reviewPath = proposal.headers.get('location');
       const review = grantConfirmation(await (await get(reviewPath)).text());
       await lock.query('BEGIN; LOCK TABLE collections IN EXCLUSIVE MODE');
@@ -682,7 +721,7 @@ test('failed first builds display a safe manager status and allow retry', async 
   assert.doesNotMatch(await (await fetch(origin + collection)).text(), /Queued|Could not build the files/);
   assert.equal((await post(collection + '/admin', { action: 'refresh' })).status, 303);
   assert.equal(await work(), true);
-  assert.match(await (await get(collection + '/admin')).text(), /Files verified.*3/);
+  assert.match(await (await get(collection + '/admin')).text(), /Files written.*3/);
 });
 
 test('an abandoned third publication fails without a fourth attempt and allows manual refresh', async () => {

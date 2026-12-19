@@ -3,7 +3,7 @@ export default {
   missingBookmark: "This bookmark is unavailable. Browse Collections or sign in to continue.",
   noDownloads: 'No downloads are available yet.', currentVersion: 'Current version', lastVersion: 'Last successful version',
   manifest: 'Manifest', checksums: 'Checksums',
-  checkBuild: 'Check build status', verifiedFiles: 'Files verified',
+  checkBuild: 'Check build status', writtenFiles: 'Files written',
   exportStatus: { queued: 'Queued', running: 'Processing', succeeded: 'Ready', failed: 'Failed' },
   exportFailure: { build: 'Could not build the files.', switch: 'Could not publish the files.', lease: 'The worker timed out.' },
   exports: 'Downloads', checkExport: 'Check download', prepareExport: 'Prepare download', refreshExports: 'Refresh downloads',

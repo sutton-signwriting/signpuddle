@@ -108,20 +108,34 @@ export async function memberAccess(db: PoolClient, authority: Authority, cid: st
   return selected;
 }
 
-export function requireSiteGrant(item: CollectionPolicySnapshot, authority: Authority, role: keyof typeof levels | 'writer-edit') {
-  if (item.require_site_grant && !covers(authority.grants, role === 'writer-edit' ? 'edit' : role, item)) throw new AdminError(403);
+function permitsSiteAction(item: CollectionPolicySnapshot, authority: Authority, role: keyof typeof levels | 'writer-edit') {
+  return !item.require_site_grant || covers(authority.grants, role === 'writer-edit' ? 'edit' : role, item);
 }
 
-export async function inspectBuild(sessions: SessionStore, actor: Actor, previous: CollectionPolicySnapshot) {
+export function requireSiteGrant(item: CollectionPolicySnapshot, authority: Authority, role: keyof typeof levels | 'writer-edit') {
+  if (!permitsSiteAction(item, authority, role)) throw new AdminError(403);
+}
+
+async function withRecentPolicy<T>(sessions: SessionStore, actor: Actor, previous: CollectionPolicySnapshot,
+  role: 'admin' | 'manage', read: (db: PoolClient, authority: Authority, item: CollectionPolicySnapshot) => Promise<T>) {
+  requireLevel(previous, levels[role]);
   return sessions.write(actor, previous.require_site_grant ? 'privileged' : 'recent', async (db, authority, recheck) => {
-    const { rows: [build] } = await db.query(`
-      SELECT x.status, x.failure, x.progress, x.revision, c.country, c.region, c.require_site_grant
-      FROM exports x JOIN collections c ON c.id=x.collection_id JOIN collection_access($1) a ON a.id=c.id
-      WHERE a.level >= $2 AND c.id=$3 AND c.public_level=1 AND x.actor_id IS NULL
-    `, [actor.id, levels.manage, previous.id]);
-    if (!build || (build.require_site_grant && !covers(authority.grants, 'manage', build))) return;
+    // Reauthorize the entire page after UserInfo, including any alphabet mappings.
+    await db.query('SELECT id FROM collections WHERE id=$1 FOR SHARE', [previous.id]);
+    const item = await loadPolicy(db, previous.id, actor.id, role === 'manage');
+    if (!item) throw new AdminError(404);
+    requireLevel(item, levels[role]);
     await recheck();
-    return build;
+    return read(db, authority, item);
+  });
+}
+
+export function inspectBuild(sessions: SessionStore, actor: Actor, previous: CollectionPolicySnapshot) {
+  return withRecentPolicy(sessions, actor, previous, 'manage', async (db, authority, item) => {
+    const build = item.public_level && permitsSiteAction(item, authority, 'manage') &&
+      (await db.query(`SELECT status, failure, progress, revision FROM exports
+        WHERE collection_id=$1 AND actor_id IS NULL`, [item.id])).rows[0];
+    return { item, build };
   });
 }
 
@@ -129,15 +143,8 @@ export async function withMemberPolicy<T>(pool: Pool, sessions: SessionStore, ac
   read: (db: PoolClient, authority: Authority, item: CollectionPolicySnapshot) => Promise<T>) {
   const previous = await loadPolicy(pool, cid, actor.id);
   if (!previous) throw new AdminError(404);
-  requireLevel(previous, levels.admin);
-  return sessions.write(actor, previous.require_site_grant ? 'privileged' : 'recent', async (db, authority, recheck) => {
-    // Serialize with grant changes, then check Admin before any account lookup.
-    await db.query('SELECT id FROM collections WHERE id=$1 FOR SHARE', [cid]);
-    const item = await loadPolicy(db, cid, actor.id);
-    if (!item) throw new AdminError(404);
-    requireLevel(item, levels.admin);
+  return withRecentPolicy(sessions, actor, previous, 'admin', (db, authority, item) => {
     requireSiteGrant(item, authority, 'admin');
-    await recheck();
     return read(db, authority, item);
   });
 }

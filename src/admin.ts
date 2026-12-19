@@ -228,14 +228,14 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
       const previous = await loadPolicy(db, cid, actor.id, !write && actor.recent);
       if (!previous) return fail(404);
       requireLevel(previous, members ? levels.admin : levels.manage);
-      const build = storage.store && previous.public_level && actor.recent &&
-        await inspectBuild(sessions, actor, previous);
+      const { item, build } = storage.store && previous.public_level && actor.recent
+        ? await inspectBuild(sessions, actor, previous) : { item: previous, build: undefined };
       const pending = parseCookie(req.headers.cookie ?? '')[mediaNotice] === noticeMarker(actor.sessionId, path, 'media');
       if (pending) res.clearCookie(mediaNotice, cookie);
       res.send(templates.render('admin.njk', {
         feedback: pending && t.mediaPending,
         ...context, csrf, recent: actor.recent, roles, levels, kinds, icons, switches: switchesFor(path),
-        item: previous, path, cid, build, revision: previous.policy_revision,
+        item, path, cid, build, revision: item.policy_revision,
       }));
     } catch (error) {
       if (error instanceof ConfirmationRequired) {

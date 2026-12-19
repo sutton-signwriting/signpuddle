@@ -3,7 +3,7 @@ export default {
   missingBookmark: "Este link não está disponível. Explore as coleções ou entre para continuar.",
   noDownloads: 'Ainda não há downloads disponíveis.', currentVersion: 'Versão atual', lastVersion: 'Última versão gerada com sucesso',
   manifest: 'Manifesto', checksums: 'Somas de verificação',
-  checkBuild: 'Verificar progresso', verifiedFiles: 'Arquivos verificados',
+  checkBuild: 'Verificar progresso', writtenFiles: 'Arquivos gravados',
   exportStatus: { queued: 'Na fila', running: 'Processando', succeeded: 'Pronto', failed: 'Falhou' },
   exportFailure: { build: 'Não foi possível criar os arquivos.', switch: 'Não foi possível publicar os arquivos.', lease: 'O tempo de processamento acabou.' },
   exports: 'Downloads', checkExport: 'Verificar download', prepareExport: 'Preparar download', refreshExports: 'Atualizar downloads',
