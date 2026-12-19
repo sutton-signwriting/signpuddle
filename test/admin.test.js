@@ -580,7 +580,7 @@ test('Cards switch among readable Collections and offer actions at Add and Manag
   for (const tool of ['signmaker','signtext','customize','columnmaker','translate','fingerspell']) {
     assert.ok(add.includes(collection + '/tools/' + tool));
   }
-  for (const suffix of ['', '?type=sign', '?type=symbol', '?type=query']) {
+  for (const suffix of ['', '?type=sign', '?type=symbol&amp;spoken=pt', '?type=query&amp;spoken=pt']) {
     assert.ok(add.includes(collection + '/search' + suffix + '"'));
   }
   await owner.query(`INSERT INTO entries(collection_id,sign)

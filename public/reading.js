@@ -22,6 +22,6 @@ window.addEventListener('pageshow', event => {
 results.addEventListener('keydown', event => {
   if (event.key === 'Escape' && location.hash === '#preview') {
     results.querySelector('aside a').click();
-    results.querySelector('[aria-current]').focus();
+    (results.querySelector('a:target') ?? results.querySelector('[aria-current]')).focus();
   }
 });

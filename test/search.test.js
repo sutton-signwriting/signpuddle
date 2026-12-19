@@ -4,16 +4,22 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { before, test } from 'node:test';
 import { promisify } from 'node:util';
-import { Client } from 'pg';
+import { Client, Pool } from 'pg';
 import { chromium } from 'playwright';
-import { startService } from '../support/service.js';
+import { createApp } from '../dist/app.js';
+import { httpsFixture } from '../support/login.js';
+import { startDatabase } from '../support/service.js';
 
 const collection = '/en/collections/00000000-0000-4000-8000-000000000001';
 let origin, owner;
 before(async t => {
+  let db;
+  t.after(() => db?.end());
   t.after(() => owner?.end());
-  const service = await startService(t);
-  origin = service.origin;
+  const service = await startDatabase(t);
+  db = new Pool({ connectionString: service.webUrl });
+  const listen = await httpsFixture(t);
+  origin = await listen('127.0.0.1', createApp(db, {}));
   await promisify(execFile)(process.execPath, ['dist/migrate.js'], {
     env: { DATABASE_URL: service.ownerUrl },
   });
@@ -26,7 +32,7 @@ before(async t => {
 test('a reader can search by exact term without JavaScript and share the localized URL', async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ javaScriptEnabled: false });
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
   page.setDefaultTimeout(2500);
   await page.goto(origin + collection);
   assert.equal(await page.getByLabel('Word').count(), 1);
@@ -45,7 +51,7 @@ test('a reader can search by exact term without JavaScript and share the localiz
 test('literal matches agree with a reference scan across modes and pages', async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ javaScriptEnabled: false });
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
   const q = 'é%_\\strasse';
   const spelling = 'E\u0301%_\\Straße';
   const fixtures = [
@@ -145,7 +151,7 @@ test('search throttling honors the locale prefix and browser preferences', async
 test('symbol controls locate variants in the sequence or passage without JavaScript', async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ javaScriptEnabled: false });
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
   page.setDefaultTimeout(2500);
   await page.goto(origin + collection);
   await page.getByRole('link', { name: 'Search by symbol' }).click();
@@ -198,7 +204,7 @@ test('indexed FSW queries agree with a per-sign scan of passages', async () => {
 test('sign equality and derived queries keep selected options and position links', async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ javaScriptEnabled: false });
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
   page.setDefaultTimeout(2500);
   await page.goto(origin + collection);
   await page.getByRole('link', { name: 'Search by sign', exact: true }).click();
@@ -277,7 +283,7 @@ test('structural search preserves sequence separators and options across pages',
   t.after(() => owner.query('DELETE FROM entries WHERE id=ANY($1)', [rows.map(row => row.id)]));
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ javaScriptEnabled: false });
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
   const response = await page.goto(origin + collection + '/search?type=sign&q=' + sign + '&mode=structural&sequence=1&locations=1');
   assert.equal(response.status(), 200);
   assert.equal(await page.locator('h2').innerText(), 'Entries (13)');
@@ -340,7 +346,7 @@ test('a broad sign query asks for a narrower pattern without returning partial r
 async function frequencyBrowser(t) {
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ javaScriptEnabled: false, extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.83' } });
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false, extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.83' } });
   page.setDefaultTimeout(2500);
   return page;
 }
@@ -490,6 +496,22 @@ test('word search filters distinct Entries by topic and sorts by preferred term 
   assert.equal(new URL(page.url()).searchParams.get('page'), '2');
 });
 
+async function* searchPages(t, client) {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const javaScriptEnabled of [false, true]) {
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      const page = await browser.newPage({
+        ignoreHTTPSErrors: true, javaScriptEnabled, viewport: { width, height }, hasTouch: width < 1000,
+        extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.' + client++ },
+      });
+      page.setDefaultTimeout(4000);
+      yield { page, javaScriptEnabled };
+      await page.close();
+    }
+  }
+}
+
 test('localized prefix searches return to page two through Split and browser Back in every layout', async t => {
   const topic = 'Chá & café ' + '花'.repeat(70);
   const { rows } = await owner.query(`WITH added AS (
@@ -499,67 +521,58 @@ test('localized prefix searches return to page two through Split and browser Bac
     SELECT id,1,'Tea ' || chr(64+row_number() OVER ()::int),'pt' FROM added RETURNING entry_id`,
   [collection.split('/').pop(), topic]);
   t.after(() => owner.query('DELETE FROM entries WHERE id=ANY($1)', [rows.map(row => row.entry_id)]));
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  let client = 100;
-  for (const javaScriptEnabled of [false, true]) {
-    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
-      const page = await browser.newPage({ javaScriptEnabled, viewport: { width, height }, hasTouch: width < 1000,
-        extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.' + client++ } });
-      page.setDefaultTimeout(4000);
-      const filters = { spoken: 'pt', topic, sort: 'desc' };
-      await page.goto(origin + collection + '?' + new URLSearchParams(filters));
-      const word = page.getByRole('textbox');
-      await word.fill('Tea');
-      await page.getByLabel('Match').selectOption('prefix');
-      await word.press('Enter');
-      await page.locator('[rel=next]').click();
-      const hits = page.locator('li a.open');
-      for (const [index, locale, layout] of [[1, 'pt-BR', 'reader'], [2, 'ar', 'columns'], [0, 'en', 'cards']]) {
-        await page.locator('[hreflang="' + locale + '"]').click();
-        await page.locator('.layouts a').nth(index).press('Enter');
-        await page.waitForURL(url => (url.searchParams.get('layout') ?? 'cards') === layout);
-        const check = async () => {
-          const url = new URL(page.url());
-          assert.ok(url.pathname.startsWith('/' + locale + '/'));
-          for (const [name, value] of Object.entries({ ...filters, q: 'Tea', mode: 'prefix', page: '2' })) {
-            assert.equal(url.searchParams.get(name), value);
-          }
-          assert.equal(url.searchParams.get('layout') ?? 'cards', layout);
-          assert.deepEqual((await hits.allTextContents()).map(term => term.trim()), ['Tea B', 'Tea A']);
-          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-        };
-        await check();
-        if (index === 1) await page.locator("li a[href$='#preview']").first().click();
-        const open = index === 1 ? page.locator('#preview .primary') : hits.first();
-        await open.focus();
-        await open.press('Enter');
-        await page.waitForURL(/entries\//);
-        await page.goBack();
-        await check();
-        await open.click();
-        await page.locator('[rel=up]').click();
-        await check();
-        assert.equal(new URL(page.url()).hash, '#' + await page.locator('li:has([aria-current])').getAttribute('id'));
-      }
-      for (const locale of ['pt-BR', 'ar', 'en']) {
-        const path = origin + '/' + locale + collection.slice(3);
-        const response = await page.goto(path + '/search?q=Tea&mode=prefix&page=0');
-        assert.equal(response.status(), 422);
-        assert.ok(await page.getByRole('alert').isVisible());
-        assert.equal(await word.inputValue(), 'Tea');
-        assert.ok(await word.evaluate(el => el === document.activeElement));
-        await word.fill('absent');
-        await word.press('Enter');
-        const feedback = page.getByRole('status');
-        assert.ok(await feedback.isVisible());
+  for await (const { page } of searchPages(t, 100)) {
+    const filters = { spoken: 'pt', topic, sort: 'desc' };
+    await page.goto(origin + collection + '?' + new URLSearchParams(filters));
+    const word = page.getByRole('textbox');
+    await word.fill('Tea');
+    await page.getByLabel('Match').selectOption('prefix');
+    await word.press('Enter');
+    await page.locator('[rel=next]').click();
+    const hits = page.locator('li a.open');
+    for (const [index, locale, layout] of [[1, 'pt-BR', 'reader'], [2, 'ar', 'columns'], [0, 'en', 'cards']]) {
+      await page.locator('[hreflang="' + locale + '"]').click();
+      await page.locator('.layouts a').nth(index).press('Enter');
+      await page.waitForURL(url => (url.searchParams.get('layout') ?? 'cards') === layout);
+      const check = async () => {
+        const url = new URL(page.url());
+        assert.ok(url.pathname.startsWith('/' + locale + '/'));
+        for (const [name, value] of Object.entries({ ...filters, q: 'Tea', mode: 'prefix', page: '2' })) {
+          assert.equal(url.searchParams.get(name), value);
+        }
+        assert.equal(url.searchParams.get('layout') ?? 'cards', layout);
+        assert.deepEqual((await hits.allTextContents()).map(term => term.trim()), ['Tea B', 'Tea A']);
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-        await feedback.getByRole('link').first().click();
-        assert.ok(await word.evaluate(el => el === document.activeElement));
-        await feedback.getByRole('link').last().click();
-        assert.equal(page.url(), path);
-      }
-      await page.close();
+      };
+      await check();
+      if (index === 1) await page.locator("li a[href$='#preview']").first().click();
+      const open = index === 1 ? page.locator('#preview .primary') : hits.first();
+      await open.focus();
+      await open.press('Enter');
+      await page.waitForURL(/entries\//);
+      await page.goBack();
+      await check();
+      await open.click();
+      await page.locator('[rel=up]').click();
+      await check();
+      assert.equal(new URL(page.url()).hash, '#' + await page.locator('li:has([aria-current])').getAttribute('id'));
+    }
+    for (const locale of ['pt-BR', 'ar', 'en']) {
+      const path = origin + '/' + locale + collection.slice(3);
+      const response = await page.goto(path + '/search?q=Tea&mode=prefix&page=0');
+      assert.equal(response.status(), 422);
+      assert.ok(await page.getByRole('alert').isVisible());
+      assert.equal(await word.inputValue(), 'Tea');
+      assert.ok(await word.evaluate(el => el === document.activeElement));
+      await word.fill('absent');
+      await word.press('Enter');
+      const feedback = page.getByRole('status');
+      assert.ok(await feedback.isVisible());
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await feedback.getByRole('link').first().click();
+      assert.ok(await word.evaluate(el => el === document.activeElement));
+      await feedback.getByRole('link').last().click();
+      assert.equal(page.url(), path);
     }
   }
 });
@@ -574,92 +587,92 @@ test('inline Symbol and Query return to the late passage hit in localized result
     SELECT id,1,CASE WHEN topic IS NULL THEN 'Other' ELSE 'Tea ' || chr(64+row_number() OVER (PARTITION BY topic)::int) END,'pt'
     FROM added RETURNING entry_id`, [collection.split('/').pop(), late]);
   t.after(() => owner.query('DELETE FROM entries WHERE id=ANY($1)', [rows.map(row => row.entry_id)]));
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  let client = 130;
-  for (const javaScriptEnabled of [false, true]) {
-    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
-      const page = await browser.newPage({ javaScriptEnabled, viewport: { width, height }, hasTouch: width < 1000,
-        extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.' + client++ } });
-      page.setDefaultTimeout(4000);
-      const filters = { spoken: 'pt', topic: 'Tea', sort: 'desc' };
-      await page.goto(origin + collection + '?' + new URLSearchParams(filters));
-      for (const type of ['symbol', 'query']) {
-        await page.locator('nav a[href*="type=' + type + '"]').first().click();
-        const input = page.getByRole('textbox');
-        const criteria = type === 'symbol' ? { type, q: '15a', fill: '1', rotation: '0', part: 'any' }
-          : { type, q: 'QS15auu' };
-        assert.match(await input.evaluate(el => el.ariaDescribedByElements[0].innerText), /15a/);
-        await input.fill(criteria.q);
-        if (type === 'symbol') {
-          for (const name of ['fill', 'rotation', 'part']) await page.locator('[name=' + name + ']').selectOption(criteria[name]);
-        }
-        await input.press('Enter');
-        await page.getByRole('button', { name: 'Filter', exact: true }).click();
-        await page.locator('[rel=next]').click();
-        const hit = page.locator('li a[href$="#signtext-64"]');
-        for (const [index, locale] of [[1, 'pt-BR'], [2, 'ar'], [0, 'en']]) {
-          await page.locator('[hreflang="' + locale + '"]').click();
-          await page.locator('.layouts a').nth(index).click();
-          const check = async () => {
-            const url = new URL(page.url());
-            assert.ok(url.pathname.startsWith('/' + locale + '/'));
-            for (const [key, value] of Object.entries({ ...filters, ...criteria, page: '2' })) {
-              assert.equal(url.searchParams.get(key), value, key);
-            }
-            assert.equal(url.searchParams.get('layout') ?? 'cards', ['cards', 'reader', 'columns'][index]);
-            if (index !== 1) assert.equal(url.searchParams.get('hit'), 'signtext-64');
-            assert.equal((await page.locator('li a.open').innerText()).trim(), 'Tea A');
-            assert.equal(await page.locator('li a[href$="#sign-1"]').count(), type === 'symbol' ? 1 : 0);
-            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-          };
-          await check();
-          await hit.press('Enter');
-          await page.waitForURL(/#signtext-64$/);
-          assert.equal(await page.locator(':focus').textContent(), 'M550x550S15a10490x490');
-          await page.goBack();
-          await check();
-          await hit.click();
-          await page.locator('[rel=up]').click();
-          await check();
-          assert.equal(new URL(page.url()).hash, '#' + await hit.getAttribute('id'));
-          assert.ok(await hit.evaluate(el => el === document.activeElement));
-        }
+  for await (const { page, javaScriptEnabled } of searchPages(t, 130)) {
+    const filters = { spoken: 'pt', topic: 'Tea', sort: 'desc' };
+    await page.goto(origin + collection + '?' + new URLSearchParams(filters));
+    for (const type of ['symbol', 'query']) {
+      await page.locator('nav a[href*="type=' + type + '"]').first().click();
+      const input = page.getByRole('textbox');
+      const criteria = type === 'symbol' ? { type, q: '15a', fill: '1', rotation: '0', part: 'any' }
+        : { type, q: 'QS15auu' };
+      assert.match(await input.evaluate(el => el.ariaDescribedByElements[0].innerText), /15a/);
+      await input.fill(criteria.q);
+      if (type === 'symbol') {
+        for (const name of ['fill', 'rotation', 'part']) await page.locator('[name=' + name + ']').selectOption(criteria[name]);
       }
-      await page.close();
+      await input.press('Enter');
+      await page.getByRole('button', { name: 'Filter', exact: true }).click();
+      await page.locator('[rel=next]').click();
+      const hit = page.locator('li a[href$="#signtext-64"]');
+      for (const [index, locale] of [[1, 'pt-BR'], [2, 'ar'], [0, 'en']]) {
+        await page.locator('[hreflang="' + locale + '"]').click();
+        await page.locator('.layouts a').nth(index).click();
+        const check = async () => {
+          const url = new URL(page.url());
+          assert.ok(url.pathname.startsWith('/' + locale + '/'));
+          for (const [key, value] of Object.entries({ ...filters, ...criteria, page: '2' })) {
+            assert.equal(url.searchParams.get(key), value, key);
+          }
+          assert.equal(url.searchParams.get('layout') ?? 'cards', ['cards', 'reader', 'columns'][index]);
+          if (index !== 1) assert.equal(url.searchParams.get('hit'), 'signtext-64');
+          assert.equal((await page.locator('li a.open').innerText()).trim(), 'Tea A');
+          assert.equal(await page.locator('li a[href$="#sign-1"]').count(), type === 'symbol' ? 1 : 0);
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        };
+        await check();
+        await hit.press('Enter');
+        await page.waitForURL(/#signtext-64$/);
+        assert.equal(await page.locator(':focus').textContent(), 'M550x550S15a10490x490');
+        await page.goBack();
+        await check();
+        await hit.click();
+        await page.locator('[rel=up]').click();
+        await check();
+        assert.equal(new URL(page.url()).hash, '#' + await hit.getAttribute('id'));
+        assert.ok(await hit.evaluate(el => el === document.activeElement));
+      }
+      const reader = page.getByRole('link', { name: 'Reader', exact: true });
+      await reader.click();
+      const preview = page.locator('#preview');
+      if (javaScriptEnabled) await preview.press('Escape');
+      else await preview.getByRole('link', { name: 'Back to results' }).click();
+      await page.waitForURL(url => url.hash.startsWith('#signtext-64-'));
+      assert.ok(await hit.evaluate(el => el === document.activeElement));
+      await reader.click();
+      await preview.getByRole('link', { name: 'Open Entry', exact: true }).click();
+      assert.equal(new URL(page.url()).hash, '#signtext-64');
+      await page.locator('[rel=up]').click();
+      assert.ok(await hit.evaluate(el => el === document.activeElement));
+      await page.getByRole('link', { name: 'Cards', exact: true }).click();
     }
   }
 });
 
 test('localized Symbol and Query forms distinguish correction from empty results', async t => {
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  let client = 150;
-  for (const javaScriptEnabled of [false, true]) {
-    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
-      const page = await browser.newPage({ javaScriptEnabled, viewport: { width, height }, hasTouch: width < 1000,
-        extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.' + client++ } });
-      page.setDefaultTimeout(3000);
-      for (const locale of ['pt-BR', 'ar', 'en']) {
-        const path = origin + '/' + locale + collection.slice(3);
-        for (const [type, invalid, empty] of [['symbol', '3ff', '15a'], ['query', 'QS15auu!', 'QS15auu']]) {
-          const response = await page.goto(path + '/search?type=' + type + '&q=' + invalid);
-          assert.equal(response.status(), 422);
-          const input = page.getByRole('textbox');
-          assert.ok(await page.getByRole('alert').isVisible());
-          assert.equal(await input.inputValue(), invalid);
-          assert.ok(await input.evaluate(el => el === document.activeElement));
-          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-          await input.fill(empty);
-          await input.press('Enter');
-          const feedback = page.getByRole('status');
-          await feedback.getByRole('link').first().click();
-          assert.ok(await input.evaluate(el => el === document.activeElement));
-          await feedback.getByRole('link').last().click();
-          assert.equal(page.url(), path);
-        }
+  for await (const { page } of searchPages(t, 150)) {
+    for (const [locale, symbol, query, none] of [
+      ['pt-BR', /Confira a base ISWA/, /consulta FSW completa/, /Nenhuma entrada correspondente/],
+      ['ar', /تحقق من قاعدة ISWA/, /استعلام FSW كاملًا/, /لا توجد مداخل مطابقة/],
+      ['en', /Check the ISWA base/, /complete FSW query/, /No matching Entries/],
+    ]) {
+      const path = origin + '/' + locale + collection.slice(3);
+      for (const [type, invalid, empty] of [['symbol', '3ff', '15a'], ['query', 'QS15auu!', 'QS15auu']]) {
+        const response = await page.goto(path + '/search?type=' + type + '&q=' + invalid);
+        assert.equal(response.status(), 422);
+        const input = page.getByRole('textbox');
+        assert.match(await page.getByRole('alert').innerText(), type === 'symbol' ? symbol : query);
+        assert.equal(await input.inputValue(), invalid);
+        assert.ok(await input.evaluate(el => el === document.activeElement));
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await input.fill(empty);
+        await input.press('Enter');
+        const feedback = page.getByRole('status');
+        assert.match(await feedback.innerText(), none);
+        await feedback.getByRole('link').first().click();
+        assert.ok(await input.evaluate(el => el === document.activeElement));
+        await feedback.getByRole('link').last().click();
+        assert.equal(page.url(), path);
       }
-      await page.close();
     }
   }
 });
