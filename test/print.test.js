@@ -61,6 +61,18 @@ test('Customize preserves paint order and alpha in SVG, PNG and print', async t 
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
+  function sample(bytes, response, points) {
+    const src = 'data:' + response.headers.get('content-type') + ';base64,' + bytes.toString('base64');
+    return page.evaluate(async ({ src, points }) => {
+      const image = new Image();
+      image.src = src;
+      await image.decode();
+      const ctx = document.createElement('canvas').getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      const pixels = points.map(([x, y]) => Array.from(ctx.getImageData(x, y, 1, 1).data));
+      return [image.width, image.height, ...pixels];
+    }, { src, points });
+  }
   const style = { value: 'M530x530S10000490x490S10000500x500', scale: '2', padding: '3',
     color: '#123abc', fill: '#00ff11', background: '#fedcba' };
   const clear = [0, 0, 0, 0];
@@ -81,19 +93,16 @@ test('Customize preserves paint order and alpha in SVG, PNG and print', async t 
       assert.equal(response.status, 200);
       const bytes = Buffer.from(await response.arrayBuffer());
       if (action === 'svg') assert.equal(bytes.toString(), svg);
-      const pixels = await page.evaluate(async src => {
-        const image = new Image();
-        image.src = src;
-        await image.decode();
-        const ctx = document.createElement('canvas').getContext('2d');
-        ctx.drawImage(image, 0, 0);
-        const pixel = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data);
-        // At (13,28) the first hand's bottom stroke lies under the second palm.
-        return [image.width, image.height, pixel(0, 0), pixel(34, 10), pixel(16, 46),
-          pixel(32, 62), pixel(26, 62)];
-      }, 'data:' + response.headers.get('content-type') + ';base64,' + bytes.toString('base64'));
+      // At (13,28) the first hand's bottom stroke lies under the second palm.
+      const pixels = await sample(bytes, response, [[0, 0], [34, 10], [16, 46], [32, 62], [26, 62]]);
       assert.deepEqual(pixels, [92, 92, background, ink, fill, fill, ink], action);
     }
+  }
+  for (const action of ['svg', 'png']) {
+    const response = await submit('customize', { value: 'M521x520S10000490x490', scale: '0.25',
+      background: '#fedcba', action });
+    const bytes = Buffer.from(await response.arrayBuffer());
+    assert.deepEqual(await sample(bytes, response, [[7, 7]]), [8, 8, paper], action);
   }
 });
 
@@ -200,11 +209,22 @@ test('Customize keeps safe settings and the requested action through corrections
     if (value === 'on') assert.ok(await field.isChecked());
     else assert.equal(await field.evaluate(el => el.value), value);
   }
-  for (const scale of ['0.25', '4']) {
+  const live = await browser.newPage({ javaScriptEnabled: false, ignoreHTTPSErrors: true });
+  await live.goto(root + '/tools/customize');
+  await live.locator('textarea').fill(sign);
+  await live.locator('[name=scale]').fill('1e0');
+  await live.getByRole('button', { name: 'Preview' }).click();
+  assert.equal(await live.locator('[name=scale]').inputValue(), '1');
+  assert.equal(await live.getByRole('img').count(), 1);
+  await live.goto(root + '/tools/columnmaker');
+  await live.locator('textarea').fill('invalid');
+  await live.locator('button[value=print]').click();
+  assert.equal(await live.locator('form button').first().getAttribute('value'), 'print');
+  for (const [scale, width] of [['0.25', 40], ['.5', 79], ['4', 632]]) {
     const valid = await submit('customize', { ...params, scale });
     assert.equal(valid.status, 200);
     const bytes = Buffer.from(await valid.arrayBuffer());
-    assert.equal(bytes.readUInt32BE(16), scale === '4' ? 632 : 40);
+    assert.equal(bytes.readUInt32BE(16), width);
   }
 });
 
@@ -222,6 +242,9 @@ test('Localized Customize works by touch and keyboard with a preview-only checke
     ]) {
       const path = site.replace('/en/', '/' + locale + '/') + '/tools/customize';
       await page.goto(path + '?entry=' + eid);
+      const entry = new URL(path.replace('/tools/customize', '/entries/' + eid));
+      const back = page.locator('a[href="' + entry.pathname + '"]');
+      assert.equal(await back.count(), 1);
       assert.equal(await page.locator('textarea[readonly]').inputValue(), sign);
       assert.equal(await page.locator('html').getAttribute('dir'), locale === 'ar' ? 'rtl' : 'ltr');
       const button = page.getByRole('button', { name: preview, exact: true });
@@ -229,6 +252,7 @@ test('Localized Customize works by touch and keyboard with a preview-only checke
       for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
         await page.setViewportSize({ width, height });
         await page.goto(path);
+        assert.equal(await back.count(), 0);
         await page.locator('textarea').fill(sign);
         await page.getByLabel(fill).fill('#11ab22');
         await page.getByLabel(match).tap();

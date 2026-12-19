@@ -26,12 +26,13 @@ function customize(svg: string, style: Style) {
   const fill = knockout ? '#000000' : match ? background : style.fill;
   const sign = svg.replaceAll('class="sym-fill" fill="#ffffff"', `class="sym-fill" fill="${fill}"`)
     .replace('<svg ', `<svg x="${padding}" y="${padding}" fill="${knockout ? '#ffffff' : color}" `);
-  const rect = `<rect width="${w}" height="${h}"`;
+  const paper = transparent ? '' : `<rect width="${width}" height="${height}" fill="${background}"/>`;
   // In paint order, black fills erase previous ink and white strokes restore it.
-  const layers = knockout
-    ? `<mask id="ink">${sign}</mask>${rect} fill="${color}" mask="url(#ink)"/>`
-    : (transparent ? '' : `${rect} fill="${background}"/>`) + sign;
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${w} ${h}">${layers}</svg>`;
+  const ink = knockout
+    ? `<mask id="ink">${sign}</mask><rect width="${w}" height="${h}" fill="${color}" mask="url(#ink)"/>`
+    : sign;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+    ${paper}<g transform="scale(${style.scale})">${ink}</g></svg>`;
 }
 
 // Input is canonical FSW only. A single sign spans at most 499 x 499.

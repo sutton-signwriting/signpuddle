@@ -20,26 +20,22 @@
     <label>{{ t.spacing }}<input type="number" name="spacing" min="0" max="64" required value="{{ options.spacing }}"></label>
     {% else %}
     <div class="sizes">
-    <label>{{ t.scale }} (0.25–4)<input type="number" name="scale" min="0.25" max="4" step="0.01" required value="{{ options.scale }}"></label>
-    <label>{{ t.padding }} (0–64)<input type="number" name="padding" min="0" max="64" required value="{{ options.padding }}"></label>
+      <label>{{ t.scale }} (0.25–4)<input type="number" name="scale" min="0.25" max="4" step="0.01" required value="{{ options.scale }}"></label>
+      <label>{{ t.padding }} (0–64)<input type="number" name="padding" min="0" max="64" required value="{{ options.padding }}"></label>
     </div>
     <div class="colors">
-    <label>{{ t.color }}<input type="color" name="color" value="{{ options.color }}"></label>
-    <label>{{ t.fillColor }}<input type="color" name="fill" value="{{ options.fill }}"></label>
-    <label>{{ t.background }}<input type="color" name="background" value="{{ options.background }}"></label>
+      <label>{{ t.color }}<input type="color" name="color" value="{{ options.color }}"></label>
+      <label>{{ t.fillColor }}<input type="color" name="fill" value="{{ options.fill }}"></label>
+      <label>{{ t.background }}<input type="color" name="background" value="{{ options.background }}"></label>
     </div>
     <label class="toggle"><input type="checkbox" name="match" {% if options.match %}checked{% endif %}>{{ t.matchBackground }}</label>
     <label class="toggle"><input type="checkbox" name="transparent" {% if options.transparent %}checked{% endif %}>{{ t.transparent }}</label>
+    {% endif %}
     <div class="actions full">
-    {% for action in actions %}
-      <button name="action" value="{{ action }}">{{ t[action] or action | upper }}</button>
-    {% endfor %}
+      {% for action in actions %}
+        <button name="action" value="{{ action }}">{{ t[action] or action | upper }}</button>
+      {% endfor %}
     </div>
-    {% endif %}
-    {% if not customizing %}
-    <button>{{ t.preview }}</button>
-    <button name="action" value="print">{{ t.print }}</button>
-    {% endif %}
   </form>
   {% endif %}
   {% if overflow %}<p role="alert">{{ t.overflow }}</p>{% endif %}

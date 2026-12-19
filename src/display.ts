@@ -13,7 +13,10 @@ export type Style = {
 export function styleOptions(body: Record<string, unknown>) {
   const { scale = '1', padding = '0', color = '#000000', fill = '#ffffff', background = '#ffffff', match, transparent } = body;
   const hex = (value: unknown): value is string => typeof value === 'string' && /^#[\da-fA-F]{6}$/.test(value);
-  const numberField = (value: unknown) => typeof value === 'string' && /^-?\d{1,8}(\.\d{1,8})?$/.test(value) ? value : '';
+  function numberField(value: unknown) {
+    if (typeof value !== 'string' || !/^-?(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) return '';
+    return Number.isFinite(+value) ? String(+value) : '';
+  }
   const fields = {
     scale: numberField(scale), padding: numberField(padding),
     color: hex(color) ? color : '#000000', fill: hex(fill) ? fill : '#ffffff',
