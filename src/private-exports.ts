@@ -8,12 +8,14 @@ import nunjucks from 'nunjucks';
 import type { Pool } from 'pg';
 import { languages, locales, timestampFor, uiContext } from './catalogs/v1/index.js';
 import { isUuid } from './collections.js';
+import { removePrivateFile } from './export-cleanup.js';
 import { entries, type Format } from './export-data.js';
-import { enqueue, privateAccess, privateReceipt } from './private-export-jobs.js';
+import { enqueue, privateAccess, privateReceipt, type Receipt } from './private-export-jobs.js';
 import { AuthorizationRequired, SessionEnded, type SessionStore } from './session-store.js';
 import { maxAttempts } from './worker-lease.js';
 import { transaction } from './transaction.js';
 
+const retryAfter = '3';
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
 function deny(res: Response) {
@@ -62,50 +64,66 @@ export function privateExports(db: Pool, sessions: SessionStore, origin: string,
     const download = path + '?job=' + job;
     const receipt = download + '&status=1';
     const csrf = sessions.csrfToken(req);
-    const show = (name: string, result?: Awaited<ReturnType<typeof privateReceipt>>) => {
+    const show = (name: string, result?: Receipt) => {
       const destination = job ? receipt : path;
       res.send(templates.render('export.njk', {
-        ...context, cid, name, path, csrf, receipt, download, format, result, maxAttempts, timestamp: timestampFor(locale),
+        ...context, cid, name, path, csrf, receipt, download, format, result, maxAttempts, retryAfter,
+        timestamp: timestampFor(locale),
         switches: locales.map(tag => ({ tag, name: languages[tag], href: switchLocale({ locale, path: destination }, tag) })),
       }));
     };
     if (req.method === 'POST') {
       if (!csrf || req.body?.csrf !== csrf || req.get('origin') !== origin) return res.status(403).end();
-      const id = await sessions.write(actor, 'ordinary', (client, _, check) => enqueue(client, request, check, job))
+      const queued = await sessions.write(actor, 'ordinary', (client, _, check) => enqueue(client, request, check, job))
         .catch(error => {
           if (!(error instanceof SessionEnded || error instanceof AuthorizationRequired)) throw error;
         });
-      if (!id) return deny(res);
-      return res.redirect(303, path + '?job=' + id + (req.body.receipt === '1' ? '&status=1' : ''));
+      if (!queued) return deny(res);
+      await removePrivateFile(root, queued.replaced);
+      return res.redirect(303, path + '?job=' + queued.id + (req.body.receipt === '1' ? '&status=1' : ''));
     }
-    if (job !== undefined) {
-      const result = await privateReceipt(db, request, job);
-      if (!result) return deny(res);
+    const sameSession = async () => {
       const current = await sessions.use(req, 'poll');
-      if (current?.id !== actor.id || current.sessionId !== actor.sessionId) return deny(res);
-      if (result.status === 'queued' || result.status === 'running') {
-        res.status(202).location(receipt).set('Retry-After', '3');
-      }
-      if (status || result.status !== 'succeeded') return show(result.name, result);
-      if (!result.private_file) return deny(res);
-      const file = await open(join(root, 'export-private', result.private_file));
+      return current?.id === actor.id && current.sessionId === actor.sessionId;
+    };
+    if (job !== undefined) {
+      const initial = await privateReceipt(db, request, job);
+      if (!initial) return deny(res);
+      const retrieve = !status && initial.status === 'succeeded';
+      const file = retrieve && initial.private_file
+        ? await open(join(root, 'export-private', initial.private_file)).catch(error => {
+            if (error.code !== 'ENOENT') throw error;
+          })
+        : undefined;
       try {
+        const info = await file?.stat();
+        if (!await sameSession()) return deny(res);
+        // Opening the file or renewing credentials may outlast the receipt or its grant.
+        const result = await privateReceipt(db, request, job);
+        if (!result) return deny(res);
+        if (result.status === 'queued' || result.status === 'running') {
+          res.status(202).location(receipt).set('Retry-After', retryAfter);
+        }
+        if (!retrieve) return show(result.name, result);
+        if (!file || !info || result.status !== 'succeeded' || result.private_file !== initial.private_file) return deny(res);
         attachment(res, format);
-        const { size } = await file.stat();
-        const range = downloadRange(req, res, size);
+        const range = downloadRange(req, res, info.size);
         if (range === null) return res.end();
-        res.set('Content-Length', String(range ? range.end - range.start + 1 : size));
+        res.set('Content-Length', String(range ? range.end - range.start + 1 : info.size));
         if (req.method === 'HEAD') return res.end();
         await pipeline(file.createReadStream(range), res);
-      } finally { await file.close(); }
+      } finally { await file?.close(); }
       return;
     }
+    const { rows: [plan] } = await db.query(`SELECT content_revision, policy_revision, EXISTS(
+      SELECT FROM active_entries WHERE collection_id=c.id OFFSET 200) AS slow ${privateAccess}`, [actor.id, cid]);
+    if (!plan || !await sameSession()) return deny(res);
     await transaction(db, async client => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      const { rows: [item] } = await client.query(`SELECT c.name, EXISTS(
-        SELECT FROM active_entries WHERE collection_id=c.id OFFSET 200) AS slow ${privateAccess}`, [actor.id, cid]);
+      const { rows: [item] } = await client.query(`SELECT c.name ${privateAccess}
+        AND content_revision=$3 AND policy_revision=$4`, [actor.id, cid, plan.content_revision, plan.policy_revision]);
       if (!item) return deny(res);
-      if (item.slow) return show(item.name);
+      if (plan.slow) return show(item.name);
       attachment(res, format);
       if (req.method === 'HEAD') return res.end();
       await pipeline(entries(client, cid, format), res);

@@ -35,7 +35,7 @@ async function prepare({ pool, root }: ExportContext, job: PrivateJob, signal: A
     await rm(path, { force: true });
     throw error;
   });
-  const saved = await transaction(pool, async db => {
+  const outcome = await transaction(pool, async db => {
     // Start the eligibility statement with a fresh snapshot after both lock waits.
     await db.query('SELECT FROM collections WHERE id=$1 FOR SHARE', [job.collection_id]);
     await db.query('SELECT FROM exports WHERE id=$1 FOR UPDATE', [job.id]);
@@ -43,12 +43,13 @@ async function prepare({ pool, root }: ExportContext, job: PrivateJob, signal: A
       const result = await db.query(`UPDATE exports SET status='succeeded', manifest=$3,
         private_file=lease, progress=$4, lease=NULL, lease_until=NULL
         WHERE ${queue.lockedOwner} AND ${eligiblePrivateExport}`, [...args, info, job.progress]);
-      if (result.rowCount) return true;
+      if (result.rowCount) return 'saved';
     }
-    await db.query(`DELETE FROM exports WHERE ${queue.lockedOwner}`, args);
-    return false;
+    const discarded = await db.query(`DELETE FROM exports WHERE ${queue.lockedOwner}`, args);
+    return discarded.rowCount ? 'discarded' : 'lost';
   });
-  if (!saved) await rm(path, { force: true });
+  if (outcome !== 'saved') await rm(path, { force: true });
+  if (outcome === 'lost') throw new LeaseLost();
 }
 
 export function exportWorker(pool: Pool, root: string) {

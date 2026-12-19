@@ -496,7 +496,12 @@ test('only the requester can retry a current failed private download', async () 
   assert.equal(accepted.status, 303);
   const replacement = accepted.headers.get('location');
   assert.notEqual(replacement, fresh);
-  assert.equal((await retry(fresh + '&status=1', {})).status, 404);
+  const jobs = async () => (await owner.query('SELECT * FROM exports')).rows;
+  const queued = await jobs();
+  const replay = await retry(fresh + '&status=1', {});
+  assert.equal(replay.status, 404);
+  assert.equal(await replay.text(), '');
+  assert.deepEqual(await jobs(), queued);
   assert.equal(await work(), true);
   assert.equal((await (await get(replacement)).json()).entries.length, 201);
 });
@@ -658,25 +663,61 @@ async function deniedDownload(link, site = { origin, cookie }) {
   }
 }
 
-test('a session ending while the receipt is read prevents retrieval and status disclosure', async () => {
+for (const prepared of [false, true]) {
+  test('a session ending during a ' + (prepared ? 'prepared' : 'direct') + ' read prevents disclosure', async () => {
+    let urls;
+    if (prepared) {
+      const link = await requestPrivateExport();
+      await work();
+      urls = [link, link + '&status=1'];
+    } else {
+      assert.equal((await policy(0)).status, 303);
+      urls = ['csv', 'json'].map(format => collection + '/exports/entries.' + format);
+    }
+    const lock = await owner.connect();
+    try {
+      await lock.query('BEGIN; LOCK TABLE ' + (prepared ? 'exports' : 'entries') + ' IN ACCESS EXCLUSIVE MODE');
+      const requests = urls.map(url => get(url, { headers: { cookie, range: 'bytes=0-11' } }));
+      await waitForBlockedWorker(lock, 2);
+      await owner.query('UPDATE partner_session_status SET closing_at=clock_timestamp()');
+      await lock.query('COMMIT');
+      for (const response of await Promise.all(requests)) {
+        assert.equal(response.status, 404);
+        assert.equal(response.headers.get('content-range'), null);
+        assert.equal(await response.text(), '');
+      }
+    } finally {
+      await lock.query('ROLLBACK');
+      lock.release();
+      await owner.query('UPDATE partner_session_status SET closing_at=NULL');
+    }
+  });
+}
+
+test('expiry during the session recheck denies the receipt and Range request', async () => {
   const link = await requestPrivateExport();
   await work();
-  const lock = await owner.connect();
+  const jobs = await owner.connect();
+  const sessions = await owner.connect();
   try {
-    await lock.query('BEGIN; LOCK TABLE exports IN ACCESS EXCLUSIVE MODE');
+    await jobs.query('BEGIN; LOCK TABLE exports IN ACCESS EXCLUSIVE MODE');
     const requests = [link, link + '&status=1'].map(url => get(url, { headers: { cookie, range: 'bytes=0-11' } }));
-    await waitForBlockedWorker(lock, 2);
-    await owner.query('UPDATE partner_session_status SET closing_at=clock_timestamp()');
-    await lock.query('COMMIT');
+    await waitForBlockedWorker(jobs, 2);
+    await sessions.query('BEGIN; LOCK TABLE partner_sessions IN ACCESS EXCLUSIVE MODE');
+    await jobs.query('COMMIT');
+    await waitForBlockedWorker(sessions, 2);
+    await owner.query('UPDATE exports SET expires_at=clock_timestamp()');
+    await sessions.query('COMMIT');
     for (const response of await Promise.all(requests)) {
       assert.equal(response.status, 404);
       assert.equal(response.headers.get('content-range'), null);
       assert.equal(await response.text(), '');
     }
   } finally {
-    await lock.query('ROLLBACK');
-    lock.release();
-    await owner.query('UPDATE partner_session_status SET closing_at=NULL');
+    for (const client of [jobs, sessions]) {
+      await client.query('ROLLBACK');
+      client.release();
+    }
   }
 });
 
@@ -738,12 +779,17 @@ test('slow private exports require a protected request and recheck policy, acces
   await deniedDownload(link + '&status=1', foreign);
   assert.equal((await get(link.replace('.json', '.csv'))).status, 404);
   assert.equal((await fetch(base + 'entries.json')).status, 404);
+  const savedFile = async () => join(root, 'export-private', (await owner.query('SELECT private_file FROM exports')).rows[0].private_file);
+  const superseded = await savedFile();
   await owner.query('UPDATE collections SET policy_revision=policy_revision+1');
-  assert.equal((await get(link)).status, 404);
+  await deniedDownload(link);
   const next = await prepare();
+  await assert.rejects(readFile(superseded), { code: 'ENOENT' });
+  const expired = await savedFile();
   await owner.query("UPDATE exports SET expires_at=now()-interval '1 second'");
-  assert.equal((await get(next)).status, 404);
+  await deniedDownload(next);
   const last = await prepare();
+  await assert.rejects(readFile(expired), { code: 'ENOENT' });
   await owner.query('DELETE FROM collection_grants');
   await deniedDownload(last);
   await deniedDownload(last + '&status=1');
@@ -966,6 +1012,42 @@ async function downloadPage(t, javaScriptEnabled) {
   const button = name => page.getByRole('button', { name, exact: true });
   return { page, fits, focused, link, button };
 }
+
+test('automatic receipt checks show a running heartbeat, recover manually and clear revoked details', async t => {
+  const { page, link, focused } = await downloadPage(t, true);
+  await page.clock.install();
+  const receipt = origin + await requestPrivateExport() + '&status=1';
+  await page.goto(receipt);
+  const status = page.getByRole('status');
+  const refresh = link('Check download');
+  assert.match(await status.innerText(), /Queued.*Entries processed 0/s);
+  const lock = await owner.connect();
+  let preparing;
+  try {
+    await lock.query('BEGIN');
+    await lock.query('SELECT FROM collections WHERE id=$1 FOR UPDATE', [cid]);
+    preparing = work();
+    await waitForBlockedWorker(lock);
+    await page.clock.fastForward(3500);
+    await status.filter({ hasText: 'Processing' }).waitFor();
+    await status.filter({ hasText: 'Entries processed 201' }).waitFor({ timeout: 12000 });
+    assert.ok(await focused(status));
+    await page.route(receipt, route => route.abort(), { times: 1 });
+    await page.clock.fastForward(3500);
+    await status.filter({ hasText: 'Service unavailable' }).waitFor();
+    await refresh.press('Enter');
+    await status.filter({ hasText: 'Entries processed 201' }).waitFor();
+    await owner.query('DELETE FROM collection_grants');
+    await page.clock.fastForward(3500);
+    await status.filter({ hasText: 'Page not found' }).waitFor();
+    assert.doesNotMatch(await page.getByRole('main').innerText(), /Jardim|Download receipt|201|Check download/);
+    assert.ok(await focused(status));
+  } finally {
+    await lock.query('ROLLBACK');
+    lock.release();
+    await preparing;
+  }
+});
 
 for (const javaScriptEnabled of [false, true]) {
   test('localized private download receipt, failure and retry, JavaScript=' + javaScriptEnabled, async t => {

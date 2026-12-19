@@ -4,11 +4,13 @@ import type { Pool } from 'pg';
 import { isUuid } from './collections.js';
 import { inventory, liveDirectory } from './export-paths.js';
 
+export async function removePrivateFile(root: string, file?: string | null) {
+  if (file) await rm(join(root, 'export-private', file), { force: true });
+}
+
 export async function expirePrivateExports(pool: Pool, root: string) {
   const { rows } = await pool.query('DELETE FROM exports WHERE expires_at<=clock_timestamp() RETURNING private_file');
-  for (const row of rows) {
-    if (row.private_file) await rm(join(root, 'export-private', row.private_file), { force: true });
-  }
+  for (const row of rows) await removePrivateFile(root, row.private_file);
 }
 
 export async function removeAbandonedExports(root: string) {

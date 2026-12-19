@@ -10,26 +10,31 @@
   <code dir="ltr">{{ result.id }}</code>
   <p>{{ t.importRevision }} {{ result.revision }} · {{ t.downloadExpiry }}
     <time datetime="{{ result.expires_at.toISOString() }}">{{ timestamp(result.expires_at) }}</time></p>
+  {% endif %}
   <div id="download-progress">
-  <p role="status" tabindex="-1"{% if result.status != 'failed' %} autofocus{% endif %}>
-    <strong>{{ t.exportStatus[result.status] }}</strong> · {{ t.importAttempts }} <bdi>{{ result.attempts }} / {{ maxAttempts }}</bdi>
-    · {{ t.entriesProcessed }} <bdi>{{ result.progress }}</bdi>
-  </p>
-  {% if result.status == 'failed' %}
-  <p role="alert" tabindex="-1" autofocus>{{ t.exportFailure[result.failure] }}</p>
-  {% elif result.status == 'succeeded' %}
-  <div class="actions"><a href="{{ download }}" download>{{ t.downloadFile }} <bdi>{{ format | upper }}</bdi></a></div>
-  {% else %}
-  <div class="actions"><a id="check-download" data-missing="{{ t.missingPage }}" data-error="{{ t.unavailable }}" href="{{ receipt }}">{{ t.checkExport }}</a></div>
-  <script src="/assets/download.js" defer></script>
-  {% endif %}
-  {% endif %}
-  {% if not result or result.status == 'failed' %}
-  <form method="post" action="{{ receipt if result else path }}">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <button name="receipt" value="1"{% if not result %} autofocus{% endif %}>{{ t.tryAgain if result else t.prepareExport }}</button>
-  </form>
-  {% endif %}
-  {% if result %}</div>{% endif %}
+    {% if result %}
+    <p role="status" tabindex="-1"{% if result.status != 'failed' %} autofocus{% endif %}>
+      <strong>{{ t.exportStatus[result.status] }}</strong> · {{ t.importAttempts }} <bdi>{{ result.attempts }} / {{ maxAttempts }}</bdi>
+      · {{ t.entriesProcessed }} <bdi>{{ result.progress }}</bdi>
+    </p>
+    {% if result.status == 'failed' %}
+    <p role="alert" tabindex="-1" autofocus>{{ t.exportFailure[result.failure] }}</p>
+    {% elif result.status == 'succeeded' %}
+    <div class="actions"><a href="{{ download }}" download>{{ t.downloadFile }} <bdi>{{ format | upper }}</bdi></a></div>
+    {% else %}
+    <div class="actions">
+      <a id="check-download" data-delay="{{ retryAfter }}" data-missing="{{ t.missingPage }}"
+         data-error="{{ t.unavailable }}" href="{{ receipt }}">{{ t.checkExport }}</a>
+    </div>
+    <script src="/assets/download.js" defer></script>
+    {% endif %}
+    {% endif %}
+    {% if not result or result.status == 'failed' %}
+    <form method="post" action="{{ receipt if result else path }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button name="receipt" value="1"{% if not result %} autofocus{% endif %}>{{ t.tryAgain if result else t.prepareExport }}</button>
+    </form>
+    {% endif %}
+  </div>
 </article>
 {% endblock %}
