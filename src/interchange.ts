@@ -1,6 +1,6 @@
 import { isUuid } from './collections.js';
 import { limits } from './drafts.js';
-import { termLines } from './term-lines.js';
+import { validTerms } from './term-lines.js';
 import parser from 'stream-json/parser.js';
 import Assembler from 'stream-json/assembler.js';
 import { canonical } from './signwriting.js';
@@ -128,9 +128,7 @@ function entry(row: unknown, n: number, options: Options, seen: Set<string>) {
   const sign = convert('sign'), signtext = convert('signtext');
   if (!sign && !signtext) throw new RowError(n, 'sign');
   const { terms, legacy_sid, media = [] } = row;
-  if (!Array.isArray(terms) || terms.length > 100 ||
-      !terms.every(term => validString(term, 256) && /[^\p{White_Space}\uFEFF]/u.test(term)) ||
-      termLines(terms).length > limits.terms) throw new RowError(n, 'terms');
+  if (!validTerms(terms, limits.terms)) throw new RowError(n, 'terms');
   if (!Array.isArray(media) || media.length > 100 || !media.every(object)) throw new RowError(n, 'media');
   if (legacy_sid != null && legacy_sid !== '' &&
       (!(options.format === 'csv' ? typeof legacy_sid === 'string' : typeof legacy_sid === 'number') ||
@@ -146,7 +144,7 @@ function entry(row: unknown, n: number, options: Options, seen: Set<string>) {
   const update = options.mode === 'update';
   if (update && (!id || seen.has(id.toLowerCase()))) throw new RowError(n, 'id');
   if (update) seen.add(id.toLowerCase());
-  return { ...(update && { id: id.toLowerCase() }), sign, signtext, terms: terms as string[],
+  return { ...(update && { id: id.toLowerCase() }), sign, signtext, terms,
     text: scalar('text'), source: scalar('source'), detail: scalar('detail'), attribution: scalar('attribution') };
 }
 

@@ -897,16 +897,19 @@ for (const javaScriptEnabled of [false, true]) {
       const page = await browserPage(t, javaScriptEnabled, { width, height });
       const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
       const button = name => page.getByRole('button', { name, exact: true });
-      for (const [locale, passage, notes, preview, publish, edit, cancel, hint] of [
-        ['en', 'Passage', 'Notes', 'Preview', 'Publish', 'Edit Entry', 'Cancel', 'Invalid SignWriting'],
-        ['pt-BR', 'Passagem', 'Notas', 'Pré-visualizar', 'Publicar', 'Editar entrada', 'Cancelar', 'SignWriting inválido'],
-        ['ar', 'مقطع', 'ملاحظات', 'معاينة', 'نشر', 'تعديل المدخل', 'إلغاء', 'غير صالحة'],
+      for (const { locale, passage, notes, preview, publish, edit, cancel, hint } of [
+        { locale: 'en', passage: 'Passage', notes: 'Notes', preview: 'Preview', publish: 'Publish',
+          edit: 'Edit Entry', cancel: 'Cancel', hint: 'Invalid SignWriting' },
+        { locale: 'pt-BR', passage: 'Passagem', notes: 'Notas', preview: 'Pré-visualizar', publish: 'Publicar',
+          edit: 'Editar entrada', cancel: 'Cancelar', hint: 'SignWriting inválido' },
+        { locale: 'ar', passage: 'مقطع', notes: 'ملاحظات', preview: 'معاينة', publish: 'نشر',
+          edit: 'تعديل المدخل', cancel: 'إلغاء', hint: 'غير صالحة' },
       ]) {
         const path = origin + ocean.replace('/en/', '/' + locale + '/') + '/entries/new';
         await page.goto(origin + ocean + '/entries/new');
         if (locale !== 'en') {
           const name = locale === 'ar' ? 'العربية' : 'Português (Brasil)';
-          await page.getByRole('link', { name, exact: true }).click();
+          await button(name).click();
         }
         assert.equal(page.url(), path);
         assert.equal(await page.evaluate(() => document.dir), locale === 'ar' ? 'rtl' : 'ltr');
@@ -1018,7 +1021,7 @@ test('two writers publish one revision at a time with current search, credit and
     [{ entry_id: id, metric: 'new_signs' }]);
   assert.deepEqual((await owner.query(`
     SELECT subject, entry_id, revision, payload->>'text' AS text FROM drafts JOIN principals ON owner_id=principals.id`)).rows,
-  [{ subject: author, entry_id: id, revision: 1, text: 'Original private draft' }]);
+    [{ subject: author, entry_id: id, revision: 1, text: 'Original private draft' }]);
 });
 
 test('ordinary form line endings count once toward the description limit', async () => {
@@ -1027,4 +1030,52 @@ test('ordinary form line endings count once toward the description limit', async
   const response = await post(create, cookie, { ...await form(create, cookie), action: 'publish', sign, text });
   assert.equal(response.status, 303);
   assert.ok((await (await get(location(response))).text()).includes('x'.repeat(7998) + '\ny'));
+});
+
+test('terms must fit when reopened for editing and feedback preserves the attempted action', async t => {
+  const page = await browserPage(t);
+  await page.goto(origin + create);
+  await page.getByLabel('Sign (FSW)').fill(sign);
+  const terms = page.getByRole('textbox', { name: 'Terms (one per line)' });
+  for (const value of ['x'.repeat(257), Array(16).fill('a'.repeat(254) + '\\').join('\n')]) {
+    await terms.fill(value);
+    for (const name of ['Preview', 'Publish']) {
+      await page.getByRole('button', { name, exact: true }).click();
+      assert.equal(await terms.inputValue(), value);
+      assert.equal(await page.getByRole('button', { name, description: /4,096/ }).count(), 1);
+    }
+  }
+  await page.getByLabel('Topic').fill('Two\u2028lines');
+  await page.getByRole('button', { name: 'Save draft' }).click();
+  assert.match(await page.getByRole('alert').innerText(), /Save draft/);
+  assert.equal(await page.getByLabel('Topic').inputValue(), 'Two\u2028lines');
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+});
+
+test('changing language keeps unsaved corrections and never repeats publication without JavaScript', async t => {
+  const page = await browserPage(t);
+  await page.goto(origin + create);
+  const field = page.locator('[name=sign]');
+  await page.getByLabel('Notes').fill('Private author notes');
+  await field.fill('L520');
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await page.getByText('العربية', { exact: true }).click();
+  assert.equal(page.url(), origin + create.replace('/en/', '/ar/'));
+  assert.equal(await field.inputValue(), 'L520');
+  assert.equal(await page.getByRole('textbox', { name: 'ملاحظات' }).inputValue(), 'Private author notes');
+  assert.match(await page.getByRole('alert').innerText(), /معاينة/);
+  assert.equal((await owner.query('SELECT FROM drafts')).rowCount, 0);
+  await page.getByRole('button', { name: 'نشر', exact: true }).click();
+  await field.fill(sign);
+  await page.getByText('English', { exact: true }).click();
+  assert.equal(page.url(), origin + create);
+  assert.equal(await field.inputValue(), sign);
+  await page.getByLabel('Topic').press('Enter');
+  await page.getByRole('region', { name: 'Preview', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Português (Brasil)' }).click();
+  const translated = page.getByRole('region', { name: 'Pré-visualizar', exact: true });
+  assert.ok(await translated.getByText('Private author notes').isVisible());
+  assert.equal(page.url(), origin + create.replace('/en/', '/pt-BR/'));
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+  assert.deepEqual((await owner.query("SELECT payload->>'sign' AS sign FROM drafts")).rows, [{ sign: 'L520' }]);
 });

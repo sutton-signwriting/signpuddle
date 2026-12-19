@@ -1,5 +1,12 @@
 {% extends "layout.njk" %}
 {% from "entry-meaning.njk" import termTitle, description, details with context %}
+{% block languageLinks %}
+  {# Implicit submission from Topic must stay in the current language. #}
+  <span hidden><button form="editor" name="action" value="preview">{{ t.preview }}</button></span>
+  {% for link in switches %}
+  <button form="editor" formaction="{{ link.href }}" name="action" value="language" lang="{{ link.tag }}" dir="auto"{% if link.tag == locale %} aria-current="page"{% endif %}>{{ link.name }}</button>
+  {% endfor %}
+{% endblock %}
 {% block title %}{{ t.editEntry if eid else t.newEntry }}{% endblock %}
 {% macro version(recovery) %}
   <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -15,19 +22,16 @@
   <button name="action" value="discard">{{ t.discardCopy if recovery else t.discard }}</button>
 </form>
 {% endmacro %}
-{% macro feedback(field) %}
+{% macro fieldError(field) %}
 {% if invalid == field %}
 <p role="alert" id="invalid-field">
-  <strong>{{ t.saveDraft if action == 'save' else t[action] }}</strong> · {{ t[invalid] }} ·
-  {% if invalid == 'topic' %}{{ t.invalidTopic }}
-  {% elif invalid == 'terms' %}{{ t.entryHelp }}
-  {% elif not payload.sign and not payload.signtext %}{{ t.missingWriting }}
-  {% else %}{{ t.invalidSign }}{% endif %}
+  <strong>{{ t.saveDraft if attempt == 'save' else (t.interfaceLanguage if attempt == 'language' else t[attempt]) }}</strong> · {{ t[invalid] }} ·
+  {{ feedback }}
 </p>
 {% endif %}
 {% endmacro %}
 {% macro submit(value, title) %}
-<button name="action" value="{{ value }}"{% if invalid and action == value %} aria-describedby="invalid-field"{% endif %}>{{ title }}</button>
+<button name="action" value="{{ value }}"{% if invalid and attempt == value %} aria-describedby="invalid-field"{% endif %}>{{ title }}</button>
 {% endmacro %}
 {% block content %}
 {% set fieldNames = {text: t.description, detail: t.notes} %}
@@ -80,11 +84,12 @@
 <form id="editor" aria-label="{{ t.editEntry if eid else t.newEntry }}"{% if stale %} data-stale{% endif %} method="post" action="{{ path }}" autocomplete="off">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="binding" value="{{ binding }}">
+  {% if invalid or images.length %}<input type="hidden" name="attempt" value="{{ attempt }}">{% endif %}
   <p class="full">{{ t.entryHelp }}</p>
   {% for field in ['terms', 'topic', 'sign', 'signtext', 'text', 'detail', 'source', 'attribution'] %}
   {% set notation = field in ['sign', 'signtext'] %}
   <div>
-    {{ feedback(field) }}
+    {{ fieldError(field) }}
     <label>{{ fieldNames[field] or t[field] }}{% if notation %} (FSW){% endif %}
     {% if field == 'topic' %}
       <input type="text" name="topic" maxlength="{{ topicLimit }}" dir="auto" value="{{ payload.topic or '' }}"
@@ -101,7 +106,7 @@
   {% endfor %}
   <div class="full writer-actions">
     <p role="status" data-saved="{{ t.saved }}" data-unsaved="{{ t.unsaved }}"
-      data-invalid-topic="{{ t.invalidTopic }}" data-saving="{{ t.saving }}" data-failed="{{ t.autosaveFailed }}">{{ t.saved if draft and not preview and not transfer else t.unsaved }}</p>
+      data-invalid-topic="{{ t.invalidTopic }}" data-saving="{{ t.saving }}" data-failed="{{ t.autosaveFailed }}">{{ t.saved if draft and not redisplay and not transfer else t.unsaved }}</p>
     <a id="resume" hidden target="_blank" rel="noopener" href="{{ path }}">{{ t.resume }}</a>
     {% if stale %}
     {{ submit('reconcile', t.reconcile) }}

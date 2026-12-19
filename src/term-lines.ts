@@ -9,3 +9,11 @@ export function parseTerms(lines: string) {
     .map(line => line.replace(/\\([\\nr])/g, (_, next) => next === 'n' ? '\n' : next === 'r' ? '\r' : '\\'))
     .filter(term => /[^\p{White_Space}\uFEFF]/u.test(term));
 }
+
+// Every published list must fit when the writer reopens it in escaped form.
+export function validTerms(terms: unknown, limit: number): terms is string[] {
+  return Array.isArray(terms) && terms.length <= 100 &&
+    terms.every(term => typeof term === 'string' && term.length <= 256 &&
+      !/[\0\p{Cs}]/u.test(term) && /[^\p{White_Space}\uFEFF]/u.test(term)) &&
+    termLines(terms).length <= limit;
+}

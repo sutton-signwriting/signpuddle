@@ -18,6 +18,7 @@ import {
 } from './drafts.js';
 import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type SessionStore } from './session-store.js';
 
+const writerActions = ['save', 'publish', 'preview', 'reconcile'];
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
 export function writing(db: Pool, login: { origin: string; issuer?: string }, sessions: SessionStore, start: Challenge, withdraw: Withdraw) {
@@ -89,7 +90,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         } else {
           if (!body.binding) return fail(403);
           autosave = body.action === 'autosave';
-          if (!autosave && !['save', 'publish', 'preview', 'reconcile'].includes(body.action)) return fail(422);
+          if (!autosave && body.action !== 'language' && !writerActions.includes(body.action)) return fail(422);
           const payload = fields(body);
           if (body.topic !== undefined) {
             payload.topic = entryTopic(body.topic);
@@ -135,16 +136,22 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         await selectVersion(sessions, actor, target, req.body);
         return res.redirect(303, req.body.action === 'discard' && !req.body.recovery ? cancel : path);
       }
-      const preview = submission?.action === 'preview' || invalidTopic !== undefined;
+      // A language switch may repeat validation for feedback, never a save or publication.
+      const switching = submission?.action === 'language';
+      const redisplay = switching || submission?.action === 'preview' || invalidTopic !== undefined;
+      const attempt = switching && writerActions.includes(req.body.attempt)
+        ? req.body.attempt : submission?.action;
       let invalid: string | undefined;
+      let feedback: string | undefined;
       function checkFields(payload: Fields) {
         try { return validateEntry(payload); } catch (error) {
           if (!(error instanceof InvalidField)) throw error;
           invalid = error.field;
+          feedback = t[error.messageKey];
         }
       }
       if (submission && submission.binding.owner_id !== owner) return fail(403);
-      if (submission && !preview) {
+      if (submission && !redisplay) {
         const { saved, item, token } = await saveDraft(sessions, actor, target, submission.binding, {
           reconcile: submission.action === 'reconcile', autosaveCsrf: autosave ? csrf : undefined,
         });
@@ -158,15 +165,16 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
       }
       const editor = await writeCollection(sessions, actor, {
         target, role: writerRole(target),
-        prepare: ({ db }) => prepareTarget(db, target, preview ? submission?.binding : undefined),
+        prepare: ({ db }) => prepareTarget(db, target, redisplay ? submission?.binding : undefined),
         async commit({ db, item, prepared: { draft, entry, copy } }) {
           let terms;
           if (copy) {
             await db.query('DELETE FROM draft_recoveries WHERE id=$1', [copy.id]);
             if (invalidTopic !== undefined) {
               invalid = 'topic';
+              feedback = t.invalidTopic;
               copy.payload.topic = invalidTopic;
-            } else terms = checkFields(copy.payload);
+            } else if (attempt === 'preview' || attempt === 'publish') terms = checkFields(copy.payload);
           }
           const binding = await issueForm(db, target, csrf, entry?.revision ?? null, draft);
           const payload = copy?.payload ?? draft?.payload ?? fields(entry ?? {});
@@ -184,7 +192,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         },
       });
       const images = [];
-      if (preview && !invalid) {
+      if (attempt === 'preview' && !invalid) {
         for (const field of ['sign', 'signtext'] as const) {
           const value = editor.payload[field];
           if (value) images.push({ field, value, data: (await render(field, value, 'svg'))?.toString('base64') });
@@ -193,7 +201,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
       const switches = locales.map(tag => ({ tag, name: languages[tag], href: switchLocale({ locale, path }, tag) }));
       res.status(invalid ? 422 : 200).send(templates.render('writer.njk', {
         ...context, ...editor, switches, searchForm, root: collection, path, limits, topicLimit, csrf, cancel, eid,
-        images, preview, transfer, invalid, action: submission?.action,
+        images, redisplay, transfer, invalid, feedback, attempt,
       }));
     } catch (error) {
       if (actor && error instanceof ConfirmationRequired) return start(res, path, 'step-up', actor.sessionId);

@@ -1,25 +1,25 @@
 import type { PoolClient } from 'pg';
 import type { Actor, SessionStore } from './session-store.js';
 import { AdminError, type CollectionPolicySnapshot, type Withdraw } from './administration.js';
-import { prepareTarget, writerRole, type Draft, type Fields, type Target } from './drafts.js';
+import { limits, prepareTarget, writerRole, type Draft, type Fields, type Target } from './drafts.js';
 import { preflightCollection, writeCollection } from './write-auth.js';
-import { parseTerms } from './term-lines.js';
+import { parseTerms, validTerms } from './term-lines.js';
 import { canonical } from './signwriting.js';
 
 export class InvalidField extends AdminError {
-  constructor(readonly field: 'sign' | 'signtext' | 'terms') { super(422); }
+  constructor(readonly field: 'sign' | 'signtext' | 'terms', readonly messageKey: 'invalidSign' | 'invalidTerms' | 'missingWriting') { super(422); }
 }
 
 export function validateEntry(payload: Fields) {
   const { sign, signtext } = payload;
   const terms = parseTerms(payload.terms);
-  if (!sign && !signtext) throw new InvalidField('sign');
-  if (terms.length > 100 || terms.some(term => term.length > 256)) throw new InvalidField('terms');
+  if (!sign && !signtext) throw new InvalidField('sign', 'missingWriting');
+  if (!validTerms(terms, limits.terms)) throw new InvalidField('terms', 'invalidTerms');
   for (const field of ['sign', 'signtext'] as const) {
     try {
       if (payload[field]) canonical(field, payload[field]);
     } catch {
-      throw new InvalidField(field);
+      throw new InvalidField(field, 'invalidSign');
     }
   }
   return terms;

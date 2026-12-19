@@ -92,6 +92,7 @@ export default {
   writerLogin: 'Entre com a conta original para retomar o trabalho.',
   retained: 'Nada foi publicado. O trabalho é privado. Reabra o rascunho quando tiver acesso.',
   termHelp: 'Use \\n dentro de um termo para mudar de linha e \\\\ para uma barra invertida.',
+  invalidTerms: 'Use até 100 termos de 256 caracteres cada. O limite é de 4.096 caracteres, incluindo as barras de escape.',
   missingWriting: 'Insira um sinal ou uma passagem antes de publicar.',
   entryHelp: 'Insira um sinal ou uma passagem em FSW e até 100 termos de 256 caracteres cada.',
   invalidEntry: 'Entrada inválida. Verifique a escrita de sinais e os limites dos termos.',
