@@ -1229,3 +1229,324 @@ test('only the latest Entry attempt can finish when windows compete with ordinar
     await context.close();
   }
 });
+
+async function beginTask(browser, javaScriptEnabled, locale, label) {
+  const context = await browser.newContext({ javaScriptEnabled, ignoreHTTPSErrors: true });
+  return openTask(await context.newPage(), javaScriptEnabled, locale, label);
+}
+
+async function openTask(page, javaScriptEnabled, locale, label) {
+  page.setDefaultTimeout(5000);
+  const url = site + split.replace('/ar/', '/' + locale + '/');
+  await page.goto(url);
+  await page.getByRole('link', { name: label, exact: true }).focus();
+  const login = await openLogin(page, javaScriptEnabled, () => page.keyboard.press('Enter'));
+  await login.getByRole('button', { name: 'Continue' }).waitFor();
+  assert.equal(new URL(login.url()).origin, issuer);
+  const pushed = provider.pushes.at(-1);
+  assert.equal(pushed.ui_locales, locale);
+  assert.equal(pushed.signpuddle, 'save:1');
+  return { page, login, url, pushed };
+}
+
+async function register(login, email) {
+  await login.getByRole('button', { name: 'Create account' }).click();
+  await login.getByLabel('Email').fill(email);
+  await login.getByLabel('Password').fill('synthetic first password');
+  await login.getByRole('button', { name: 'Create account' }).click();
+  const mail = provider.interactions.mail.at(-1);
+  assert.equal(mail.to, email);
+  const code = mail.text.match(/\b\d{6}\b/)[0];
+  await login.getByLabel('Verification code').fill('000000');
+  await login.getByRole('button', { name: 'Verify email' }).click();
+  assert.doesNotMatch(await login.content(), /HistoricalWriter|DeferredWriter/);
+  assert.equal(provider.interactions.accounts.has(email), false);
+  await login.getByLabel('Verification code').fill(code);
+  await login.getByRole('button', { name: 'Verify email' }).click();
+}
+
+async function checkSubject(page, subject) {
+  const session = await page.context().newPage();
+  assert.equal((await session.goto(site + '/auth/session')).status(), 200);
+  const { rows: [principal] } = await owner.query('SELECT id FROM principals WHERE issuer=$1 AND subject=$2', [issuer, subject]);
+  await session.getByText(principal.id, { exact: true }).waitFor({ timeout: 3000 });
+  await session.close();
+}
+
+const tasks = [
+  { locale: 'pt-BR', start: 'Entrar para salvar', confirm: 'Salvar na conta', saved: 'Entrada salva na sua conta.', feedback: 'Salvar esta entrada na sua conta?' },
+  { locale: 'ar', start: 'تسجيل الدخول للحفظ', confirm: 'حفظ في الحساب', saved: 'تم الحفظ في حسابك.', feedback: 'هل تريد حفظ هذه المدخلة في حسابك؟' },
+  { locale: 'en', start: 'Sign in to save', confirm: 'Save to account', saved: 'Saved to your account.', feedback: 'Save this Entry to your account?' },
+];
+
+async function noPartnerSession(page) {
+  assert.equal((await page.context().cookies(site)).some(c => c.name === '__Host-signpuddle'), false);
+  await saves(0);
+}
+
+async function confirmTask({ page, login, url, pushed }, task, sub, expired = false) {
+  assert.equal(new URL(login.url()).origin, issuer);
+  await noPartnerSession(page);
+  if (expired) {
+    await owner.query(`UPDATE auth_transactions SET save_expires_at=clock_timestamp()
+      WHERE state_digest=sha256(convert_to($1, 'UTF8'))`, [pushed.state]);
+  }
+  await returnFromLogin(page, login, 'Allow', url);
+  assert.equal(await page.locator('html').getAttribute('lang'), task.locale);
+  assert.equal(await page.locator('html').getAttribute('dir'), task.locale === 'ar' ? 'rtl' : 'ltr');
+  assert.doesNotMatch(await page.content(), /HistoricalWriter|DeferredWriter|Skip for now|Verification code|password/i);
+  await checkSubject(page, sub);
+  if (expired) {
+    await page.getByText(/Nothing was saved/).waitFor();
+    assert.equal(await page.getByRole('button', { name: task.confirm }).count(), 0);
+    await saves(0);
+    await page.getByRole('button', { name: 'Start again' }).click();
+  }
+  const feedback = page.getByText(task.feedback, { exact: true });
+  for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    assert.ok(await feedback.evaluate(el => el.matches(':focus') && el.offsetHeight > 0
+      && el.scrollWidth <= el.clientWidth && document.documentElement.scrollWidth <= innerWidth));
+  }
+  await page.keyboard.press('Tab');
+  assert.equal(await page.locator(':focus').innerText(), task.confirm);
+  await saves(0);
+  await page.keyboard.press('Enter');
+  await page.getByText(task.saved, { exact: true }).waitFor();
+  assert.equal(page.url(), url + '#bookmark-' + eid);
+  assert.deepEqual((await owner.query(`SELECT p.subject, s.entry_id FROM saved_entries s
+    JOIN principals p ON p.id=s.principal_id`)).rows, [{ subject: sub, entry_id: eid }]);
+  await page.context().close();
+  await owner.query('DELETE FROM saved_entries');
+}
+
+test('registration with no matches, partial linking or Skip for now keeps the localized task until consent', async t => {
+  const browser = await interactiveReader(t);
+  t.after(() => owner.query('DELETE FROM saved_entries'));
+  for (const javaScriptEnabled of [false, true]) {
+    for (const task of tasks) {
+      const flow = await beginTask(browser, javaScriptEnabled, task.locale, task.start);
+      const { page, login } = flow;
+      const email = `first-${task.locale}-${javaScriptEnabled}@example.test`;
+      const matches = task.locale === 'pt-BR' ? [] : ['HistoricalWriter', 'DeferredWriter'];
+      if (matches.length) provider.interactions.matches.set(email, matches);
+      await register(login, email);
+      const account = provider.interactions.accounts.get(email);
+      const skip = task.locale === 'en';
+      if (matches.length) {
+        await noPartnerSession(page);
+        if (skip) await login.getByRole('button', { name: 'Skip for now' }).click();
+        else {
+          await login.getByLabel('HistoricalWriter').check();
+          await login.getByRole('button', { name: 'Confirm choices' }).click();
+        }
+        assert.deepEqual(account.linked, skip ? [] : ['HistoricalWriter']);
+        assert.deepEqual(account.deferred, skip ? matches : ['DeferredWriter']);
+      }
+      await confirmTask(flow, task, account.sub, skip && javaScriptEnabled);
+    }
+  }
+});
+
+const replacement = 'synthetic replacement';
+async function requestReset(login, email) {
+  await login.getByRole('button', { name: 'Request a password reset' }).click();
+  await login.getByLabel('Email').fill(email);
+  await login.getByRole('button', { name: 'Request a password reset' }).click();
+  return login.getByRole('status').innerText();
+}
+
+function resetLink(email) {
+  const mail = provider.interactions.mail.at(-1);
+  assert.equal(mail.to, email);
+  assert.equal(new URL(mail.text).origin, issuer);
+  return mail.text;
+}
+
+async function completeReset(login, link) {
+  assert.equal((await login.goto(link)).status(), 200);
+  await login.getByLabel('Password').fill(replacement);
+  await login.getByRole('button', { name: 'Reset password' }).click();
+  assert.equal(await login.getByRole('status').innerText(), 'Password reset');
+}
+
+async function enterCredentials(login, email, password) {
+  await login.getByLabel('Email').fill(email);
+  await login.getByLabel('Password').fill(password);
+  await login.getByRole('button', { name: 'Sign in' }).click();
+}
+
+test('recovery requires the latest link, renewed sign-in by the same account and consent', async t => {
+  const browser = await interactiveReader(t);
+  t.after(() => owner.query('DELETE FROM saved_entries'));
+  const { accounts, mail } = provider.interactions;
+  const email = 'known@example.test';
+  const other = 'other@example.test';
+  const sub = '9a3efced-f923-4646-8453-21ea37760e26';
+  accounts.set(other, { sub: '9a3efced-f923-4646-8453-21ea37760e27', password: 'other password' });
+  for (const javaScriptEnabled of [false, true]) {
+    for (const task of tasks) {
+      accounts.set(email, { sub, password: 'old password' });
+      const flow = await beginTask(browser, javaScriptEnabled, task.locale, task.start);
+      const { page, login } = flow;
+      const count = mail.length;
+      const neutral = await requestReset(login, 'unknown@example.test');
+      assert.equal(mail.length, count);
+      await login.getByRole('button', { name: 'Sign in' }).click();
+      assert.equal(await requestReset(login, email), neutral);
+      const old = resetLink(email);
+      await login.getByRole('button', { name: 'Resend link' }).click();
+      const fresh = resetLink(email);
+      assert.notEqual(fresh, old);
+      assert.equal((await login.goto(old)).status(), 422);
+      await completeReset(login, fresh);
+      await noPartnerSession(page);
+      await login.getByRole('button', { name: 'Sign in' }).click();
+      for (const [address, password] of [[other, 'other password'], [email, 'old password']]) {
+        await enterCredentials(login, address, password);
+        await login.getByRole('alert').waitFor();
+        await noPartnerSession(page);
+      }
+      await enterCredentials(login, email, replacement);
+      await confirmTask(flow, task, sub, task.locale === 'en' && !javaScriptEnabled);
+    }
+  }
+});
+
+test('cancelling recovery or losing the interaction leaves only standalone reset until mail expiry', async t => {
+  const browser = await interactiveReader(t);
+  const email = 'reset@example.test';
+  const { accounts, advance } = provider.interactions;
+  accounts.set(email, { sub: '9a3efced-f923-4646-8453-21ea37760e26', password: 'old password' });
+  const before = await sessionState();
+  for (const outcome of ['cancel', 'lost', 'lapse', 'expire']) {
+    const { page, login, url } = await beginTask(browser, outcome !== 'cancel', 'en', 'Sign in to save');
+    await requestReset(login, email);
+    const link = resetLink(email);
+    if (outcome === 'cancel') {
+      await returnFromLogin(page, login, 'Cancel', url);
+      assert.equal(await page.locator(':focus').innerText(), 'Sign in to save');
+    } else {
+      if (outcome === 'lost') await login.context().clearCookies({ domain: new URL(issuer).hostname });
+      else advance(outcome === 'lapse' ? 600 : 1800);
+    }
+    if (outcome === 'expire') {
+      assert.equal((await login.goto(link)).status(), 422);
+      assert.doesNotMatch(await login.content(), /example.test|signpuddle.org/);
+    } else {
+      await completeReset(login, link);
+      assert.equal(await login.getByRole('link', { name: 'Sign in' }).getAttribute('href'), '/login');
+      assert.doesNotMatch(await login.content(), /signpuddle.org|Entry 1|Cancel/);
+      assert.equal((await login.goto(link)).status(), 422);
+    }
+    await noPartnerSession(page);
+    assert.deepEqual(await sessionState(), before);
+    await page.context().close();
+  }
+});
+
+test('another registration cannot read a saved or late draft, and recovery rejects the previous account’s confirmation', async t => {
+  const browser = await interactiveReader(t);
+  const context = await browser.newContext({ javaScriptEnabled: false, ignoreHTTPSErrors: true });
+  context.setDefaultTimeout(5000);
+  const page = await context.newPage();
+  const create = site + '/en/collections/' + cid + '/entries/new';
+  const email = 'original@example.test';
+  const sub = '9a3efced-f923-4646-8453-21ea37760e26';
+  provider.interactions.accounts.set(email, { sub, password: 'old password' });
+  await owner.query("GRANT SELECT, UPDATE (text) ON entries TO health_probe");
+  await owner.query('UPDATE collections SET registered_level=2 WHERE id=$1', [cid]);
+  t.after(async () => {
+    await owner.query('UPDATE collections SET registered_level=0 WHERE id=$1', [cid]);
+    await owner.query('REVOKE ALL ON entries FROM health_probe; GRANT SELECT (id, entry_reference) ON entries TO health_probe');
+  });
+  await page.goto(site + '/auth/sign-in?returnTo=' + encodeURIComponent(new URL(create).pathname));
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await returnFromLogin(page, page, 'Allow', create);
+  await checkSubject(page, sub);
+  const text = page.locator('[name=text]');
+  await text.fill('original private draft');
+  await page.getByRole('button', { name: 'Save draft' }).click();
+  await context.clearCookies();
+  await text.fill('late private draft');
+  await page.getByRole('button', { name: 'Publish' }).click();
+  assert.doesNotMatch(await page.content(), /private draft/);
+
+  const signup = await openTask(page, false, 'en', 'Sign in to save');
+  await register(page, 'second@example.test');
+  await returnFromLogin(page, page, 'Allow', signup.url);
+  await checkSubject(page, provider.interactions.accounts.get('second@example.test').sub);
+  const stale = page.getByRole('button', { name: 'Save to account' });
+  await stale.waitFor();
+  const writer = await context.newPage();
+  await writer.goto(site + '/en/drafts');
+  await writer.getByText('You have no drafts available.').waitFor();
+  assert.equal((await writer.goto(create)).status(), 200);
+  assert.doesNotMatch(await writer.content(), /private draft/);
+
+  await context.clearCookies();
+  const recovery = await openTask(writer, false, 'en', 'Sign in to save');
+  await requestReset(writer, email);
+  await completeReset(writer, resetLink(email));
+  await writer.getByRole('button', { name: 'Sign in' }).click();
+  await enterCredentials(writer, email, replacement);
+  await returnFromLogin(writer, writer, 'Allow', recovery.url);
+  await checkSubject(writer, sub);
+  const [denied] = await Promise.all([page.waitForEvent('response', r => r.request().method() === 'POST'), stale.click()]);
+  assert.equal(denied.status(), 403);
+  assert.doesNotMatch(await page.content(), /private draft|Flower|Jardim/);
+  await saves(0);
+  await writer.goto(site + '/en/drafts');
+  await writer.getByRole('link', { name: /Jardim/ }).click();
+  assert.equal(await writer.locator('[name=text]').inputValue(), 'original private draft');
+  await writer.getByRole('button', { name: 'Use this version' }).click();
+  assert.equal(await writer.locator('[name=text]').inputValue(), 'late private draft');
+});
+
+test('registration cancellation restores the matched position with the visit bookmark intact', async t => {
+  const browser = await interactiveReader(t);
+  const url = site + entry + '?from=search&type=symbol&q=100&layout=reader&hit=signtext-2';
+  for (const javaScriptEnabled of [false, true]) {
+    const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true });
+    page.setDefaultTimeout(5000);
+    await page.goto(url);
+    await page.getByRole('button', { name: 'حفظ لهذه الزيارة' }).click();
+    const login = await openLogin(page, javaScriptEnabled, () => page.getByRole('link', { name: 'تسجيل الدخول للحفظ' }).click());
+    const email = 'cancel-' + javaScriptEnabled + '@example.test';
+    provider.interactions.matches.set(email, ['HistoricalWriter']);
+    await register(login, email);
+    await login.getByLabel('HistoricalWriter').check();
+    await returnFromLogin(page, login, 'Cancel', url + '#signtext-2');
+    assert.equal(await page.locator(':focus').getAttribute('id'), 'signtext-2');
+    await page.getByRole('button', { name: 'إزالة من هذه الزيارة' }).waitFor();
+    await noPartnerSession(page);
+    assert.deepEqual(provider.interactions.accounts.get(email).linked, []);
+    await page.close();
+  }
+});
+
+test('changing the partner session before approval or cancellation rejects the registration callback', async t => {
+  const browser = await interactiveReader(t);
+  const other = await browser.newPage({ ignoreHTTPSErrors: true });
+  await other.goto(site + '/auth/sign-in?returnTo=' + encodeURIComponent('/en/'));
+  await other.getByRole('button', { name: 'Continue' }).click();
+  await returnFromLogin(other, other, 'Allow', site + '/en/');
+  const cookies = (await other.context().cookies(site)).filter(c => c.name === '__Host-signpuddle');
+  assert.equal(cookies.length, 1);
+  const before = await sessionState();
+  for (const [enhanced, decision] of [[true, 'Allow'], [false, 'Cancel']]) {
+    const { page, login } = await beginTask(browser, enhanced, 'en', 'Sign in to save');
+    await register(login, 'swap-' + decision + '@example.test');
+    await page.context().addCookies(cookies);
+    const [result] = await Promise.all([
+      login.waitForResponse(r => r.url().startsWith(site + '/auth/callback?')),
+      login.getByRole('button', { name: decision }).click(),
+    ]);
+    assert.equal(result.status(), 403);
+    assert.doesNotMatch(await login.content(), /Flower|Jardim|private draft/);
+    await checkSubject(page, '9a3efced-f923-4646-8453-21ea37760e26');
+    assert.deepEqual(await sessionState(), before);
+    await saves(0);
+    await page.context().close();
+  }
+});

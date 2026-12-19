@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import tls from 'node:tls';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import express from 'express';
+import { loginInteractions } from './login-interactions.js';
 import { grantVisits } from './service.js';
 
 export async function checkSessionLayout(page, locale) {
@@ -52,7 +53,7 @@ export async function login(listen, host, client = 'synthetic') {
   };
   app.get('/.well-known/openid-configuration', (_req, res) => response.unavailable ? res.sendStatus(503) : res.json(metadata));
   const codes = new Map();
-  const tokens = new Set();
+  const tokens = new Map();
   const renewals = new Map();
   let lastIssued;
   const exchanges = [];
@@ -107,36 +108,13 @@ export async function login(listen, host, client = 'synthetic') {
       requests.delete(params.request_uri);
       params = pushed;
     }
-    if (response.interactive) return prompt(res, params, 'Continue');
+    if (response.interactive) return interactions.start(res, params);
     approve(res, params);
   });
-  const prompts = new Map();
-  function prompt(res, params, action) {
-    if (params.signpuddle) res.set({
-      'Cross-Origin-Opener-Policy': 'same-origin',
-      'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'",
-    });
-    const id = randomUUID();
-    prompts.set(id, { params, action });
-    res.send(`<form action="/decision/${id}" method="post">
-      <button name="action" value="accept">${action}</button>
-      <button name="action" value="cancel">Cancel</button></form>`);
-  }
-  app.post('/decision/:id', express.urlencoded({ extended: false }), (req, res) => {
-    const pending = prompts.get(req.params.id);
-    if (!pending) return res.sendStatus(400);
-    prompts.delete(req.params.id);
-    const { params, action } = pending;
-    if (req.body.action === 'cancel') {
-      const query = new URLSearchParams({ state: params.state, iss: issuer, error: 'access_denied' });
-      return res.redirect(303, params.redirect_uri + '?' + query);
-    }
-    if (action === 'Continue') return prompt(res, params, 'Allow');
-    approve(res, params);
-  });
-  function approve(res, { state, nonce, code_challenge, redirect_uri }) {
+  const interactions = loginInteractions(app, issuer, subject, approve);
+  function approve(res, { state, nonce, code_challenge, redirect_uri }, sub = subject) {
     const code = randomUUID();
-    codes.set(code, { nonce, code_challenge, redirect_uri });
+    codes.set(code, { sub, nonce, code_challenge, redirect_uri });
     res.redirect(redirect_uri + '?' + new URLSearchParams({ state, iss: issuer, code }));
   }
   app.post('/exchange', express.urlencoded({ extended: false }), async (req, res) => {
@@ -159,10 +137,10 @@ export async function login(listen, host, client = 'synthetic') {
       return res.status(400).json({ error: 'invalid_grant' });
     }
     const access_token = randomUUID();
-    tokens.add(access_token);
+    tokens.set(access_token, grant.sub);
     const now = Math.floor(Date.now() / 1000);
     const claims = {
-      iss: issuer, sub: subject, aud: client, sid: grant.sid ?? randomUUID(), nonce: grant.nonce,
+      iss: issuer, sub: grant.sub, aud: client, sid: grant.sid ?? randomUUID(), nonce: grant.nonce,
       auth_time: grant.auth_time ?? now, iat: now, exp: now + 600,
       at_hash: createHash('sha256').update(access_token).digest().subarray(0, 16).toString('base64url'),
     };
@@ -189,10 +167,11 @@ export async function login(listen, host, client = 'synthetic') {
     await response.onUserInfo?.();
     if (response.invalidToken) return res.set('WWW-Authenticate', 'Bearer error="invalid_token"').sendStatus(401);
     if (response.userInfoUnavailable) return res.sendStatus(503);
-    if (!tokens.has(req.headers.authorization?.replace(/^Bearer /, ''))) return res.sendStatus(401);
-    res.json({ sub: subject, locale: 'pt-BR', site_grants: [], ...response.profile });
+    const sub = tokens.get(req.headers.authorization?.replace(/^Bearer /, ''));
+    if (!sub) return res.sendStatus(401);
+    res.json({ sub, locale: 'pt-BR', site_grants: [], ...response.profile });
   });
-  return { issuer, metadata, pushes, logoutToken, response, renewals, exchanges, revocations, rotate, get lastIssued() { return lastIssued; }, get signer() { return key.privateKey; } };
+  return { issuer, metadata, pushes, interactions, logoutToken, response, renewals, exchanges, revocations, rotate, get lastIssued() { return lastIssued; }, get signer() { return key.privateKey; } };
 }
 
 export async function grantCollectionAccess(owner) {
