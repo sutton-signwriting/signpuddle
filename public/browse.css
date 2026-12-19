@@ -149,7 +149,13 @@ dialog [role=alert] { color: #912f20; }
 .actions [hidden] { display: none; }
 .actions span { display: flex; gap: .4rem; align-items: center; }
 #passage li { border-bottom: 1px solid #dcd9ee; padding-block: .6rem; align-items: center; }
-#passage ol { padding: 0; }
+#passage ol { overflow: auto; margin: 0; padding: .4rem; }
+#passage fsw-sign { max-width: 100%; overflow: auto; }
+#passage select { direction: ltr; }
+#passage > .actions { flex-shrink: 0; }
+button[data-editor="signtext"] { background: #f3f2fd; color: var(--accent); }
+.composition:has([data-compose="signtext"]) textarea { min-height: 12rem; }
+.composition figure .actions form { margin: 0; }
 
 .translation { white-space: pre-wrap; word-spacing: 1rem; }
 .translation img { display: inline-block; vertical-align: middle; margin-inline: .2rem; }
@@ -423,15 +429,15 @@ main:has(> .access-title) { max-width: 34rem; margin: clamp(1rem, 6vh, 4rem) aut
 .composition textarea[aria-invalid] { border: 2px solid #912f20; }
 .composition figure img { display: block; margin: 1rem auto; max-width: 100%; max-height: 26rem; background: white; }
 .composition output { font: 1rem/1.5 monospace; }
-.composition button, #maker button { max-width: 100%; overflow-wrap: anywhere; }
+.composition button, :is(#maker, #passage) button { max-width: 100%; overflow-wrap: anywhere; }
 #signmaker-feeds:not([hidden]) { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; margin-bottom: 1rem; }
 #signmaker-feeds label { flex-basis: 100%; }
-#maker[open] { display: flex; flex-direction: column; max-height: 92dvh; padding: .75rem; }
+:is(#maker, #passage)[open] { display: flex; flex-direction: column; max-height: 92dvh; padding: .75rem; }
 .maker-controls { overflow: auto; padding: .4rem; }
-#maker > .actions { border-top: 1px solid #dcd9ee; padding-top: .75rem; margin-bottom: 0; }
-#maker [data-cancel], #maker form button { background: white; color: var(--accent); }
+:is(#maker, #passage) > .actions:last-child { border-top: 1px solid #dcd9ee; padding-top: .75rem; margin-bottom: 0; }
+:is(#maker, #passage) [data-cancel], #maker form button { background: white; color: var(--accent); }
 #maker .actions label { max-width: 100%; }
-#maker [role=alert]:not(:empty) { padding: .5rem; background: #fff1ec; }
+:is(#maker, #passage) [role=alert]:not(:empty) { padding: .5rem; background: #fff1ec; }
 #spatials > div { border-top: 1px solid #dcd9ee; padding-top: .75rem; }
 @media (max-width: 46rem) {
   .workbench { grid-template-columns: minmax(0, 1fr); grid-template-rows: 24rem 21rem; height: auto; }

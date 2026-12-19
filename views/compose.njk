@@ -45,7 +45,7 @@
   <button data-remove>{{ t.remove }}</button>
 </template>
 <dialog id="passage" aria-labelledby="passage-title" data-edit="{{ t.edit }}" data-lane="{{ t.lane }}" data-punctuation="{{ t.punctuation }}">
-  <h2 id="passage-title">SignText</h2>
+  <h2 id="passage-title" tabindex="-1" autofocus>SignText</h2>
   <ol></ol>
   <div class="actions">
     <button id="insert">{{ t.insertSign }}</button>

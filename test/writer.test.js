@@ -1951,3 +1951,197 @@ test('delayed SignMaker validation preserves a coordinate still being typed', as
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   assert.equal(await field.inputValue(), 'L520x520S10000480x490');
 });
+
+test('Entry SignText cancels one sign or the entire passage and restores keyboard focus', async t => {
+  const page = await browserPage(t, true, { width: 390, height: 844 });
+  await page.goto(origin + entry);
+  const field = page.locator('[name=signtext]');
+  const original = sign + ' S38700463x496';
+  await field.fill(original);
+  const launch = page.getByRole('button', { name: 'SignText' });
+  const dialog = page.getByRole('dialog', { name: 'SignText' });
+  const editSign = dialog.getByRole('button', { name: 'Edit', exact: true });
+  const focused = locator => locator.evaluate(el => el === document.activeElement);
+  await launch.press('Enter');
+  assert.ok(await focused(dialog.getByRole('heading')));
+  await editSign.press('Enter');
+  await page.locator('#lane').selectOption('R');
+  await page.keyboard.press('Escape');
+  assert.ok(await focused(editSign));
+  assert.equal(await dialog.getByRole('combobox', { name: 'Lane' }).inputValue(), 'L');
+  await editSign.press('Enter');
+  await page.locator('#lane').selectOption('R');
+  await page.locator('#maker [data-accept]').press('Enter');
+  await page.locator('#maker').waitFor({ state: 'hidden' });
+  assert.ok(await focused(editSign));
+  assert.equal(await dialog.getByRole('combobox', { name: 'Lane' }).inputValue(), 'R');
+  assert.equal(await field.inputValue(), original);
+  await dialog.locator('[data-cancel]').press('Enter');
+  assert.ok(await focused(launch));
+  assert.equal(await field.inputValue(), original);
+  assert.equal(page.url(), origin + entry);
+});
+
+for (const javaScriptEnabled of [false, true]) {
+  test('localized SignText corrects FSW and previews in ColumnMaker with JavaScript ' + javaScriptEnabled, async t => {
+    const seed = sign + ' R520x520S10011490x490 S38700463x496';
+    const long = Array(8).fill(seed).join(' ');
+    const edited = 'M' + long.slice(1);
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      const page = await browserPage(t, javaScriptEnabled, { width, height });
+      for (const [locale, preview, columns, accept, cancel] of [
+        ['en', 'Preview', 'ColumnMaker', 'Accept', 'Cancel'],
+        ['pt-BR', 'Pré-visualizar', 'ColumnMaker', 'Aceitar', 'Cancelar'],
+        ['ar', 'معاينة', 'صانع الأعمدة', 'قبول', 'إلغاء'],
+      ]) {
+        const root = origin + collection.replace('/en/', '/' + locale + '/') + '/tools/';
+        const path = root + 'signtext?entry=' + entry.split('/').pop();
+        await page.goto(path);
+        const field = page.locator('textarea[name=value]');
+        assert.equal(await field.inputValue(), seed);
+        assert.equal(await field.evaluate(el => getComputedStyle(el).direction), 'ltr');
+        await page.goto(root + 'signtext');
+        assert.equal(await field.inputValue(), '');
+        await field.fill('unfinished');
+        await editorButton(page)(preview);
+        assert.ok(await field.evaluate(el => el === document.activeElement && el.ariaInvalid === 'true'));
+        assert.equal(await field.inputValue(), 'unfinished');
+        assert.ok(await page.getByRole('alert').filter({ hasText: /\S/ }).innerText());
+        await page.goBack();
+        assert.equal(await field.inputValue(), 'unfinished');
+        await page.goto(path);
+        if (javaScriptEnabled) {
+          await field.fill(long);
+          const launch = page.getByRole('button', { name: 'SignText' });
+          if (width === 390) await launch.tap();
+          else await launch.press('Enter');
+          const dialog = page.getByRole('dialog');
+          await dialog.getByRole('combobox').first().focus();
+          await dialog.getByRole('combobox').first().selectOption('M');
+          assert.ok(await dialog.getByRole('combobox').first().evaluate(el => el === document.activeElement));
+          assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+          for (const name of [cancel, accept]) {
+            const box = await dialog.getByRole('button', { name, exact: true }).boundingBox();
+            assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= height);
+          }
+          await editorButton(page)(accept);
+          await dialog.waitFor({ state: 'hidden' });
+          assert.ok(await launch.evaluate(el => el === document.activeElement));
+        } else {
+          await field.fill(edited);
+        }
+        assert.equal(await field.inputValue(), edited);
+        await editorButton(page)(preview);
+        assert.equal(await page.locator('output').innerText(), edited);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await page.goBack();
+        assert.equal(page.url(), path);
+        assert.equal(await field.inputValue(), edited);
+        await editorButton(page)(preview);
+        const handoff = page.waitForResponse(r => r.url() === root + 'columnmaker' && r.request().method() === 'POST');
+        await editorButton(page)(columns);
+        assert.equal((await handoff).headers()['cache-control'], 'private, no-store');
+        assert.equal(await page.locator('textarea').inputValue(), edited);
+      }
+      await page.context().close();
+    }
+  });
+}
+
+test('SignText keeps nested insertion private and recovers the last draft after access returns', async t => {
+  const page = await browserPage(t, true);
+  await page.goto(origin + create);
+  const field = page.locator('[name=signtext]');
+  const button = editorButton(page);
+  await field.fill(sign);
+  await page.getByText('Draft saved', { exact: true }).waitFor();
+  const writes = [];
+  page.on('request', req => {
+    if (req.method() === 'POST' && req.url() === origin + create) writes.push(req.postData());
+  });
+  await button('SignText');
+  await button('Insert sign');
+  await button('Add symbol');
+  await page.locator('#maker [data-accept]').click();
+  await page.locator('#maker').waitFor({ state: 'hidden' });
+  await button('Punctuation');
+  await page.getByRole('combobox', { name: 'Punctuation' }).selectOption('S38800');
+  await button('Move up');
+  await button('Remove');
+  assert.equal(await field.inputValue(), sign);
+  assert.deepEqual(writes, []);
+  await owner.query('UPDATE collections SET registered_level=1 WHERE legacy_sgn=42');
+  await button('Accept');
+  await page.getByText(/Autosave stopped/).waitFor();
+  assert.equal(await field.inputValue(), sign + ' S38800463x496');
+  assert.equal(writes.length, 1);
+  assert.equal(new URLSearchParams(writes[0]).get('action'), 'autosave');
+  const denied = await page.request.get(origin + create);
+  assert.equal(denied.status(), 403);
+  assert.doesNotMatch(await denied.text(), /S38800|L520/);
+  await owner.query('UPDATE collections SET registered_level=2 WHERE legacy_sgn=42');
+  await page.reload();
+  assert.equal(await field.inputValue(), sign);
+  assert.deepEqual((await owner.query('SELECT revision FROM entries')).rows, [{ revision: 1 }]);
+});
+
+test('SignText asset failure leaves plain FSW and the unrelated sign available', async t => {
+  const page = await browserPage(t, true);
+  await page.route('**/assets/symbols.json', route => route.abort());
+  await page.goto(origin + entry);
+  const passage = page.locator('[name=signtext]');
+  await passage.fill(sign);
+  await editorButton(page)('SignText');
+  const error = page.getByText('Service unavailable', { exact: true });
+  await error.waitFor();
+  assert.ok(await error.evaluate(el => el === document.activeElement));
+  assert.equal(await passage.inputValue(), sign);
+  assert.equal(await page.locator('[name=sign]').inputValue(), 'AS10011L520x520S10000490x490');
+  await passage.fill(sign + ' S38700463x496');
+  assert.ok(await error.isHidden());
+  assert.equal(page.url(), origin + entry);
+});
+
+test('a delayed passage Accept cannot close SignText during a nested edit', async t => {
+  const page = await browserPage(t, true);
+  await page.goto(origin + entry);
+  const field = page.locator('[name=signtext]');
+  await field.fill(sign);
+  await editorButton(page)('SignText');
+  const dialog = page.getByRole('dialog', { name: 'SignText' });
+  await dialog.getByRole('combobox').selectOption('R');
+  const pending = Promise.withResolvers();
+  await page.route('**/validate-fsw', pending.resolve, { times: 1 });
+  await editorButton(page)('Accept');
+  const route = await pending.promise;
+  await editorButton(page)('Edit');
+  await route.continue();
+  await page.locator('#passage [data-accept]:enabled').waitFor({ state: 'attached' });
+  assert.equal(await field.inputValue(), sign);
+  await page.keyboard.press('Escape');
+  await dialog.getByRole('button', { name: 'Accept' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await field.inputValue(), 'R520x520S10000490x490');
+});
+
+test('SignText focuses failed sign reuse and clears feedback when the passage changes', async t => {
+  const page = await browserPage(t, true);
+  await page.goto(origin + entry);
+  await page.locator('[name=sign]').fill('unfinished');
+  const field = page.locator('[name=signtext]');
+  await field.fill(sign);
+  const button = editorButton(page);
+  await button('SignText');
+  await button('Use current sign');
+  const error = page.getByText(/Invalid SignWriting/);
+  await error.waitFor();
+  assert.ok(await error.evaluate(el => el === document.activeElement));
+  await button('Punctuation');
+  assert.ok(await error.isHidden());
+  await button('Move up');
+  assert.ok(await page.getByRole('combobox', { name: 'Punctuation' }).evaluate(el => el === document.activeElement));
+  await button('Accept');
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  assert.equal(await field.inputValue(), 'S38700463x496 ' + sign);
+  assert.equal(await page.locator('[name=sign]').inputValue(), 'unfinished');
+});

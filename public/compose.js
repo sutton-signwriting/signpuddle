@@ -45,6 +45,9 @@ function openEditor(dialog, field, value, accept) {
     let edited = false;
     const invalidate = () => { edited = true; };
     dialog.addEventListener('input', invalidate);
+    // Opening a nested editor starts a new edit before it changes any tokens.
+    const action = event => { if (event.target.closest('button')) invalidate(); };
+    dialog.addEventListener('click', action, true);
     const current = () => !edited && dialog.open && button.onclick === submit && candidate === value();
     button.disabled = true;
     try {
@@ -59,6 +62,7 @@ function openEditor(dialog, field, value, accept) {
       if (current()) showError(error, err);
     } finally {
       dialog.removeEventListener('input', invalidate);
+      dialog.removeEventListener('click', action, true);
       if (button.onclick === submit) button.disabled = false;
     }
   };
@@ -79,12 +83,12 @@ function order(row, items, index, render) {
     button.disabled = target < 0 || target >= items.length;
     button.onclick = () => {
       [items[index], items[target]] = [items[target], items[index]];
-      render();
+      render(target);
     };
   }
   row.querySelector('[data-remove]').onclick = () => {
     items.splice(index, 1);
-    render();
+    render(Math.min(index, items.length - 1));
   };
 }
 
@@ -180,6 +184,7 @@ for (const input of document.querySelectorAll('[data-compose]')) {
   button.type = 'button';
   const { label, edit } = editors[field];
   button.textContent = label;
+  button.dataset.editor = field;
   const error = document.createElement('span');
   error.role = 'alert';
   error.tabIndex = -1;
@@ -217,35 +222,48 @@ function editPassage(value, accept) {
   const items = value ? value.split(' ') : [];
   const punctuation = Object.keys(sizes).filter(key => fsw.isType(key, 'punctuation')).sort();
 
-  function render() {
-    dialog.querySelector('ol').replaceChildren(...items.map((token, index) => {
+  const list = dialog.querySelector('ol');
+  const error = dialog.querySelector('[role=alert]');
+  function render(focusIndex) {
+    error.textContent = '';
+    list.replaceChildren(...items.map((token, index) => {
       const row = document.createElement('li');
       row.className = 'actions';
       const choice = document.createElement('select');
-      const replace = value => {
-        items[index] = value;
-        render();
-      };
       if (token.startsWith('S')) {
         const symbol = document.createElement('fsw-symbol');
         symbol.symbol = token.slice(0, 6);
         choice.ariaLabel = dialog.dataset.punctuation;
-        options(choice, punctuation, symbol.symbol, key => replace(key + token.slice(6)));
+        options(choice, punctuation, symbol.symbol, key => {
+          error.textContent = '';
+          items[index] = key + token.slice(6);
+          symbol.symbol = key;
+        });
         row.append(symbol, choice);
       } else {
         const image = document.createElement('fsw-sign');
         image.sign = token;
         const edit = document.createElement('button');
         edit.textContent = dialog.dataset.edit;
-        edit.onclick = () => editSign(token, replace);
-        const parsed = fsw.parse.sign(token);
+        const replace = value => {
+          error.textContent = '';
+          items[index] = value;
+          image.sign = value;
+          choice.value = fsw.parse.sign(value).box;
+        };
+        edit.onclick = () => editSign(items[index], replace);
         choice.ariaLabel = dialog.dataset.lane;
-        options(choice, [...'BLMR'], parsed.box, box => replace(fsw.compose.sign({ ...parsed, box })));
+        options(choice, [...'BLMR'], fsw.parse.sign(token).box, box => {
+          replace(fsw.compose.sign({ ...fsw.parse.sign(items[index]), box }));
+        });
         row.append(image, choice, edit);
       }
       order(row, items, index, render);
       return row;
     }));
+    if (focusIndex !== undefined) {
+      (list.children[focusIndex]?.querySelector('select') ?? dialog.querySelector('#insert')).focus();
+    }
   }
 
   function append(token) {
@@ -257,12 +275,14 @@ function editPassage(value, accept) {
   const current = document.querySelector('[data-compose=sign]');
   const reuse = dialog.querySelector('#reuse');
   reuse.hidden = !current?.value;
-  reuse.onclick = async () => {
+  reuse.onclick = async function reuseSign() {
+    const active = () => dialog.open && reuse.onclick === reuseSign;
+
     try {
       const token = await validate('sign', current.value, inputEncoding(current)?.value);
-      if (dialog.open) append(token);
+      if (active()) append(token);
     } catch (err) {
-      dialog.querySelector('[role=alert]').textContent = message(err);
+      if (active()) showError(error, err);
     }
   };
   render();
