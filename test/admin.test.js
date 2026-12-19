@@ -9,7 +9,7 @@ import express from 'express';
 import { Client, Pool } from 'pg';
 import { createApp } from '../dist/app.js';
 import { startDatabase } from '../support/service.js';
-import { httpsFixture, login, grantWebAccess } from '../support/login.js';
+import { httpsFixture, login, grantWebAccess, grantConfirmation } from '../support/login.js';
 
 let origin, provider, owner, db, withdraw;
 let visitor = 0;
@@ -283,7 +283,7 @@ async function reviewGrant(admin, actor, member, level, revision) {
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'private, no-store');
   const html = await response.text();
-  const review = /name="review" value="([\w-]+)"/.exec(html)[1];
+  const review = grantConfirmation(html);
   const send = (fields = {}, who = actor, path = url) => {
     provider.response.profile.sub = who.sub;
     return post(path, who.cookie, { csrf: who.csrf, action: 'confirm', review, ...fields });
@@ -360,8 +360,9 @@ test('waiting behind a grant change shows current access and requires a new revi
       VALUES ($1,$2,2,$3,'manual')`, [cid, person.id, actor.id]);
     await owner.query('UPDATE collections SET policy_revision=2 WHERE id=$1', [cid]);
     await owner.query('COMMIT');
-  } finally {
+  } catch (error) {
     await owner.query('ROLLBACK');
+    throw error;
   }
   for (const stale of [await confirming, await get(pending.url, actor.cookie), await propose(admin, actor, person.sub, 4)]) {
     assert.equal(stale.status, 409);
@@ -417,7 +418,7 @@ test('confirmation expiring behind a lock returns only the same administrator to
   assert.equal((await pending.send()).status, 409);
   assert.equal((await get(path, person.cookie)).status, 404);
   assert.equal((await owner.query("SELECT FROM audit_events WHERE action='grant'")).rowCount, 0);
-  const review = /name="review" value="([\w-]+)"/.exec(html)[1];
+  const review = grantConfirmation(html);
   assert.equal((await pending.send({ review })).status, 303);
   assert.equal((await get(admin, person.cookie)).status, 200);
 });
@@ -451,6 +452,15 @@ test('confirmation checks the fresh Admin Site Grant and hides private membershi
   await owner.query('UPDATE collections SET require_site_grant=true WHERE id=$1', [cid]);
   provider.response.profile.site_grants = [globalAdmin];
   const pending = await reviewGrant(admin, actor, person.sub, 5);
+  provider.response.userInfoUnavailable = true;
+  const unavailable = await pending.send();
+  assert.equal(unavailable.status, 503);
+  const message = await unavailable.text();
+  assert.ok(message.includes('href="' + pending.url + '"'));
+  assert.ok(!message.includes(person.sub));
+  provider.response.userInfoUnavailable = false;
+  assert.equal((await get(pending.url, actor.cookie)).status, 200);
+  assert.equal((await get(path, person.cookie)).status, 404);
   provider.response.profile.site_grants = [{ ...globalAdmin, scope: 'country', country: 'BR' }];
   for (const denied of [await pending.send(), await get(pending.url, actor.cookie)]) {
     assert.equal(denied.status, 403);
@@ -489,6 +499,72 @@ test('revoking an explicit Edit leaves public View and the Entry Owner’s editi
   assert.equal(published.status, 303);
   assert.match(await (await get(target)).text(), /Retained/);
   assert.deepEqual((await owner.query('SELECT owner_id FROM entries WHERE id=$1', [owned.id])).rows, [{ owner_id: person.id }]);
+});
+
+test('the target grant is reloaded after a row lock before revocation', async () => {
+  const { actor, admin, cid } = await createPrivate();
+  const person = await signIn();
+  await applyGrant(admin, actor, person, 1);
+  const pending = await reviewGrant(admin, actor, person.sub, 0);
+  await owner.query('BEGIN');
+  let confirming;
+  try {
+    await owner.query('UPDATE collection_grants SET level=3 WHERE collection_id=$1 AND principal_id=$2', [cid, person.id]);
+    confirming = pending.send();
+    await waitForCollectionLock();
+    await owner.query('COMMIT');
+  } catch (error) {
+    await owner.query('ROLLBACK');
+    throw error;
+  }
+  const stale = await confirming;
+  assert.equal(stale.status, 409);
+  assert.match(await stale.text(), /Review the current access.*Explicit grant.*Edit.*None/s);
+  const current = await (await get(admin + '/members?member=' + person.sub, actor.cookie)).text();
+  assert.match(current, /Explicit grant.*Edit.*Collection access.*Edit/s);
+  assert.equal(revisionOf(current), '2');
+  assert.equal((await owner.query("SELECT FROM audit_events WHERE action='grant'")).rowCount, 1);
+});
+
+test('a proposal submitted after sign-in freshness expires survives step-up without revealing the person', async () => {
+  const { actor, admin, path } = await createPrivate();
+  const person = await signIn();
+  const detail = admin + '/members?member=' + person.sub;
+  const revision = revisionOf(await (await get(detail, actor.cookie)).text());
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=NULL WHERE principal_id=$1', [actor.id]);
+  provider.response.claims = { sub: actor.sub };
+  const challenge = await propose(admin, actor, person.sub, 3, revision);
+  assert.equal(new URL(location(challenge)).searchParams.get('max_age'), '900');
+  assert.ok(!decodeURIComponent(location(challenge)).includes(person.sub));
+  const url = location(await finish(challenge, actor.cookie));
+  assert.ok(url.startsWith(admin + '/reviews/') && !url.includes(person.sub));
+  const html = await (await get(url, actor.cookie)).text();
+  assert.ok(html.includes(person.sub));
+  assert.match(html, /Explicit grant.*None.*Edit.*Confirm grant change/s);
+  assert.equal((await get(path, person.cookie)).status, 404);
+  assert.equal(revisionOf(await (await get(detail, actor.cookie)).text()), revision);
+  await applyGrant(admin, actor, person, 3);
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=NULL WHERE principal_id=$1', [actor.id]);
+  const stale = await finish(await propose(admin, actor, person.sub, 3, revision), actor.cookie);
+  const current = await get(location(stale), actor.cookie);
+  assert.equal(current.status, 409);
+  assert.match(await current.text(), /Review the current access.*Explicit grant.*Edit.*Edit/s);
+});
+
+test('a hidden grant review is indistinguishable from an absent Collection before step-up and during an outage', async () => {
+  const { actor, admin, cid } = await createPrivate();
+  const outsider = await signIn();
+  const review = admin + '/reviews/' + randomUUID();
+  const absent = review.replace(cid, randomUUID());
+  for (const who of [outsider, await confirmed()]) {
+    provider.response.profile.sub = who.sub;
+    provider.response.userInfoUnavailable = true;
+    for (const path of [review, absent]) {
+      const response = await get(path, who.cookie);
+      assert.equal(response.status, 404);
+      assert.doesNotMatch(await response.text(), new RegExp(actor.sub + '|New signs'));
+    }
+  }
 });
 
 test('only a current Admin can inspect same-issuer members by Global Account UUID', async () => {
@@ -645,7 +721,10 @@ test('inspection separates explicit grants, public defaults and private denial f
   }
   const unchangedGrant = await propose(admin, actor, regional.sub, 2, before);
   assert.equal(unchangedGrant.status, 422);
-  assert.match(await unchangedGrant.text(), /Choose a different grant level/);
+  const correction = await unchangedGrant.text();
+  assert.match(correction, /Choose a different grant level/);
+  assert.ok(correction.includes(regional.sub));
+  assert.equal(revisionOf(correction), before);
   for (const [status, fields] of [
     [422, { subject: actor.sub, level: 1 }],
     [422, { subject: regional.id, level: 1 }],

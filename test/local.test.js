@@ -12,7 +12,7 @@ import { Client, Pool } from 'pg';
 import { startDatabase } from '../support/service.js';
 import express from 'express';
 import { chromium } from 'playwright';
-import { checkSessionLayout, grantCollectionAccess, grantWebAccess, httpsFixture, login } from '../support/login.js';
+import { checkSessionLayout, grantCollectionAccess, grantWebAccess, grantConfirmation, httpsFixture, login } from '../support/login.js';
 
 let origin, listen;
 let visitor = 0;
@@ -354,8 +354,9 @@ test('a disabled admin cannot count as the last remaining Collection administrat
     const url = proposed.headers.get('location');
     const html = await (await get(url, creator.cookie)).text();
     assert.ok(html.includes(member));
+    if (level === '0') assert.doesNotMatch(html, /lose access/);
     assert.doesNotMatch(html, /Site Grants|Login/);
-    const review = /name="review" value="([\w-]+)"/.exec(html)[1];
+    const review = grantConfirmation(html);
     return post(url, creator.cookie, { csrf: creator.csrf, action: 'confirm', review });
   };
   assert.equal((await grant(backup.id, '5', '1')).status, 303);

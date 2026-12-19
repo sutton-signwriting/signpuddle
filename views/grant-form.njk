@@ -1,3 +1,5 @@
+{% macro levelName(level) %}{{ t[roles[level - 1]] if level else t['none'] }}{% endmacro %}
+{% macro grantForm(selected, page, proposed) %}
 <form method="post" action="{{ links.members(item.id) }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="revision" value="{{ item.policy_revision }}">
@@ -10,3 +12,4 @@
   </select></label>
   <button name="action" value="review">{{ t.reviewGrant }}</button>
 </form>
+{% endmacro %}

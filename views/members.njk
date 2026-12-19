@@ -1,5 +1,5 @@
 {% extends "layout.njk" %}
-{% macro levelName(level) %}{{ t[roles[level - 1]] if level else t['none'] }}{% endmacro %}
+{% from "grant-form.njk" import levelName, grantForm with context %}
 {% block title %}{{ t.grants }} · {{ item.name }}{% endblock %}
 {% block content %}
 <h1>{{ t.grants }}</h1>
@@ -59,7 +59,7 @@
     {% if item.require_site_grant %}<p>{{ t.siteRequired }}</p>{% endif %}
     {% endif %}
     {% if not selected.self %}
-    {% include "grant-form.njk" %}
+    {{ grantForm(selected, page) }}
     {% endif %}
   </article>
   {% else %}

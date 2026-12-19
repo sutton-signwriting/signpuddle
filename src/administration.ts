@@ -71,9 +71,10 @@ export async function loadPolicy(db: Pool | PoolClient, cid: string, actor: stri
 const memberPageSize = 12;
 type Member = { account: string; level: number; self: boolean; disabled: boolean };
 
-function accountSource(authority: Authority) {
+export function accountSource(authority: Authority) {
   const local = authority.mode === 'local';
   return {
+    session: local ? 'local_session' : 'partner_session',
     account: local ? 'p.id::text' : 'p.subject',
     accounts: local ? 'principals p JOIN local_accounts l ON l.principal_id=p.id' : 'principals p',
     disabled: local ? 'NOT l.enabled' : 'false',
@@ -90,14 +91,14 @@ export async function memberAccess(db: PoolClient, authority: Authority, cid: st
     WITH person AS (
       SELECT p.id, ${account} AS account, coalesce(g.level,0) AS level, p.id=$3 AS self, ${disabled} AS disabled,
         CASE WHEN ${disabled} THEN c.public_level ELSE a.level END AS access,
-        CASE WHEN ${disabled} THEN c.public_level ELSE effective_access(c.public_level,c.registered_level,$5) END AS proposed
+        CASE WHEN ${disabled} THEN c.public_level ELSE effective_access(c.public_level,c.registered_level,$5) END AS "proposedAccess"
       FROM ${accounts} JOIN collection_access(p.id) a ON a.id=$1 JOIN collections c ON c.id=a.id
       LEFT JOIN collection_grants g ON g.collection_id=a.id AND g.principal_id=p.id
       WHERE p.issuer=$2 AND ${account}=$4
     )
-    SELECT *, proposed AS "proposedAccess",
+    SELECT person.*,
       owns AND access < $6 AND can_edit_entry(access,id,id) AS "ownerEdit",
-      owns AND proposed < $6 AND can_edit_entry(proposed,id,id) AS "proposedOwnerEdit"
+      owns AND "proposedAccess" < $6 AND can_edit_entry("proposedAccess",id,id) AS "proposedOwnerEdit"
     FROM person CROSS JOIN LATERAL (
       SELECT NOT disabled AND EXISTS (SELECT FROM entries WHERE collection_id=$1 AND owner_id=person.id
         AND deleted_at IS NULL) AS owns

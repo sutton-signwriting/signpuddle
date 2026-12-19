@@ -57,11 +57,23 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
       };
       const message = messages[status] ?? t.unavailable;
       res.status(status).send(templates.render('error.njk', {
-        ...context, message, signIn: status === 401 && '/auth/sign-in',
+        ...context, message,
+        recovery: reviewId && (status === 503 || status === 422) ? path
+          : members && cid && status === 422 ? links.members(cid) : undefined,
+        recoveryLabel: reviewId ? t.reviewGrant : t.members,
+        signIn: status === 401 && '/auth/sign-in',
       }));
     };
     if ((cid && !isUuid(cid)) || (reviewId && !isUuid(reviewId))) return fail(404);
     if (write && (!csrf || req.body?.csrf !== csrf || req.get('origin') !== login.origin)) return fail(403);
+    const switchesFor = (destination: string) => locales.map(tag => ({
+      tag, name: languages[tag], href: switchLocale({ locale, path: destination }, tag),
+    }));
+    const showReview = (result: object, status: number, destination: string) =>
+      res.status(status).send(templates.render('grant-review.njk', {
+        ...context, ...result, roles, csrf, path, local: !login.issuer, switches: switchesFor(destination),
+        feedback: status === 409 ? t.staleGrant : status === 422 ? t.invalidGrant : undefined,
+      }));
     const continued = !write && req.query.continued === '1';
     let actor;
     try {
@@ -77,31 +89,28 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
             Object.keys(req.body).some(key => !['csrf', 'action', 'review'].includes(key)))) return fail(422);
         const result = await grantReview(db, sessions, actor, cid, reviewId, write ? req.body : undefined);
         if (write && !result.stale) return res.redirect(303, links.members(cid, result.proposal.page, result.person.account));
-        const switches = locales.map(tag => ({ tag, name: languages[tag], href: switchLocale({ locale, path }, tag) }));
-        return res.status(result.stale ? 409 : 200).send(templates.render('grant-review.njk', {
-          ...context, ...result, roles, csrf, path, local: !login.issuer, switches,
-        }));
+        return showReview(result, result.stale ? 409 : 200, path);
       }
       if (members && cid && write) {
         const { action, member, level, revision, page = '1' } = req.body;
         if (action !== 'review' || typeof member !== 'string' || !isUuid(member) ||
             typeof level !== 'string' || !/^[0-5]$/.test(level) ||
-            typeof revision !== 'string' || !/^[1-9]\d{0,9}$/.test(revision) ||
+            typeof revision !== 'string' || !/^[1-9]\d{0,9}$/.test(revision) || Number(revision) > 2147483647 ||
             typeof page !== 'string' || !/^[1-9]\d{0,7}$/.test(page) ||
             Object.keys(req.body).some(key => !['csrf', 'action', 'member', 'level', 'revision', 'page'].includes(key))) return fail(422);
-        const result = await proposeGrant(sessions, actor, cid, member, Number(level), revision, Number(page));
-        if (typeof result === 'string') return res.redirect(303, links.grantReview(cid, result));
-        return res.status(409).send(templates.render('grant-review.njk', {
-          ...context, ...result, roles, csrf, local: !login.issuer, stale: true,
-        }));
+        const result = await proposeGrant(sessions, actor, cid, { member, level: Number(level), revision, page: Number(page) });
+        if (result.id) {
+          const review = links.grantReview(cid, result.id);
+          return result.stepUp ? start(res, review, 'step-up', actor.sessionId) : res.redirect(303, review);
+        }
+        return showReview(result, result.stale ? 409 : 422, links.members(cid, Number(page), member));
       }
       if (members && cid && actor.recent) {
         const { page, member, invalid, correction } = memberPage(req.query);
         const result = await inspectMembers(sessions, actor, cid, page, member);
         const destination = links.members(cid, page, result.selected?.account);
-        const switches = locales.map(tag => ({ tag, name: languages[tag], href: switchLocale({ locale, path: destination }, tag) }));
         res.status(invalid ? 422 : 200).send(templates.render('members.njk', {
-          ...context, ...result, cid, roles, csrf, path, local: !login.issuer, switches,
+          ...context, ...result, cid, roles, csrf, local: !login.issuer, switches: switchesFor(destination),
           privileges: login.isNexus && login.issuer + localized(locale, '/admin/grants'),
           onPage: result.members.some(person => person.account === member),
           page, invalid, correction: result.selected ? '' : correction, missing: member !== undefined && !result.selected,

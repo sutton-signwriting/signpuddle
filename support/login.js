@@ -11,6 +11,12 @@ import express from 'express';
 import { loginInteractions } from './login-interactions.js';
 import { grantVisits } from './service.js';
 
+export function grantConfirmation(html) {
+  const review = /name="review" value="([\w-]+)"/.exec(html)?.[1];
+  assert.ok(review, 'Expected a grant confirmation form');
+  return review;
+}
+
 export async function checkSessionLayout(page, locale) {
   assert.equal(await page.locator('html').getAttribute('lang'), locale);
   assert.equal(await page.locator('html').getAttribute('dir'), locale === 'ar' ? 'rtl' : 'ltr');
