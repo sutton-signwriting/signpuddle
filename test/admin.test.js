@@ -242,7 +242,7 @@ async function createPrivate() {
     revision ??= revisionOf(await (await get(admin, actor.cookie)).text());
     return post(admin, actor.cookie, { csrf: actor.csrf, revision, ...data });
   };
-  return { actor, path, admin, submit };
+  return { actor, path, admin, submit, cid: path.split('/').at(-1) };
 }
 
 async function waitForCollectionLock() {
@@ -250,13 +250,13 @@ async function waitForCollectionLock() {
     const blocked = await owner.query(`SELECT 1 FROM pg_stat_activity
       WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))`);
     if (blocked.rowCount) break;
-    assert.ok(wait < 150, 'The write should wait on the Collection');
+    assert.ok(wait < 150, 'The request should wait on the Collection');
     await new Promise(resolve => setTimeout(resolve, 10));
   }
 }
 
 test('only a current Admin can inspect same-issuer members by Global Account UUID', async () => {
-  const { actor, admin, submit } = await createPrivate();
+  const { actor, admin, submit, cid } = await createPrivate();
   const person = await signIn();
   assert.equal((await submit({ action: 'grant', account: person.id, level: 4 })).status, 303);
   const foreign = randomUUID();
@@ -264,7 +264,7 @@ test('only a current Admin can inspect same-issuer members by Global Account UUI
     INSERT INTO principals (issuer, subject) VALUES ('https://other.test',$1),('https://other.test',$2)
     RETURNING id)
     INSERT INTO collection_grants (collection_id,principal_id,level,grantor_id,origin)
-    SELECT $3,id,5,id,'manual' FROM others`, [foreign, person.sub, admin.split('/')[3]]);
+    SELECT $3,id,5,id,'manual' FROM others`, [foreign, person.sub, cid]);
   const members = admin + '/members';
   const settings = await (await get(admin, actor.cookie)).text();
   assert.ok(settings.includes('href="' + members + '"'));
@@ -295,7 +295,7 @@ test('only a current Admin can inspect same-issuer members by Global Account UUI
   await owner.query('BEGIN');
   let pending;
   try {
-    await owner.query('SELECT id FROM collections WHERE id=$1 FOR UPDATE', [admin.split('/')[3]]);
+    await owner.query('SELECT id FROM collections WHERE id=$1 FOR UPDATE', [cid]);
     pending = get(detail, actor.cookie);
     await waitForCollectionLock();
     await owner.query('UPDATE collection_grants SET level=4 WHERE principal_id=$1', [actor.id]);
@@ -314,18 +314,42 @@ test('only a current Admin can inspect same-issuer members by Global Account UUI
   }
 });
 
-async function populateMembers(admin, actor) {
+test('member details require recent sign-in even after waiting behind a Collection lock', async t => {
+  const now = Math.floor(Date.now() / 1000) + 60;
+  t.mock.timers.enable({ apis: ['Date'], now: now * 1000 });
+  const { actor, admin, cid } = await createPrivate();
+  const detail = admin + '/members?member=' + actor.sub;
+  provider.response.userInfoUnavailable = true;
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=to_timestamp($1)', [now - 900]);
+  assert.match(await (await get(detail, actor.cookie)).text(), /Your access is read-only/);
+  await owner.query('BEGIN');
+  let pending;
+  try {
+    await owner.query('SELECT id FROM collections WHERE id=$1 FOR UPDATE', [cid]);
+    pending = get(detail, actor.cookie);
+    await waitForCollectionLock();
+    t.mock.timers.tick(1000);
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+  const response = await pending;
+  assert.equal(location(response), admin);
+  assert.ok(!(await response.text()).includes(actor.sub));
+  assert.match(await (await get(admin, actor.cookie)).text(), /Confirm recent sign-in/);
+});
+
+async function populateMembers(cid, actor) {
   await owner.query(`WITH accounts AS (
     INSERT INTO principals (issuer,subject)
     SELECT $1, lpad(n::text,8,'0') || '-0000-4000-8000-000000000000' FROM generate_series(1,12) n
     UNION ALL SELECT $1,'hidden@example.invalid' RETURNING id)
     INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
-    SELECT $2,id,1,$3,'manual' FROM accounts`, [provider.issuer, admin.split('/')[3], actor.id]);
+    SELECT $2,id,1,$3,'manual' FROM accounts`, [provider.issuer, cid, actor.id]);
 }
 
 test('paging counts only same-issuer UUIDs and handles empty pages and invalid selections', async () => {
-  const { admin, actor } = await createPrivate();
-  await populateMembers(admin, actor);
+  const { admin, actor, cid } = await createPrivate();
+  await populateMembers(cid, actor);
   const path = admin + '/members';
   const read = async query => (await get(path + query, actor.cookie)).text();
   const first = await read('');
@@ -345,7 +369,7 @@ test('paging counts only same-issuer UUIDs and handles empty pages and invalid s
 });
 
 test('inspection separates explicit grants, public defaults and private denial for a regional Admin', async () => {
-  const { actor, admin, path, submit } = await createPrivate();
+  const { actor, admin, path, submit, cid } = await createPrivate();
   provider.response.profile.site_grants = [{ ...globalAdmin, scope: 'region', country: 'US', region: 'US-CA' }];
   const regional = await confirmed();
   const detail = admin + '/members?member=' + regional.sub;
@@ -360,7 +384,7 @@ test('inspection separates explicit grants, public defaults and private denial f
     assert.doesNotMatch(await denied.text(), new RegExp(actor.sub + '|' + regional.sub + '|New signs'));
   }
   await owner.query(`INSERT INTO entries(collection_id,sign,owner_id)
-    VALUES ($1,'M520x520S10000490x490',$2)`, [path.split('/')[3], regional.id]);
+    VALUES ($1,'M520x520S10000490x490',$2)`, [cid, regional.id]);
   assert.doesNotMatch(await inspect(), /this Entry Owner/);
   assert.equal((await submit({ action: 'policy', ...creation, public_level: 1 })).status, 303);
   assert.match(await inspect(), /Collection access.*View.*this Entry Owner can edit their own Entries/s);
@@ -368,7 +392,14 @@ test('inspection separates explicit grants, public defaults and private denial f
   assert.match(await inspect(), /Explicit grant.*None.*Public access.*View.*Signed-in access.*Edit.*Collection access.*Edit/s);
   assert.equal((await submit({ action: 'grant', subject: regional.sub, level: 2 })).status, 303);
   assert.match(await inspect(), /Explicit grant.*Add.*Collection access.*Edit/s);
-  assert.equal((await submit({ action: 'grant', subject: actor.sub, level: 1 })).status, 409);
+  const before = revisionOf(await inspect());
+  const denial = await submit({ action: 'grant', subject: actor.sub, level: 1 });
+  assert.equal(denial.status, 409);
+  assert.doesNotMatch(await denial.text(), new RegExp(actor.sub + '|' + regional.sub));
+  assert.equal(revisionOf(await inspect()), before);
+  assert.match(await (await get(admin + '/members?member=' + actor.sub, actor.cookie)).text(), /Explicit grant.*Admin/s);
+  assert.deepEqual((await owner.query("SELECT new_policy->'grant'->>'principal_id' AS target FROM audit_events WHERE action='grant'")).rows,
+    [{ target: regional.id }]);
   assert.equal((await submit({ action: 'grant', subject: regional.id, level: 1 })).status, 422);
   assert.equal((await submit({ action: 'grant', subject: actor.sub, account: regional.id, level: 4 })).status, 422);
   assert.match(await inspect(), /Explicit grant.*Add.*Collection access.*Edit/s);
@@ -744,9 +775,10 @@ test('Cards switch among readable Collections and offer actions at Add and Manag
 });
 
 test('Split A keeps the member page, selection and localized focus with or without scripts', async t => {
-  const { admin, actor, submit } = await createPrivate();
+  const { admin, actor, submit, cid, path } = await createPrivate();
   const person = await signIn('ffffffff-aaaa-4000-8888-000000000001');
-  await populateMembers(admin, actor);
+  const known = await signIn();
+  await populateMembers(cid, actor);
   assert.equal((await submit({ ...metadata, name: 'Jardim'.repeat(30), action: 'metadata' })).status, 303);
   assert.equal((await submit({ action: 'grant', account: person.id, level: 1 })).status, 303);
   const browser = await chromium.launch();
@@ -789,9 +821,20 @@ test('Split A keeps the member page, selection and localized focus with or witho
         assert.ok(page.url().startsWith(roster + '?page=2'));
         assert.ok(await row.evaluate(link => link === document.activeElement));
         const input = page.getByLabel(label);
-        await input.fill('incomplete');
-        await Promise.all([page.waitForURL(/member=incomplete/), input.press('Enter')]);
+        const partial = person.sub.slice(0, -1);
+        await input.fill(partial);
+        await Promise.all([page.waitForURL(roster + '?page=2&member=' + partial), input.press('Enter')]);
         assert.ok((await page.locator(':focus').innerText()).includes(invalid));
+        assert.equal(await input.inputValue(), partial);
+        if (width === 390) {
+          for (const subject of [known.sub, '00000001-0000-4000-8000-000000000000']) {
+            await input.fill(subject);
+            await Promise.all([page.waitForURL(roster + '?page=2&member=' + subject), input.press('Enter')]);
+            assert.equal(await page.locator(':focus').innerText(), subject);
+            await Promise.all([page.waitForURL(roster + '?page=2#member-search'), page.getByRole('link', { name: back }).tap()]);
+            assert.ok(await input.evaluate(field => field === document.activeElement));
+          }
+        }
         await checkWidth();
         await input.fill(person.sub);
         await Promise.all([page.waitForURL(detail), input.press('Enter')]);
@@ -804,5 +847,16 @@ test('Split A keeps the member page, selection and localized focus with or witho
         assert.equal(page.url(), detail);
       }
     }
+    const access = origin + admin + '/members?member=' + person.sub;
+    await page.goto(access);
+    await page.getByRole('combobox', { name: 'Level' }).selectOption({ label: 'Add' });
+    await page.getByRole('button', { name: 'Update grant' }).click();
+    assert.equal(page.url(), origin + path);
+    await page.goto(access);
+    assert.match(await page.getByRole('main').innerText(), /Explicit grant\s+Add\s+Public access/);
+    await page.getByRole('combobox', { name: 'Level' }).selectOption({ label: 'View' });
+    await page.getByRole('button', { name: 'Update grant' }).click();
+    assert.equal((await page.goto(access)).status(), 200);
+    assert.match(await page.getByRole('main').innerText(), /Explicit grant\s+View\s+Public access/);
   }
 });

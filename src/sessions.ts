@@ -4,7 +4,7 @@ import { covers, siteGrants } from './policy.js';
 import { fetchUserInfo, tokenRevocation, WWWAuthenticateChallengeError } from 'openid-client';
 import {
   AuthorizationRequired, ConfirmationRequired, SessionEnded, SessionStore, deadline, digest, handle,
-  interactive, recent, seconds, type Activity, type Actor, type Change, type PendingSave, type WriteCheck,
+  interactive, needsRecent, recent, seconds, type Activity, type Actor, type Change, type PendingSave, type WriteCheck,
 } from './session-store.js';
 import type { Request } from 'express';
 import type { Pool, PoolClient } from 'pg';
@@ -116,10 +116,10 @@ export class Sessions extends SessionStore {
   async write<T>(actor: Actor, check: WriteCheck, change: Change<T>, client?: PoolClient) {
     if (client && check !== 'ordinary') throw new Error('External checks must precede the transaction');
     const checked = await this.actorSession(actor, client);
-    if (check === 'privileged' && !recent(checked.recent_auth_time, Math.floor(Date.now() / 1000))) throw new ConfirmationRequired();
+    if (needsRecent(check) && !recent(checked.recent_auth_time, Math.floor(Date.now() / 1000))) throw new ConfirmationRequired();
     // UserInfo must not hold session or Collection locks. Bind its result to
     // the very same identity and credential when we reacquire the session.
-    const grants = check !== 'ordinary' ? await this.currentGrants(checked) : [];
+    const grants = check === 'site' || check === 'privileged' ? await this.currentGrants(checked) : [];
     return this.transaction(async db => {
       const live = client ? checked : await this.actorSession(actor, db);
       if (live.subject !== checked.subject || live.access_token !== checked.access_token) throw new SessionEnded();
@@ -127,7 +127,7 @@ export class Sessions extends SessionStore {
         const at = await liveTime(db, live.id, final);
         if (at === undefined || at >= deadline(live)) throw new SessionEnded();
         if (at >= seconds(live.access_expires_at)) throw new AuthorizationRequired();
-        if (check === 'privileged' && !recent(live.recent_auth_time, at)) throw new ConfirmationRequired();
+        if (needsRecent(check) && !recent(live.recent_auth_time, at)) throw new ConfirmationRequired();
       }
       await confirm(false);
       const result = await change(db, {

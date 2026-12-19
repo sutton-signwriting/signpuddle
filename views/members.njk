@@ -13,7 +13,7 @@
     <p id="member-help">{{ t.memberHint }}</p>
     <form method="get" action="{{ links.members(cid) }}">
       {% if page > 1 %}<input type="hidden" name="page" value="{{ page }}">{% endif %}
-      <label>{{ t.localAccount if local else t.globalAccount }}<input name="member" required dir="ltr" maxlength="36"
+      <label>{{ t.localAccount if local else t.globalAccount }}<input id="member-search" name="member" value="{{ correction }}" required dir="ltr" maxlength="36"
         autocomplete="off" aria-describedby="member-help{% if invalid or missing %} member-error{% endif %}"{% if invalid %} aria-invalid="true"{% endif %}></label>
       <button>{{ t.search }}</button>
     </form>
@@ -24,6 +24,7 @@
        {% if person.account == selected.account %}aria-current="true"{% endif %}>
       <bdi dir="ltr">{{ person.account }}</bdi>
       <span>{{ levelName(person.level) }}</span>
+      {% if person.disabled %}<strong>{{ t.disabledAccount }}</strong>{% endif %}
       {% if person.self %}<strong>{{ t.you }}</strong>{% endif %}
     </a>
     {% else %}
@@ -38,7 +39,8 @@
   {% if selected %}
   <article class="member-access">
     <h2 tabindex="-1" autofocus><bdi dir="ltr">{{ selected.account }}</bdi></h2>
-    <a href="{{ links.members(cid, page) }}#member-{{ selected.account }}">{{ t.backToMembers }}</a>
+    <a href="{{ links.members(cid, page) }}#member-{{ selected.account if onPage else 'search' }}">{{ t.backToMembers }}</a>
+    {% if selected.disabled %}<p>{{ t.disabledAccount }} · {{ t.disabledAccess }}</p>{% endif %}
     {% if selected.self %}<p>{{ t.selfGrant }}</p>{% endif %}
     <dl>
       <dt>{{ t.explicitGrant }}</dt><dd>{{ levelName(selected.level) }}</dd>
@@ -46,8 +48,8 @@
       <dt>{{ t.registered_level }}</dt><dd>{{ levelName(item.registered_level) }}</dd>
       <dt>{{ t.collectionAccess }}</dt><dd>{{ levelName(selected.access) }}</dd>
     </dl>
-    <p>{{ t.accessHint }}</p>
-    {% if selected.access and selected.access < levels.edit and selected.owns %}<p>{{ t.ownerAccess }}</p>{% endif %}
+    {% if not selected.disabled %}<p>{{ t.accessHint }}</p>{% endif %}
+    {% if selected.ownerEdit %}<p>{{ t.ownerAccess }}</p>{% endif %}
     {% if not item.public_level %}<p>{{ t.localPrivateBoundary if local else t.privateBoundary }}</p>{% endif %}
     {% if not local %}
     <h3>{{ t.siteGrants }}</h3>

@@ -42,7 +42,12 @@ export type SaveConfirmation = Pick<PendingSave, 'entry' | 'path'> & { confirmat
 export type Actor = { sessionId: string; id: string; pendingSave?: SaveConfirmation };
 
 type Session = { sessionId: string; subject?: string; locale: Locale; recent: boolean } & (Actor | { id: undefined });
-export type WriteCheck = 'ordinary' | 'site' | 'privileged';
+export type WriteCheck = 'ordinary' | 'recent' | 'site' | 'privileged';
+
+export function needsRecent(check: WriteCheck) {
+  return check === 'recent' || check === 'privileged';
+}
+
 export type Authority = {
   authorizationRevision: number;
   mode: 'oidc' | 'local';

@@ -6,7 +6,7 @@ import type { Locale } from './catalogs/v1/index.js';
 import { defaultLimits } from './login.js';
 import { lockAccount, loginName, passwordHash, validPassword } from './local-accounts.js';
 import {
-  SessionStore, ConfirmationRequired, SessionEnded, deadline, digest, handle, interactive, recent, seconds,
+  SessionStore, ConfirmationRequired, SessionEnded, deadline, digest, handle, interactive, needsRecent, recent, seconds,
   type Activity, type Actor, type Change, type WriteCheck,
 } from './session-store.js';
 
@@ -124,7 +124,7 @@ export class LocalSessions extends SessionStore {
       const recheck = async () => {
         const at = await now(db);
         if (at >= deadline(row)) throw new SessionEnded();
-        if (check === 'privileged' && !recent(row.recent_auth_time, at)) throw new ConfirmationRequired();
+        if (needsRecent(check) && !recent(row.recent_auth_time, at)) throw new ConfirmationRequired();
       };
       await recheck();
       const result = await change(db, {

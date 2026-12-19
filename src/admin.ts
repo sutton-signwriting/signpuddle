@@ -70,14 +70,15 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
       const members = req.path.endsWith('/members');
       if (members && write) return fail(404);
       if (members && cid && actor.recent) {
-        const { page, member, invalid } = memberPage(req.query);
+        const { page, member, invalid, correction } = memberPage(req.query);
         const result = await inspectMembers(sessions, actor, cid, page, member);
         const destination = links.members(cid, page, result.selected?.account);
         const switches = locales.map(tag => ({ tag, name: languages[tag], href: switchLocale({ locale, path: destination }, tag) }));
         res.status(invalid ? 422 : 200).send(templates.render('members.njk', {
-          ...context, ...result, cid, roles, levels, csrf, path, local: !login.issuer, switches,
+          ...context, ...result, cid, roles, csrf, path, local: !login.issuer, switches,
           privileges: login.isNexus && login.issuer + localized(locale, '/admin/grants'),
-          page, invalid, missing: member !== undefined && !result.selected,
+          onPage: result.members.some(person => person.account === member),
+          page, invalid, correction, missing: member !== undefined && !result.selected,
         }));
         return;
       }
@@ -121,7 +122,10 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
       const archived = settings && req.body.action === 'archive';
       res.redirect(303, archived ? localized(locale, '/') : links.collection(id));
     } catch (error) {
-      if (error instanceof ConfirmationRequired) return start(res, path, 'step-up', actor.sessionId);
+      if (error instanceof ConfirmationRequired) {
+        if (!write) return res.redirect(path);
+        return start(res, path, 'step-up', actor.sessionId);
+      }
       if (error instanceof AuthorizationRequired) {
         if (continued) return fail(401);
         return start(res, path, 'continue', actor.sessionId);

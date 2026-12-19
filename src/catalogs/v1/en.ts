@@ -160,6 +160,7 @@ export default {
   backToMembers: 'Back to members', chooseMember: 'Choose a member', you: 'You',
   memberHint: 'Enter the exact ID shown in My session for an account already known to SignPuddle.',
   accessHint: 'The highest of the three levels applies.',
+  disabledAccount: 'Disabled account', disabledAccess: 'This person cannot sign in. Only public access applies.',
   selfGrant: 'Your access is read-only here. Ask another Collection administrator to change it.',
   lastAdmin: 'Grant admin access to another account before removing the last admin.',
   privateHelp: 'For a private Collection, set both access levels to None.',

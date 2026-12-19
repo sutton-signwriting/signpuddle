@@ -167,7 +167,9 @@ export function memberPage(query: Record<string, unknown>) {
   const validPage = typeof page === 'string' && /^[1-9]\d{0,7}$/.test(page);
   const invalid = !validPage || Object.keys(query).some(key => key !== 'page' && key !== 'member') ||
     (member !== undefined && (typeof member !== 'string' || !isUuid(member)));
-  return { page: validPage ? Number(page) : 1, member: !invalid && typeof member === 'string' ? member : undefined, invalid };
+  const correction = invalid && typeof member === 'string' && /^[a-f0-9-]{1,36}$/i.test(member) ? member : '';
+  return { page: validPage ? Number(page) : 1, member: !invalid && typeof member === 'string' ? member : undefined,
+    invalid, correction };
 }
 
 export function protectedPages(locale: Locale) {

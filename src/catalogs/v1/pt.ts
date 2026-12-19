@@ -160,6 +160,7 @@ export default {
   backToMembers: 'Voltar aos membros', chooseMember: 'Escolha um membro', you: 'Você',
   memberHint: 'Informe o ID exato mostrado na página de sessão de uma conta já conhecida pelo SignPuddle.',
   accessHint: 'Aplica-se o mais alto dos três níveis.',
+  disabledAccount: 'Conta desativada', disabledAccess: 'Esta pessoa não pode entrar. Só se aplica o acesso público.',
   selfGrant: 'O seu acesso é apenas para consulta aqui. Peça a outro administrador da coleção para o alterar.',
   lastAdmin: 'Conceda acesso administrativo a outra conta antes de remover o último administrador.',
   privateHelp: 'Para uma coleção privada, selecione Nenhum nos dois níveis de acesso.',

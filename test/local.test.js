@@ -349,6 +349,10 @@ test('a disabled admin cannot count as the last remaining Collection administrat
   });
   assert.equal((await grant(backup.id, '5', '1')).status, 303);
   assert.equal(cli(['disable', 'Deputy']), 0);
+  const disabledAccess = await (await get(path + '/members?member=' + backup.id, creator.cookie)).text();
+  assert.match(disabledAccess, /Disabled account.*Explicit grant.*Admin.*Collection access.*None/s);
+  assert.doesNotMatch(disabledAccess, /Site Grants|Login/);
+  assert.equal((await get(path + '/members', backup.cookie)).status, 401);
   assert.equal((await grant(creator.id, '0', '2')).status, 409);
   assert.equal((await grant(backup.id, '0', '2')).status, 303);
   const disabled = runAccount(['disable', 'Maintainer']);

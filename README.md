@@ -217,9 +217,17 @@ Collection ID from its URL in the recovery form on the creation page.
 Recovery requires a separate grant to yourself before private content opens.
 
 Open **Collection settings** to edit descriptive details at manage level.
-Admins can change location and access, delegate or revoke a grant using
-the recipient's **Account** ID from **My session**, or archive the Collection.
-Grant another account admin access before removing the last administrator.
+Admins can change location and access or archive the Collection. Confirm
+recent sign-in and open **Members** to inspect a Collection Grant and the
+defaults that apply. Choose a member or enter an exact **Global Account UUID**
+from the recipient’s **My session** page. Independent local installations
+use the **Local account ID**. Only accounts already known to this installation
+and issuer can be selected. On Nexus, **Site privileges in Login** opens the
+paired Login. SignPuddle cannot look up another person’s Site Grants.
+
+You can grant, change or revoke another person’s access. Your own grant is
+read-only. If you are the only Admin, grant another person Admin first and
+ask them to change your access.
 The browser may display global admin links for up to 45 seconds after a
 change. Every administrative submission checks fresh UserInfo. If Login
 requests reauthorization, review the form and submit again.
@@ -438,8 +446,8 @@ Collections, attachments or deletion.
 With Manage, open **Reassign Entry** on an Entry or **Reassign contributions**
 on the Collection. Confirm recent sign-in. For a bulk transfer, choose a
 current owner or historical username. Only Entries still owned by that
-contributor in this Collection are eligible. Enter the recipient’s **Account**
-ID from **My session** using an account from the same issuer.
+contributor in this Collection are eligible. Enter the recipient’s **Internal SignPuddle ID**
+or **Local account ID** from **My session** using an account from the same issuer.
 
 Review the owner, Entries and recipient, then confirm or cancel. If the set
 or ownership changes, review again. All reviewed Entries move together.

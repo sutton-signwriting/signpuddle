@@ -69,33 +69,43 @@ export async function loadPolicy(db: Pool | PoolClient, cid: string, actor: stri
 }
 
 const memberPageSize = 12;
-type Member = { account: string; level: number; self: boolean };
+type Member = { account: string; level: number; self: boolean; disabled: boolean };
 
 export function inspectMembers(sessions: SessionStore, actor: Actor, cid: string, page: number, member?: string) {
-  return sessions.write(actor, 'ordinary', async (db, authority) => {
+  return sessions.write(actor, 'recent', async (db, authority, recheck) => {
     // Serialize with grant changes, then check Admin before any account lookup.
     await db.query('SELECT id FROM collections WHERE id=$1 FOR SHARE', [cid]);
     const item = await loadPolicy(db, cid, actor.id);
     if (!item) throw new AdminError(404);
     requireLevel(item, levels.admin);
-    const account = authority.mode === 'local' ? 'p.id::text' : 'p.subject';
+    await recheck();
+    const local = authority.mode === 'local';
+    const account = local ? 'p.id::text' : 'p.subject';
+    const accounts = local ? 'principals p JOIN local_accounts l ON l.principal_id=p.id' : 'principals p';
+    const disabled = local ? 'NOT l.enabled' : 'false';
     const { rows: [roster] } = await db.query<{ members: Member[]; total: number }>(`
       WITH roster AS (
-        SELECT ${account} AS account, g.level, p.id=$3 AS self
-        FROM collection_grants g JOIN principals p ON p.id=g.principal_id
+        SELECT ${account} AS account, g.level, p.id=$3 AS self, ${disabled} AS disabled
+        FROM ${accounts} JOIN collection_grants g ON p.id=g.principal_id
         WHERE g.collection_id=$1 AND p.issuer=$2 AND ${account} ~* $4
       )
       SELECT count(*)::integer AS total,
         ARRAY(SELECT row_to_json(r) FROM roster r ORDER BY account LIMIT $5 OFFSET $6) AS members
       FROM roster
     `, [cid, authority.issuer, actor.id, uuidPattern.source, memberPageSize, (page - 1) * memberPageSize]);
-    const selected = member === undefined ? undefined : (await db.query<Member & { access: number; owns: boolean }>(`
-      SELECT ${account} AS account, coalesce(g.level,0) AS level, p.id=$3 AS self, a.level AS access,
-        EXISTS (SELECT FROM entries WHERE collection_id=$1 AND owner_id=p.id AND deleted_at IS NULL) AS owns
-      FROM principals p JOIN collection_access(p.id) a ON a.id=$1
+    const selected = member === undefined ? undefined : (await db.query<Member & { access: number; ownerEdit: boolean }>(`
+      SELECT ${account} AS account, coalesce(g.level,0) AS level, p.id=$3 AS self, ${disabled} AS disabled,
+        a.level AS access,
+        a.level < $5 AND EXISTS (SELECT FROM entries WHERE collection_id=$1 AND owner_id=p.id
+          AND deleted_at IS NULL AND can_edit_entry(a.level, owner_id, p.id)) AS "ownerEdit"
+      FROM ${accounts} JOIN collection_access(p.id) a ON a.id=$1
       LEFT JOIN collection_grants g ON g.collection_id=a.id AND g.principal_id=p.id
       WHERE p.issuer=$2 AND ${account}=$4
-    `, [cid, authority.issuer, actor.id, member])).rows[0];
+    `, [cid, authority.issuer, actor.id, member, levels.edit])).rows[0];
+    if (selected?.disabled) {
+      selected.access = item.public_level;
+      selected.ownerEdit = false;
+    }
     return { item, ...roster, hasNext: page * memberPageSize < roster.total, selected };
   });
 }
