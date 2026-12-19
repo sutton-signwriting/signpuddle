@@ -143,6 +143,7 @@ export default {
   noCollections: 'لا توجد مجموعات تطابق هذه المرشحات.',
   savedEntries: 'المحفوظة', noSaved: 'لا توجد مداخل محفوظة مطابقة هنا.',
   signInToSave: 'تسجيل الدخول للحفظ',
+  existingSaveUnchanged: 'انتهت مهلة الحفظ. لم يتغير الحفظ السابق في حسابك.',
   pendingSaveExpired: 'انتهت مهلة الحفظ. لم يتم حفظ أي شيء. ما زلت مسجّل الدخول.',
   restartSave: 'البدء من جديد', confirmSave: 'هل تريد حفظ هذه المدخلة في حسابك؟',
   saveAccount: 'حفظ في الحساب', removeAccount: 'إزالة من الحساب',

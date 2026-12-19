@@ -811,3 +811,28 @@ test('a returned save on a matched position keeps focus on the hit and shows the
     await owner.query('DELETE FROM saved_entries');
   }
 });
+
+test('an expired save explains an unchanged existing bookmark and still allows removal', async t => {
+  t.after(() => owner.query('DELETE FROM saved_entries'));
+  const origin = await partner();
+  const earlier = await returnSave(entry, origin);
+  assert.equal((await submitSave(await saveForm(earlier))).status, 303);
+  const flow = await authorize(await startSave(split, origin), '', origin);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 301_000 });
+  const reader = await finishSave(flow, origin);
+  const remove = await saveForm(reader);
+  assert.match(remove.html, /انتهت مهلة الحفظ. لم يتغير الحفظ السابق/);
+  assert.equal(remove.values.change, 'remove');
+  await saves(1);
+  assert.equal((await submitSave(remove)).status, 303);
+  await saves(0);
+});
+
+test('a pending save starts with a full five minutes even when the application clock lags', async t => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now: now - 30_000 });
+  const reader = await returnSave(split, await partner());
+  t.mock.timers.setTime(now + 299_000);
+  assert.equal((await saveForm(reader)).values.change, 'confirm');
+  await saves(0);
+});

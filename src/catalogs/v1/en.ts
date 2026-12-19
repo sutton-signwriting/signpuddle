@@ -143,6 +143,7 @@ export default {
   noCollections: 'No Collections match these filters.',
   savedEntries: 'Saved', noSaved: 'No saved Entries match here.',
   signInToSave: 'Sign in to save',
+  existingSaveUnchanged: 'The time to save has expired. Your existing save is unchanged.',
   pendingSaveExpired: 'The time to save has expired. Nothing was saved. You’re still signed in.',
   restartSave: 'Start again', confirmSave: 'Save this Entry to your account?',
   saveAccount: 'Save to account', removeAccount: 'Remove from account',

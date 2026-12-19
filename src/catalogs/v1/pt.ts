@@ -143,6 +143,7 @@ export default {
   noCollections: 'Nenhuma coleção corresponde a estes filtros.',
   savedEntries: 'Salvas', noSaved: 'Nenhuma entrada salva corresponde a estes filtros.',
   signInToSave: 'Entrar para salvar',
+  existingSaveUnchanged: 'O prazo para salvar expirou. A entrada já estava salva e continua na sua conta.',
   pendingSaveExpired: 'O prazo para salvar expirou. Nada foi salvo. Sua sessão continua ativa.',
   restartSave: 'Recomeçar', confirmSave: 'Salvar esta entrada na sua conta?',
   saveAccount: 'Salvar na conta', removeAccount: 'Remover da conta',

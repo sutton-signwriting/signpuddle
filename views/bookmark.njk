@@ -7,15 +7,17 @@
     {% set saved = form.change == 'remove' %}
     {% set restart = form.change == 'restart' %}
     {% set pending = restart or form.change == 'confirm' %}
-    {% if pending %}
-    <p role="status"{% if entry and not hit and not result %} autofocus tabindex="-1"{% endif %}>{{ t.pendingSaveExpired if restart else t.confirmSave }}</p>
+    {% if pending or form.expiredExisting %}
+    <p role="status"{% if entry and not hit and not result %} autofocus tabindex="-1"{% endif %}>
+      {{- t.existingSaveUnchanged if form.expiredExisting else (t.pendingSaveExpired if restart else t.confirmSave) -}}
+    </p>
     {% endif %}
     <button id="{{ 'preview-' if previewButton else '' }}bookmark-{{ row.id }}" name="change" value="{{ form.change }}">
       {% if restart %}{{ t.restartSave }}
       {% elif signedIn %}{{ t.removeAccount if saved else t.saveAccount }}
       {% else %}{{ t.removeVisit if saved else t.saveVisit }}{% endif %}
     </button>
-    {% if signedIn and not pending %}
+    {% if signedIn and not pending and not form.expiredExisting %}
     <span role="status"{% if hit and saved %} class="saved-hit"{% endif %}>{{ t.accountSaved if saved else (t.accountUnsaved if previewButton else t.accountRemoved) }}</span>
     {% endif %}
   </form>

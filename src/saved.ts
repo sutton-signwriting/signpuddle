@@ -38,8 +38,9 @@ export async function accountForms(db: Pool, req: Request, actor: Actor, page: s
   return {
     saved: direct.saved,
     form(entry: string, id: string, preview: boolean) {
-      if (pending?.entry === id && !direct.saved.has(id)) return confirmationForm(req, actor, entry + '/save', pending);
-      return direct.form(entry, id, preview);
+      if (pending?.entry !== id) return direct.form(entry, id, preview);
+      if (direct.saved.has(id)) return { ...direct.form(entry, id, preview), expiredExisting: pending.expired };
+      return confirmationForm(req, actor, entry + '/save', pending);
     },
   };
 }

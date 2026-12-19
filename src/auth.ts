@@ -144,8 +144,9 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     await db.query(`INSERT INTO auth_transactions
       (state_digest, browser_digest, issuer, client_id, redirect_uri, intent, nonce, verifier, return_path,
         session_id, initiator_digest, save_expires_at, expires_at)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, CASE WHEN $12 THEN $13::timestamptz + $14::interval END,
-        $13::timestamptz + interval '10 minutes')`,
+      SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, CASE WHEN $12 THEN started + $14::interval END,
+        started + interval '10 minutes'
+      FROM (SELECT greatest(clock_timestamp(), $13::timestamptz) AS started) attempt`,
       [digest(state), digest(binding), login.issuer, login.clientId, login.callback, intent, nonce, verifier, target.path, sessionId,
         initiator?.binding, save, started, saveWindow]);
     res.cookie(bindingName, binding, { ...cookie, maxAge: 600_000 }).redirect(303, url.href);
