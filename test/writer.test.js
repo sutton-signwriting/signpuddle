@@ -1887,6 +1887,7 @@ test('correcting standalone FSW clears the error and retires outdated preview ac
   await error.waitFor();
   await field.fill(sign);
   assert.ok(await error.isHidden());
+  assert.equal(await page.getByRole('alert').filter({ visible: true }).count(), 0);
   await editorButton(page)('Preview');
   const customize = page.getByRole('button', { name: 'Customize' });
   await customize.waitFor();
@@ -1898,4 +1899,29 @@ test('correcting standalone FSW clears the error and retires outdated preview ac
   assert.ok(await page.getByRole('button', { name: 'Search by sign' }).isHidden());
   await editorButton(page)('Preview');
   assert.equal(await page.locator('output').innerText(), 'R520x520S10000490x490');
+});
+
+test('late SignMaker validation cannot interrupt corrections to Entry notation or encoding', async t => {
+  const page = await browserPage(t, true);
+  await page.goto(origin + entry);
+  const launch = page.getByRole('button', { name: 'SignMaker' });
+  const field = page.locator('[name=sign]');
+  const encoding = page.locator('[name=signEncoding]');
+  for (const valid of [true, false]) {
+    await encoding.selectOption('FSW');
+    await field.fill(valid ? sign : 'unfinished');
+    const pending = Promise.withResolvers();
+    await page.route('**/validate-fsw', pending.resolve, { times: 1 });
+    await launch.click();
+    const route = await pending.promise;
+    if (valid) await encoding.selectOption('SWU');
+    else await field.fill(sign);
+    await field.focus();
+    await route.continue();
+    await page.getByRole('button', { name: 'SignMaker', disabled: false }).waitFor();
+    assert.ok(await page.getByRole('dialog').isHidden());
+    assert.ok(await page.getByText(/Invalid SignWriting/).isHidden());
+    assert.ok(await field.evaluate(el => el === document.activeElement));
+    assert.equal(await field.inputValue(), sign);
+  }
 });

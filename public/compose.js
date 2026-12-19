@@ -17,6 +17,11 @@ function message(err) {
   return err.message === maker.dataset.invalid ? err.message : maker.dataset.unavailable;
 }
 
+function showError(error, err) {
+  error.textContent = message(err);
+  error.focus();
+}
+
 async function validate(field, value, encoding = 'FSW') {
   const response = await fetch('/validate-fsw', {
     method: 'POST', headers: { Accept: 'application/json' },
@@ -46,10 +51,7 @@ function openEditor(dialog, field, value, accept) {
         dialog.close();
       }
     } catch (err) {
-      if (dialog.open && button.onclick === submit) {
-        error.textContent = message(err);
-        error.focus();
-      }
+      if (dialog.open && button.onclick === submit) showError(error, err);
     } finally {
       if (button.onclick === submit) button.disabled = false;
     }
@@ -184,20 +186,20 @@ for (const input of document.querySelectorAll('[data-compose]')) {
     const original = input.value;
     const encoding = inputEncoding(input);
     const initialEncoding = encoding?.value;
+    const unchanged = () => input.value === original && encoding?.value === initialEncoding;
     try {
       sizes ??= await (await fetch('/assets/symbols.json')).json();
       await Promise.all(['Line', 'Fill'].map(name => document.fonts.load('30px SuttonSignWriting' + name)));
       await import('./signmaker.js');
       const value = original ? await validate(field, original, initialEncoding) : '';
-      if (input.value !== original || encoding?.value !== initialEncoding) return;
+      if (!unchanged()) return;
       edit(value, result => {
         if (encoding) encoding.value = 'FSW';
         input.value = result;
         input.dispatchEvent(new Event('input', { bubbles: true }));
       });
     } catch (err) {
-      error.textContent = message(err);
-      error.focus();
+      if (unchanged()) showError(error, err);
     } finally {
       button.ariaDisabled = null;
     }

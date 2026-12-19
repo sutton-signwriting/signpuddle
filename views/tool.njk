@@ -23,8 +23,8 @@
     <input type="hidden" name="encoding" value="FSW">
     <label class="full">{{ t[field] }} (FSW)
       <textarea data-compose="{{ field }}" name="value" dir="ltr" maxlength="4096" required
-        {% if result.invalid %}autofocus aria-invalid="true" aria-describedby="invalid-fsw"{% endif %}>
-{% if result %}{{ result.fsw or result.value }}{% elif source %}{{ source[field] or "" }}{% endif %}</textarea>
+        {% if result.invalid %}autofocus aria-invalid="true" aria-describedby="invalid-fsw"{% endif %}>{% if result %}
+{{ result.fsw or result.value }}{% elif source %}{{ source[field] or "" }}{% endif %}</textarea>
     </label>
     {% if result.invalid %}<p class="full" role="alert" id="invalid-fsw">{{ t.invalidSign }}</p>{% endif %}
     <button>{{ t.preview }}</button>

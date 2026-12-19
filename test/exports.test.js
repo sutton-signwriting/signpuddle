@@ -385,6 +385,24 @@ test('Collection downloads and SignMaker load the same public files without expo
   await page.goto(origin + collection);
   assert.equal(await page.getByRole('link', { name: 'CSV' }).getAttribute('href'), '/exports/' + cid + '/entries.csv');
   await page.getByRole('link', { name: 'SignMaker', exact: true }).click();
+  const use = page.getByRole('button', { name: 'Use current sign' });
+  const input = page.locator('textarea[name=value]');
+  await input.fill('unfinished');
+  async function assertNoChoices() {
+    assert.ok(await use.isDisabled());
+    assert.equal(await page.getByRole('combobox', { disabled: true }).count(), 2);
+    assert.equal(await input.inputValue(), 'unfinished');
+  }
+  await assertNoChoices();
+  await page.route('**/alphabet.json', route => route.fulfill({
+    json: { version: 1, collection: cid, mappings: [] },
+  }), { times: 1 });
+  const alphabet = page.getByRole('button', { name: 'Alphabet' });
+  const empty = page.waitForResponse('**/alphabet.json');
+  await alphabet.click();
+  await empty;
+  await page.getByRole('button', { name: 'Alphabet', disabled: false }).waitFor();
+  await assertNoChoices();
   await page.getByRole('button', { name: 'Dictionary' }).click();
   await page.locator('#signmaker-feeds select').first().selectOption('flower');
   await page.locator('#signmaker-feeds [data-use]').click();
@@ -392,13 +410,11 @@ test('Collection downloads and SignMaker load the same public files without expo
   assert.equal((await post(collection + '/admin', { action: 'archive' })).status, 303);
   assert.equal((await fetch(old)).status, 404);
   assert.equal((await fetch(base + 'entries.json')).status, 404);
-  const input = page.locator('textarea[name=value]');
   await input.fill('unfinished');
   for (const name of ['Dictionary', 'Alphabet']) {
     await page.getByRole('button', { name }).click();
     await page.getByText('Service unavailable', { exact: true }).waitFor();
-    assert.ok(await page.getByRole('button', { name: 'Use current sign' }).isDisabled());
-    assert.equal(await input.inputValue(), 'unfinished');
+    await assertNoChoices();
   }
   await input.fill(sign);
   const response = page.waitForResponse(page.url());

@@ -285,7 +285,7 @@ nav.modes { gap: .5rem; border: 0; margin-block: 1rem .5rem; }
 .customize .toggle { display: flex; gap: .6rem; align-items: center; min-height: 44px; cursor: pointer; }
 .customize .toggle input { width: 1.3rem; height: 1.3rem; margin: 0; accent-color: var(--accent); }
 .display-tool .actions button:not(:first-child) { background: white; color: var(--accent); }
-.display-tool [role=alert] { color: #912f20; padding: .75rem; background: #fff1ec; }
+.display-tool [role=alert]:not(:empty) { color: #912f20; padding: .75rem; background: #fff1ec; }
 @media screen {
   .customize figure { display: grid; grid-template-rows: auto 1fr; align-items: center; }
   .columnmaker figure { align-self: start; }
