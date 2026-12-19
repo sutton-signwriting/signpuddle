@@ -1,13 +1,18 @@
 import { createHmac } from 'node:crypto';
 import type { Pool } from 'pg';
-import { accountSource, AdminError, createCollection, changeGrant, loadPolicy, lockGrant } from './administration.js';
+import { type CollectionPolicySnapshot, accountSource, AdminError, createCollection, changeGrant, loadPolicy, lockGrant } from './administration.js';
 import { levels } from './policy.js';
-import { AuthorizationRequired, ConfirmationRequired, type Actor, type Authority, type SessionStore } from './session-store.js';
+import { AuthorizationRequired, SessionEnded, type Actor, type Authority, type SessionStore } from './session-store.js';
 import { writeCollection } from './write-auth.js';
 
-function confirmationFor(actor: Actor, authority: Authority, task: string, ...target: unknown[]) {
-  return createHmac('sha256', actor.sessionId).update(JSON.stringify([
-    task, actor.id, authority.authorizationRevision, ...target,
+function confirmationFor(actor: Actor, authority: Authority,
+  task: 'create' | { item: CollectionPolicySnapshot; prior: number | undefined }) {
+  const confirmation = createHmac('sha256', actor.sessionId)
+    .update(JSON.stringify([actor.id, authority.authorizationRevision]));
+  if (task === 'create') return confirmation.update('create').digest('base64url');
+  const { id, policy_revision, country, region, require_site_grant, public_level, registered_level } = task.item;
+  return confirmation.update(JSON.stringify([
+    'recover', id, policy_revision, country, region, require_site_grant, public_level, registered_level, task.prior,
   ])).digest('base64url');
 }
 
@@ -44,7 +49,10 @@ export async function collectionCreation(pool: Pool, sessions: SessionStore, act
       return { id };
     });
   } catch (error) {
-    if (form?.review && item && (error instanceof ConfirmationRequired || error instanceof AuthorizationRequired)) {
+    // Hold only entered fields during a challenge or service outage. A retry
+    // must pass fresh authorization before reading them back.
+    if (error instanceof AdminError || error instanceof SessionEnded) throw error;
+    if (form?.review && item) {
       await pool.query(`INSERT INTO collection_creation_forms (${session}, fields)
         SELECT id,$2 FROM ${session}s WHERE id=$1
         ON CONFLICT (${session}) DO UPDATE SET fields=excluded.fields`, [actor.sessionId, item]);
@@ -61,7 +69,7 @@ export async function recoverAdministration(pool: Pool, sessions: SessionStore, 
     role: 'recover', previous, revision: String(previous?.policy_revision),
     async prepare({ db, item, authority }) {
       const prior = await lockGrant(db, item.id, actor.id);
-      const review = confirmationFor(actor, authority, 'recover', item.id, item.policy_revision, prior);
+      const review = confirmationFor(actor, authority, { item, prior });
       if (confirmation !== undefined && confirmation !== review) throw new AdminError(409);
       return review;
     },

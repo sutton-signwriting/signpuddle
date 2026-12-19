@@ -211,6 +211,32 @@ test('a late creation returns to private form values and needs a new confirmatio
   assert.match(await (await get(location(saved), cookie)).text(), /New signs/);
 });
 
+test('the creation retry keeps fields private until fresh authority returns, even across a second challenge', async () => {
+  provider.response.profile.site_grants = [globalAdmin];
+  const { cookie, csrf } = await confirmed();
+  const review = grantConfirmation(await (await get(create, cookie)).text());
+  provider.response.userInfoUnavailable = true;
+  const outage = await post(create, cookie, { csrf, review, ...creation });
+  assert.equal(outage.status, 503);
+  assert.doesNotMatch(await outage.text(), /New signs|My dictionary/);
+  provider.response.userInfoUnavailable = false;
+  provider.response.profile.site_grants = [];
+  const denied = await get(create, cookie);
+  assert.equal(denied.status, 403);
+  assert.doesNotMatch(await denied.text(), /New signs|My dictionary/);
+  provider.response.profile.site_grants = [globalAdmin];
+  const retry = await (await get(create, cookie)).text();
+  assert.match(retry, /New signs.*My dictionary/s);
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=NULL');
+  provider.response.invalidToken = true;
+  const step = await post(create, cookie, { csrf, review: grantConfirmation(retry), ...creation, name: 'Revised name' });
+  provider.response.invalidToken = false;
+  const resumed = location(await finish(step, cookie));
+  assert.equal(resumed, create);
+  assert.match(await (await get(create, cookie)).text(), /Revised name/);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+});
+
 test('fresh UserInfo overrides warm navigation, defers on outage and reauthorizes only an invalid token', async () => {
   const response = provider.response;
   response.profile.site_grants = [globalAdmin];
@@ -245,20 +271,24 @@ test('fresh UserInfo overrides warm navigation, defers on outage and reauthorize
 
 const hidden = collection.slice(0, -1) + '3';
 const revisionOf = html => /name="revision" value="(\d+)"/.exec(html)?.[1];
+
+async function deniedRecovery(response, status) {
+  assert.equal(response.status, status);
+  assert.doesNotMatch(await response.text(), /Private garden|Libras|Jardim|BR-SP/);
+}
+
 test('recovery confirmation belongs to one Collection and one recent authorization', async () => {
   provider.response.profile.site_grants = [globalAdmin];
   const { cookie, csrf } = await confirmed();
   const path = hidden + '/recover';
   const form = await (await get(path, cookie)).text();
   const fields = { csrf, action: 'recover', review: grantConfirmation(form) };
-  const swapped = await post(collection + '/recover', cookie, fields);
-  assert.equal(swapped.status, 409);
-  assert.doesNotMatch(await swapped.text(), /Jardim|Libras/);
+  await deniedRecovery(await post(collection + '/recover', cookie, fields), 409);
   await owner.query('UPDATE partner_sessions SET recent_auth_time=NULL');
   const challenge = await post(path, cookie, fields);
   assert.equal(new URL(location(challenge)).searchParams.get('max_age'), '900');
   assert.equal(location(await finish(challenge, cookie)), path);
-  assert.equal((await post(path, cookie, fields)).status, 409);
+  await deniedRecovery(await post(path, cookie, fields), 409);
   assert.equal((await get(hidden, cookie)).status, 404);
   assert.equal((await owner.query('SELECT FROM collection_grants')).rowCount, 0);
   assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
@@ -310,17 +340,20 @@ test('global recovery requires an explicit fresh self-grant before any private c
   assert.equal(revisionOf(prompt), undefined);
   const review = grantConfirmation(prompt);
   // A confirmation form left open in another tab is never consent to self-grant.
-  assert.equal((await post(path, cookie, { csrf, review })).status, 422);
+  await deniedRecovery(await post(path, cookie, { csrf, review }), 422);
   assert.equal((await get(hidden, cookie)).status, 404);
   grants.site_grants = [];
-  assert.equal((await post(path, cookie, { csrf, review, action: 'recover' })).status, 404);
+  await deniedRecovery(await post(path, cookie, { csrf, review, action: 'recover' }), 404);
   grants.site_grants = [globalAdmin];
   assert.equal((await post(path, cookie, { csrf, review, action: 'recover' })).status, 303);
   assert.match(await (await get(hidden, cookie)).text(), /Private garden/);
-  assert.equal((await post(path, cookie, { csrf, review, action: 'recover' })).status, 409);
-  const { rows: [event] } = await owner.query('SELECT * FROM audit_events');
-  assert.equal(event.action, 'recover');
-  assert.equal(event.new_policy.grant.principal_id, id);
+  await deniedRecovery(await post(path, cookie, { csrf, review, action: 'recover' }), 409);
+  assert.deepEqual((await owner.query('SELECT actor_id,action,revision,new_policy FROM audit_events')).rows, [{
+    actor_id: id, action: 'recover', revision: 2, new_policy: { grant: { principal_id: id, level: 5 } },
+  }]);
+  assert.deepEqual((await owner.query('SELECT policy_revision FROM collections WHERE legacy_sgn=44')).rows, [
+    { policy_revision: 2 },
+  ]);
 });
 
 async function createPrivate() {
@@ -357,6 +390,9 @@ test('recovery rechecks policy and the previous grant after waiting and audits o
   const path = hidden + '/recover';
   const reviewRecovery = async () => grantConfirmation(await (await get(path, cookie)).text());
   const confirm = review => post(path, cookie, { csrf, action: 'recover', review });
+  const original = await reviewRecovery();
+  await owner.query("UPDATE collections SET region='BR-SP' WHERE id=$1", [cid]);
+  await deniedRecovery(await confirm(original), 409);
   const first = await reviewRecovery();
   provider.response.onUserInfo = () => owner.query('UPDATE collections SET policy_revision=2 WHERE id=$1', [cid]);
   const stale = await confirm(first);
@@ -377,7 +413,7 @@ test('recovery rechecks policy and the previous grant after waiting and audits o
   } finally {
     await owner.query('ROLLBACK');
   }
-  assert.equal((await changing).status, 409);
+  await deniedRecovery(await changing, 409);
   assert.equal((await get(hidden + '/admin', cookie)).status, 403);
   assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
   assert.equal(location(await confirm(await reviewRecovery())), hidden);
@@ -1205,7 +1241,7 @@ test('recovery and administration resume at the selected form without replaying 
   assert.equal(location(resumed), recovery);
   const review = grantConfirmation(await (await get(recovery, cookie)).text());
   assert.equal((await get(hidden, cookie)).status, 404);
-  assert.equal((await post(recovery, cookie, fields)).status, 422);
+  await deniedRecovery(await post(recovery, cookie, fields), 422);
   assert.equal(location(await post(recovery, cookie, { csrf, review, action: 'recover' })), hidden);
   const revision = revisionOf(await (await get(admin, cookie)).text());
   await owner.query('UPDATE partner_sessions SET recent_auth_time=NULL');
@@ -1217,11 +1253,39 @@ test('recovery and administration resume at the selected form without replaying 
   assert.doesNotMatch(page, /New signs/);
 });
 
+test('an expired token at ID selection resumes only the selected recovery and requires fresh confirmation', async () => {
+  provider.response.profile.site_grants = [globalAdmin];
+  const { cookie, csrf } = await confirmed();
+  const path = hidden + '/recover';
+  const old = grantConfirmation(await (await get(path, cookie)).text());
+  await owner.query("UPDATE partner_sessions SET access_expires_at=now()-interval '1 minute'");
+  const challenge = await get(create + '?recover=' + hidden.split('/').at(-1), cookie);
+  assert.equal(challenge.status, 303);
+  assert.equal(new URL(location(challenge)).searchParams.get('prompt'), 'none');
+  const resumed = location(await finish(challenge, cookie));
+  assert.equal(resumed, path + '?continued=1');
+  const html = await (await get(resumed, cookie)).text();
+  assert.doesNotMatch(html, /Private garden|Libras/);
+  const confirm = review => post(path, cookie, { csrf, review, action: 'recover' });
+  await deniedRecovery(await confirm(old), 409);
+  assert.equal((await get(hidden, cookie)).status, 404);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+  assert.equal(location(await confirm(grantConfirmation(html))), hidden);
+});
+
 test('silent authorization preserves the selected Collection for recovery and rechecks the grant', async () => {
   provider.response.profile.site_grants = [globalAdmin];
   const { cookie } = await signIn();
   provider.response.invalidToken = true;
-  const start = await get(create + '?recover=' + hidden.split('/').at(-1) + '&token=private', cookie);
+  const select = create + '?recover=' + hidden.split('/').at(-1);
+  for (const invalid of [select + '&token=private', select + '&recover=other', create + '?page=2',
+    hidden + '/recover?continued=1&continued=1']) {
+    const response = await get(invalid, cookie);
+    assert.equal(response.status, 422);
+    assert.equal(location(response), null);
+    assert.doesNotMatch(await response.text(), /Private garden|Libras|token=private/);
+  }
+  const start = await get(select, cookie);
   assert.equal(new URL(location(start)).searchParams.get('prompt'), 'none');
   provider.response.invalidToken = false;
   const resumed = await finish(start, cookie);
@@ -1511,7 +1575,7 @@ test('regional authority, issuer failure and logout during the final check preve
     provider.response.profile.site_grants = [globalAdmin];
     const { cookie, csrf } = await confirmed();
     const review = grantConfirmation(await (await get(path, cookie)).text());
-    const submit = () => post(path, cookie, { csrf, review, ...path === create ? creation : { action: 'recover' } });
+    const submit = () => post(path, cookie, { csrf, review, ...(path === create ? creation : { action: 'recover' }) });
     provider.response.profile.site_grants = [regional];
     for (const rejected of [await get(path, cookie), await submit()]) {
       assert.equal(rejected.status, path === create ? 403 : 404);

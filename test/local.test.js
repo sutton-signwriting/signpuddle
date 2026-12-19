@@ -913,8 +913,11 @@ test('local password renewal restores creation fields and the selected recovery 
     assert.doesNotMatch(html, /Private orchard|BR-SP/);
     const confirmed = await post('/auth/step-up', cookie, { csrf, password, returnTo: url });
     assert.equal(confirmed.headers.get('location'), url);
-    assert.equal((await post(url, cookie, form)).status, 409);
-    return post.bind(null, url, cookie, { ...form, review: await review(url, actor) });
+    const stale = await post(url, cookie, form);
+    assert.equal(stale.status, 409);
+    if (fields.action === 'recover') assert.doesNotMatch(await stale.text(), /Private orchard|BR-SP|Libras/);
+    const current = await review(url, actor);
+    return () => post(url, cookie, { ...form, review: current });
   }
   const submit = await renew(create, creator, {
     name: 'Private orchard', country: 'BR', region: 'BR-SP', language: 'Libras',

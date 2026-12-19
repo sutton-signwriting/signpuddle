@@ -19,6 +19,15 @@ const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefin
 
 const grantNotice = '__Host-signpuddle-grant';
 
+function validFields(form: Record<string, unknown>) {
+  return Object.values(form).every(value => typeof value === 'string' && !value.includes('\0'));
+}
+
+function validConfirmation(form: Record<string, unknown>, actions: string[]) {
+  return typeof form.action === 'string' && actions.includes(form.action) && typeof form.review === 'string' &&
+    Object.keys(form).every(key => ['csrf', 'action', 'review'].includes(key));
+}
+
 function noticeMarker(session: string, destination: string, action: string) {
   return digest(['grant', session, destination, action].join(':')).toString('base64url');
 }
@@ -54,7 +63,8 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
     const { links, t } = context;
     const write = req.method === 'POST';
     const selection = !cid && !write ? req.query.recover : undefined;
-    const recoveryPath = typeof selection === 'string' && isUuid(selection) ? links.recover(selection) : undefined;
+    const recoveryPath = typeof selection === 'string' && isUuid(selection) && Object.keys(req.query).length === 1
+      ? links.recover(selection) : undefined;
     const path = !cid ? recoveryPath ?? links.newCollection : reviewId ? links.grantReview(cid, reviewId)
       : recover ? links.recover(cid) : links.admin(cid);
     const csrf = sessions.csrfToken(req);
@@ -115,25 +125,25 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
           res.status(status).send(templates.render('collection-setup.njk', {
             ...context, csrf, path, cid, roles, levels, kinds, icons, switches: switchesFor(path), ...fields,
           }));
-        if (actor.id && (!actor.recent || selection !== undefined) && !await sessions.canCreateAndRecover(actor)) {
-          return fail(cid ? 404 : 403);
-        }
-        if (selection !== undefined) {
-          if (!actor.id) return fail(401);
-          if (recoveryPath && Object.keys(req.query).length === 1) return res.redirect(recoveryPath);
+        if (selection !== undefined && !recoveryPath) {
           const correction = typeof selection === 'string' && /^[a-z0-9-]{1,36}$/i.test(selection) ? selection : '';
-          return showSetup(422, { correction, selectionError: true, switches: switchesFor(links.newCollection) });
+          return showSetup(422, { correction, selectionError: true });
         }
-        if (!actor.recent && !write) return actor.id ? showSetup(200) : fail(401);
+        if (!recoveryPath && Object.keys(req.query).some(key => key !== 'continued' || !continued)) return fail(422);
+        if (recoveryPath || (!actor.recent && (cid || !write || !req.body.review))) {
+          if (!actor.id) throw new AuthorizationRequired();
+          if (!await sessions.canCreateAndRecover(actor)) return fail(cid ? 404 : 403);
+          if (recoveryPath) return res.redirect(recoveryPath);
+          if (write) throw new ConfirmationRequired();
+          return showSetup(200);
+        }
         if (cid) {
           if (!actor.id) throw new AuthorizationRequired();
-          if (!actor.recent) throw new ConfirmationRequired();
-          if (write && (req.body.action !== 'recover' || typeof req.body.review !== 'string' ||
-              Object.keys(req.body).some(key => !['csrf', 'action', 'review'].includes(key)))) return fail(422);
+          if (write && !validConfirmation(req.body, ['recover'])) return fail(422);
           const review = await recoverAdministration(db, sessions, actor, cid, write ? req.body.review : undefined);
           return write ? res.redirect(303, links.collection(cid)) : showSetup(200, { review });
         }
-        if (write && Object.values(req.body).some(value => typeof value !== 'string' || value.includes('\0'))) return fail(422);
+        if (write && !validFields(req.body)) return fail(422);
         const result = await collectionCreation(db, sessions, actor, login.issuer ? 'oidc' : 'local', write ? req.body : undefined);
         if (result.id !== undefined) return res.redirect(303, links.collection(result.id));
         return showSetup(result.status, {
@@ -141,9 +151,8 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
         });
       }
       if (!actor.id) return write ? start(res, path, 'continue', actor.sessionId) : fail(401);
-      if (cid && reviewId) {
-        if (write && (!['confirm', 'cancel'].includes(req.body.action) || typeof req.body.review !== 'string' ||
-            Object.keys(req.body).some(key => !['csrf', 'action', 'review'].includes(key)))) return fail(422);
+      if (reviewId) {
+        if (write && !validConfirmation(req.body, ['confirm', 'cancel'])) return fail(422);
         const result = await grantReview(db, sessions, actor, cid, reviewId, write ? req.body : undefined);
         if (write && !result.stale) {
           const destination = links.members(cid, result.proposal.page, result.person.account);
@@ -152,7 +161,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
         }
         return showReview(result, result.stale ? 409 : 200, path);
       }
-      if (members && cid && actor.recent) {
+      if (members && actor.recent) {
         const { page, member, invalid, correction } = memberPage(req.query);
         const result = await inspectMembers(db, sessions, actor, cid, page, member);
         const destination = links.members(cid, page, result.selected?.account);
@@ -185,7 +194,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
       }
       if (!actor.recent) throw new ConfirmationRequired();
       if (!/^[1-9]\d{0,9}$/.test(req.body.revision)) return fail(422);
-      if (Object.values(req.body).some(value => typeof value !== 'string' || value.includes('\0'))) return fail(422);
+      if (!validFields(req.body)) return fail(422);
       const id = await writeCollection(sessions, actor, {
         previous, revision: req.body.revision,
         role: ['metadata', 'refresh'].includes(req.body.action) ? 'manage' : 'admin',
