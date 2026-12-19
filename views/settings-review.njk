@@ -1,0 +1,34 @@
+{% extends "layout.njk" %}
+{% from "grant-form.njk" import levelName with context %}
+{% set heading = t.reviewAccess if next else t.reviewArchive %}
+{% block title %}{{ heading }} · {{ item.name }}{% endblock %}
+{% block content %}
+<h1 tabindex="-1" autofocus>{{ heading }}</h1>
+<article class="grant-review collection-setup">
+  <h2><bdi>{{ item.name }}</bdi></h2>
+  {% if next %}
+  <table>
+    <thead><tr><th scope="col">{{ t.access }}</th><th scope="col">{{ t.grantBefore }}</th><th scope="col">{{ t.grantAfter }}</th></tr></thead>
+    <tbody>
+      {% for key in ['country', 'region'] %}
+      <tr><th scope="row">{{ t[key] }}</th><td><bdi>{{ item[key] or '—' }}</bdi></td><td><bdi>{{ next[key] or '—' }}</bdi></td></tr>
+      {% endfor %}
+      {% for key in ['public_level', 'registered_level'] %}
+      <tr><th scope="row">{{ t[key] }}</th><td>{{ levelName(item[key]) }}</td><td>{{ levelName(next[key]) }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p>{{ t.publicHelp if next.public_level else t.localPrivateBoundary }}</p>
+  {% if item.require_site_grant %}<p>{{ t.siteRequired }}</p>{% endif %}
+  {% else %}
+  <p>{{ t.archiveHelp }}</p>
+  {% endif %}
+  {% if item.public_level and not next.public_level %}<p>{{ t.withdrawHelp }}</p>{% endif %}
+  <form method="post" action="{{ path }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="review" value="{{ review }}">
+    <button name="action" value="confirm"{% if not next %} class="archive-confirm"{% endif %}>{{ t.saveAccess if next else t.confirmArchive }}</button>
+    <button name="action" value="cancel">{{ t.cancel }}</button>
+  </form>
+</article>
+{% endblock %}

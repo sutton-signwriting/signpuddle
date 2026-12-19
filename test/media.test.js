@@ -13,7 +13,7 @@ import { before, beforeEach, test } from 'node:test';
 import express from 'express';
 import { Client, Pool } from 'pg';
 import { createApp } from '../dist/app.js';
-import { grantWebAccess, httpsFixture, login } from '../support/login.js';
+import { confirmSettings, grantWebAccess, httpsFixture, login } from '../support/login.js';
 import { docker, startDatabase } from '../support/service.js';
 import { revisionForm, sample } from '../support/media.js';
 
@@ -154,8 +154,10 @@ async function proxy(t) {
 }
 
 async function post(path, fields) {
-  return get(path, { method: 'POST', redirect: 'manual', headers: { origin, cookie },
-    body: new URLSearchParams({ ...await form(path), ...fields }) });
+  const form = revisionForm(await (await get(path)).text());
+  const send = (url, data) => get(url, { method: 'POST', redirect: 'manual', headers: { origin, cookie },
+    body: new URLSearchParams({ csrf: form.csrf, ...data }) });
+  return confirmSettings(await send(path, { ...form, ...fields }), get, send);
 }
 const policy = public_level => post(collection + '/admin', {
   action: 'policy', public_level, registered_level: 0, country: 'BR', region: 'BR-SP',
@@ -302,6 +304,28 @@ test('reconciliation restores missing projections and clears abandoned stages, o
   assert.deepEqual(await readFile(active), png);
   assert.deepEqual(await readFile(join(root, path)), png);
   assert.equal((await readdir(join(root, 'objects', cid))).length, 1);
+});
+
+test('an interrupted restriction restores the same nginx media and export before retry', async t => {
+  const { media, download, csv } = await publishedAttachment(t);
+  t.after(() => { withdrawing = undefined; });
+  let attempts = 0;
+  withdrawing = async () => {
+    assert.equal((await fetch(media)).status, 404);
+    assert.equal((await fetch(download)).status, 404);
+    assert.equal((await fetch(origin + entry)).status, 200);
+    if (++attempts === 1) throw Error('interrupted');
+  };
+  assert.equal((await policy(0)).status, 503);
+  assert.equal(attempts, 1);
+  assert.deepEqual(Buffer.from(await (await fetch(media)).arrayBuffer()), png);
+  assert.equal(await (await fetch(download)).text(), csv);
+  assert.equal((await owner.query("SELECT FROM audit_events WHERE action='policy'")).rowCount, 0);
+  assert.equal((await policy(0)).status, 303);
+  assert.equal(attempts, 2);
+  for (const url of [media, download, origin + entry]) assert.equal((await fetch(url)).status, 404);
+  assert.equal((await get(entry)).status, 200);
+  assert.deepEqual(await readdir(join(root, 'export-withdrawn', cid)), []);
 });
 
 test('a failed withdrawal aborts restriction, and a waiting publisher cannot reopen a hidden Collection', async t => {

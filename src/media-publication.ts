@@ -45,7 +45,7 @@ function recoveryFailed() {
 
 export type EntryStorage = { pool: Pool; store?: MediaStorage; additional: Withdraw };
 
-export function entryWithdrawal({ pool, store, additional }: EntryStorage, cid: string, eid: string) {
+export function publicationWithdrawal({ pool, store, additional }: EntryStorage, cid: string, eid?: string) {
   let download: Awaited<ReturnType<typeof prepareExportDeletion>> | undefined;
   let started = false;
   return {
@@ -60,10 +60,12 @@ export function entryWithdrawal({ pool, store, additional }: EntryStorage, cid: 
       if (store) {
         if (!download) throw Error('Missing export lock');
         await checkStorage(db, store);
-        const files = await attachments(db, cid, eid);
+        const files = eid ? await attachments(db, cid, eid) : undefined;
         started = true;
         await download.withdraw();
-        for (const file of files) await store.withdraw(cid, file);
+        if (files) {
+          for (const file of files) await store.withdraw(cid, file);
+        } else await store.withdraw(cid);
       }
       await additional(cid, db, eid);
     },
@@ -99,8 +101,8 @@ export async function publishMedia(pool: Pool, store: MediaStorage, cid: string,
     // Query again inside it before using the locked policy.
     await store.exclusive(cid, async () => {
       await checkStorage(db, store);
-      // Restore an Entry's download independently of any damaged attachment.
-      if (item?.visible && job.eid && job.restoreExport) await job.restoreExport.restore(db).catch(recoveryFailed);
+      // Restore a withdrawn download independently of any damaged attachment.
+      if (item?.visible && !job.key && job.restoreExport) await job.restoreExport.restore(db).catch(recoveryFailed);
       const files = await attachments(db, cid, job.eid, job);
       if (!item?.visible) await store.withdraw(cid);
       if (reconcile) await store.prune(cid, files, !!item?.visible);
@@ -125,11 +127,11 @@ export async function publishMedia(pool: Pool, store: MediaStorage, cid: string,
           continue;
         }
         if (item?.visible) {
-          if (job.eid) await store.publish(cid, file).catch(recoveryFailed);
+          if (job.eid || job.restoreExport) await store.publish(cid, file).catch(recoveryFailed);
           else await store.publish(cid, file);
         }
       }
-      if (item?.visible && job.restoreExport && !job.eid && files.length) {
+      if (item?.visible && job.restoreExport && job.key && files.length) {
         await job.restoreExport.restore(db);
       }
     });

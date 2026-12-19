@@ -1,4 +1,4 @@
-{% macro policyFields() %}
+{% macro policyFields(item) %}
   <p class="full">{{ t.privateHelp }}</p>
   <label>{{ t.country }} (US)<input name="country" dir="ltr" value="{{ item.country or '' }}" maxlength="2" required></label>
   <label>{{ t.region }} (US-CA)<input name="region" dir="ltr" value="{{ item.region or '' }}" maxlength="6"></label>
@@ -12,7 +12,7 @@
   {% endfor %}
 {% endmacro %}
 
-{% macro details() %}
+{% macro details(item) %}
   <label>{{ t.name }}<input name="name" maxlength="200" value="{{ item.name or '' }}" required></label>
   <label>{{ t.language }}<input name="language" maxlength="100" value="{{ item.language or '' }}" required></label>
   <label>{{ t.kind }}<select name="kind">

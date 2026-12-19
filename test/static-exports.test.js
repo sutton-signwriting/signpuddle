@@ -13,11 +13,10 @@ import express from 'express';
 import { transaction } from '../dist/transaction.js';
 import { administration } from '../dist/admin.js';
 import { writing } from '../dist/writer.js';
-import { withdrawal } from '../dist/media-publication.js';
 import { mediaRoutes } from '../dist/media.js';
 import { checkStorage, DiskMedia, publicPath } from '../dist/media-storage.js';
 import { SessionEnded } from '../dist/session-store.js';
-import { grantWebAccess, httpsFixture } from '../support/login.js';
+import { confirmSettings, grantWebAccess, httpsFixture } from '../support/login.js';
 import { revisionForm } from '../support/media.js';
 import { startDatabase } from '../support/service.js';
 
@@ -438,13 +437,16 @@ async function attachment(t) {
   const dir = join(root, 'exports/generations', cid, saved.generation);
   const app = express();
   const origin = await (await httpsFixture(t))('127.0.0.1', app);
+  const { rows: [session] } = await owner.query(`INSERT INTO partner_sessions
+    (handle_digest, principal_id, client_id, sid, signed_in_at, last_activity, access_token, access_expires_at)
+    VALUES (sha256(gen_random_uuid()::text::bytea), $1, 'test', 'test', now(), now(), 'test', now()+interval '1 hour') RETURNING id`, [actor.id]);
   const sessions = {
-    use: async () => ({ ...actor, sessionId: 'test-session', recent: true }),
+    use: async () => ({ ...actor, sessionId: session.id, recent: true }),
     csrfToken: () => 'csrf',
     async write(who, check, change) {
       try {
         return await transaction(db, async client => {
-          const result = await change(client, { grants: [], authorizationRevision: 1 }, async () => sessions.recheck?.());
+          const result = await change(client, { mode: 'oidc', grants: [], authorizationRevision: 1 }, async () => sessions.recheck?.());
           if (check === 'privileged') await sessions.afterChange?.(client);
           return result;
         });
@@ -455,14 +457,25 @@ async function attachment(t) {
     },
   };
   const store = new DiskMedia(root);
-  const withdraw = withdrawal(store, async () => {});
+  const storage = { pool: db, store, additional: async () => {} };
   app.use(mediaRoutes(db, store, { origin }, sessions));
-  app.use(administration(db, { origin }, sessions, undefined, withdraw));
-  app.use(writing(db, { origin }, sessions, undefined, { pool: db, store, additional: async () => {} }));
+  app.use(administration(db, { origin }, sessions, undefined, storage));
+  app.use(writing(db, { origin }, sessions, undefined, storage));
   const post = (path, fields) => fetch(origin + '/en/collections/' + cid + path, {
     method: 'POST', headers: { origin }, redirect: 'manual',
     body: new URLSearchParams({ csrf: 'csrf', revision: '1', confirm: 'yes', ...fields }),
   });
+  const settings = async fields => {
+    const send = (url, data) => fetch(origin + url, {
+      method: 'POST', headers: { origin }, redirect: 'manual', body: new URLSearchParams({ csrf: 'csrf', ...data }),
+    });
+    const afterChange = sessions.afterChange;
+    sessions.afterChange = undefined;
+    return confirmSettings(await post('/admin', fields), url => fetch(origin + url), (url, data) => {
+      sessions.afterChange = afterChange;
+      return send(url, data);
+    });
+  };
   const entry = '/entries/' + eid;
   const remove = () => post(entry + '/media/' + file.id + '/delete');
   return {
@@ -477,13 +490,13 @@ async function attachment(t) {
       assert.equal(review.status, 200);
       return post(entry + '/delete', { ...revisionForm(await review.text()), action: 'delete' });
     },
-    archive: () => post('/admin', { action: 'archive' }),
-    restrict: () => post('/admin', { action: 'policy', country: 'BR', public_level: '0', registered_level: '0' }),
+    archive: () => settings({ action: 'archive' }),
+    restrict: () => settings({ action: 'policy', country: 'BR', public_level: '0', registered_level: '0' }),
   };
 }
 
-test('Entry deletion rechecks the session after waiting for storage and before withdrawing anything', async t => {
-  const { store, sessions, saved, deleteEntry } = await attachment(t);
+for (const action of ['restrict', 'archive', 'deleteEntry']) test(action + ' rechecks the session after waiting for storage and before withdrawing anything', async t => {
+  const { store, sessions, saved, [action]: change } = await attachment(t);
   const events = [];
   t.mock.method(store, 'exclusive', (id, work) => DiskMedia.prototype.exclusive.call(store, id, async () => {
     events.push('locked');
@@ -493,7 +506,7 @@ test('Entry deletion rechecks the session after waiting for storage and before w
   for (const name of ['unlinkExportPointer', 'withdraw']) {
     t.mock.method(store, name, async () => { events.push(name); });
   }
-  assert.equal((await deleteEntry()).status, 401);
+  assert.equal((await change()).status, 401);
   assert.deepEqual(events, ['locked']);
   await assertLive(saved);
   assert.deepEqual(await publication(), saved);

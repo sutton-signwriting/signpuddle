@@ -9,7 +9,7 @@ import express from 'express';
 import { Client, Pool } from 'pg';
 import { createApp } from '../dist/app.js';
 import { startDatabase } from '../support/service.js';
-import { httpsFixture, login, grantWebAccess, grantConfirmation } from '../support/login.js';
+import { httpsFixture, login, confirmSettings, grantWebAccess, grantConfirmation } from '../support/login.js';
 
 let origin, provider, owner, db, withdraw;
 let visitor = 0;
@@ -368,7 +368,8 @@ async function createPrivate() {
   const submit = async (data, revision) => {
     provider.response.profile.sub = actor.sub;
     revision ??= revisionOf(await (await get(admin, actor.cookie)).text());
-    return post(admin, actor.cookie, { csrf: actor.csrf, revision, ...data });
+    const send = (url, fields) => post(url, actor.cookie, { csrf: actor.csrf, ...fields });
+    return confirmSettings(await send(admin, { revision, ...data }), url => get(url, actor.cookie), send);
   };
   return { actor, path, admin, submit, cid: path.split('/').at(-1) };
 }
@@ -1022,6 +1023,132 @@ test('delegation is cumulative, local, revisioned and protects the last admin', 
   assert.equal(event.new_policy.grant.level, 0);
 });
 
+test('Managers correct details and change the directory without gaining Admin actions', async () => {
+  const { actor, admin, path, cid, submit } = await createPrivate();
+  assert.equal((await submit({ ...creation, action: 'policy', public_level: '1' })).status, 303);
+  await owner.query('UPDATE collection_grants SET level=4 WHERE collection_id=$1', [cid]);
+  const page = await (await get(admin, actor.cookie)).text();
+  assert.match(page, /Save details/);
+  assert.doesNotMatch(page, /Review access|archive|members|imports|name="country"/i);
+  for (const action of ['policy', 'archive']) {
+    const denied = await submit({ ...creation, action });
+    assert.equal(denied.status, 403);
+    assert.doesNotMatch(await denied.text(), /New signs|US-CA|name="review"/);
+    assert.equal((await get(path)).status, 200);
+  }
+  const change = { action: 'metadata', name: 'Meadow', description: 'Spring flowers', kind: 'encyclopedia', language: 'Libras', icon: '🌐' };
+  const invalid = await submit({ ...change, language: ' ' });
+  assert.equal(invalid.status, 422);
+  const html = await invalid.text();
+  assert.match(html, /Check the Collection fields.*Meadow.*Spring flowers/s);
+  assert.doesNotMatch(html, /Review access|name="country"/);
+  assert.match(await (await get(path)).text(), /New signs/);
+  assert.equal((await submit({ ...change, country: 'BR', public_level: '0' })).status, 303);
+  const directory = await (await get('/en/?kind=encyclopedia&language=Libras')).text();
+  for (const value of ['🌐', 'Meadow', 'Spring flowers', 'Encyclopedia', 'Libras', 'California']) assert.ok(directory.includes(value), value);
+  assert.deepEqual((await owner.query("SELECT new_policy FROM audit_events WHERE action='metadata'")).rows,
+    [{ new_policy: { name: 'Meadow', description: 'Spring flowers', kind: 'encyclopedia', language: 'Libras', icon: '🌐' } }]);
+});
+
+test('invalid access retains safe corrections without a review or policy write', async () => {
+  const { actor, path, submit } = await createPrivate();
+  for (const change of [{ region: 'US-CA' }, { registered_level: 2 }, { public_level: 2 }, { public_level: 1, registered_level: 4 }]) {
+    const rejected = await submit({ action: 'policy', country: 'BR', region: 'BR-SP', public_level: 0, registered_level: 0, ...change });
+    assert.equal(rejected.status, 422);
+    const html = await rejected.text();
+    assert.match(html, /Check the Collection fields.*BR.*Review access/s);
+    assert.doesNotMatch(html, /name="review"/);
+    assert.equal(revisionOf(html), '1');
+    assert.equal((await get(path)).status, 404);
+    assert.match(await (await get(path, actor.cookie)).text(), /California/);
+  }
+});
+
+test('interrupted settings keep safe input private through renewal and issuer failure', async () => {
+  const { actor, admin, path, submit } = await createPrivate();
+  const fields = { action: 'metadata', ...metadata, name: 'Renewed details' };
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=NULL');
+  const challenge = await submit(fields, '1');
+  assert.equal(new URL(location(challenge)).searchParams.get('max_age'), '900');
+  const resumed = location(await finish(challenge, actor.cookie));
+  assert.ok(resumed.startsWith(admin + '/settings/'));
+  assert.doesNotMatch(resumed, /Renewed|details/);
+  const html = await (await get(resumed, actor.cookie)).text();
+  assert.match(html, /Renewed details.*Save details/s);
+  assert.doesNotMatch(await (await get(path, actor.cookie)).text(), /Renewed details/);
+  const other = await confirmed();
+  const denied = await get(resumed, other.cookie);
+  assert.equal(denied.status, 404);
+  assert.doesNotMatch(await denied.text(), /Renewed details|New signs/);
+  provider.response.userInfoUnavailable = true;
+  const failed = await submit({ action: 'policy', country: 'BR', region: 'BR-SP', public_level: 1, registered_level: 3 }, '1');
+  assert.equal(failed.status, 503);
+  const retry = await failed.text();
+  assert.doesNotMatch(retry, /New signs|BR-SP/);
+  provider.response.userInfoUnavailable = false;
+  const url = /href="([^"]+\/admin\/settings\/[\w-]+)"/.exec(retry)[1];
+  const proposed = await (await get(url, actor.cookie)).text();
+  assert.match(proposed, /BR-SP.*Review access/s);
+  assert.equal((await get(path)).status, 404);
+  assert.equal((await submit(fields, revisionOf(html))).status, 303);
+  assert.match(await (await get(path, actor.cookie)).text(), /Renewed details/);
+});
+
+test('renewal requires a new archive confirmation and a fresh Admin Site Grant', async () => {
+  const { actor, admin, path, cid } = await createPrivate();
+  await owner.query('UPDATE collections SET require_site_grant=true WHERE id=$1', [cid]);
+  provider.response.profile.site_grants = [globalAdmin];
+  const url = location(await post(admin, actor.cookie, { action: 'archive', revision: '1', csrf: actor.csrf }));
+  const review = async () => grantConfirmation(await (await get(url, actor.cookie)).text());
+  const confirm = token => post(url, actor.cookie, { action: 'confirm', review: token, csrf: actor.csrf });
+  const prior = await review();
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=NULL');
+  const challenge = await confirm(prior);
+  assert.equal(location(await finish(challenge, actor.cookie)), url);
+  assert.equal((await confirm(prior)).status, 409);
+  const current = await review();
+  assert.notEqual(prior, current);
+  provider.response.profile.site_grants = [];
+  for (const denied of [await confirm(current), await get(url, actor.cookie)]) {
+    assert.equal(denied.status, 403);
+    assert.doesNotMatch(await denied.text(), /New signs|Confirm archive/);
+  }
+  assert.equal((await get(path, actor.cookie)).status, 200);
+  assert.equal((await owner.query("SELECT FROM audit_events WHERE action='archive'")).rowCount, 0);
+  provider.response.profile.site_grants = [globalAdmin];
+  assert.equal((await confirm(current)).status, 303);
+  assert.equal((await get(path, actor.cookie)).status, 404);
+});
+
+test('access and archive require review of the same Collection and unchanged policy', async () => {
+  const { actor, admin, path } = await createPrivate();
+  const send = (url, fields) => post(url, actor.cookie, { csrf: actor.csrf, ...fields });
+  const proposed = await send(admin, {
+    action: 'policy', revision: '1', country: 'BR', region: 'BR-SP', public_level: '1', registered_level: '2',
+  });
+  assert.equal(proposed.status, 303);
+  assert.equal((await get(path)).status, 404);
+  const review = location(proposed);
+  assert.ok(review.startsWith(admin + '/settings/'));
+  const html = await (await get(review, actor.cookie)).text();
+  assert.match(html, /New signs.*US-CA.*BR-SP.*None.*View.*None.*Add/s);
+  const confirmation = { action: 'confirm', review: grantConfirmation(html) };
+  assert.equal((await send(review, { ...confirmation, registered_level: 3 })).status, 422);
+  const archive = location(await send(admin, { action: 'archive', revision: '1' }));
+  assert.equal((await get(path, actor.cookie)).status, 200);
+  const archiveHtml = await (await get(archive, actor.cookie)).text();
+  assert.match(archiveHtml, /Archiving removes/);
+  assert.equal((await send(archive, confirmation)).status, 409);
+  assert.equal((await send(review, confirmation)).status, 303);
+  assert.equal((await get(path)).status, 200);
+  const stale = await send(archive, { action: 'confirm', review: grantConfirmation(archiveHtml) });
+  assert.equal(stale.status, 409);
+  assert.doesNotMatch(await stale.text(), /name="review"/);
+  assert.equal((await get(path)).status, 200);
+  assert.deepEqual((await owner.query('SELECT action FROM audit_events ORDER BY revision')).rows,
+    [{ action: 'create' }, { action: 'policy' }]);
+});
+
 test('changing geography and defaults withdraws public files before restriction or archive and fails closed', async () => {
   const { path, submit, actor } = await createPrivate();
   const publish = { action: 'policy', country: 'BR', region: 'BR-SP', public_level: 1, registered_level: 3 };
@@ -1121,10 +1248,12 @@ test('a browser without JavaScript can create, publish and archive a Collection 
   assert.equal((await get(url)).status, 404);
   await click('link', 'Configurações da coleção');
   await page.getByLabel('Acesso público').selectOption('1');
+  await click('button', 'Revisar acesso');
   await click('button', 'Salvar acesso');
   assert.match(await (await get(url)).text(), /Minha coleção/);
   await click('link', 'Configurações da coleção');
-  await click('button', 'Arquivar coleção');
+  await click('button', 'Revisar arquivamento');
+  await click('button', 'Confirmar arquivamento');
   assert.equal((await get(url)).status, 404);
 });
 
@@ -1168,8 +1297,10 @@ test('local access takes the highest applicable level and never crosses issuers 
 test('a confirmation expiring behind a Collection lock prevents even the withdrawal step', async t => {
   const now = Math.floor(Date.now() / 1000) + 60;
   t.mock.timers.enable({ apis: ['Date'], now: now * 1000 });
-  const { submit, path } = await createPrivate();
+  const { submit, path, admin, actor } = await createPrivate();
   assert.equal((await submit({ ...creation, action: 'policy', public_level: 1 })).status, 303);
+  const url = location(await post(admin, actor.cookie, { csrf: actor.csrf, action: 'archive', revision: '2' }));
+  const review = grantConfirmation(await (await get(url, actor.cookie)).text());
   await owner.query('UPDATE partner_sessions SET recent_auth_time=to_timestamp($1)', [now - 900]);
   let withdrawn = false;
   withdraw = async () => { withdrawn = true; };
@@ -1177,7 +1308,7 @@ test('a confirmation expiring behind a Collection lock prevents even the withdra
   let request;
   try {
     await owner.query('SELECT id FROM collections FOR UPDATE');
-    request = submit({ action: 'archive' });
+    request = post(url, actor.cookie, { action: 'confirm', review, csrf: actor.csrf });
     await waitForCollectionLock();
     t.mock.timers.tick(1000);
   } finally {
@@ -1615,4 +1746,62 @@ test('regional authority, issuer failure and logout during the final check preve
     assert.equal((await owner.query('SELECT FROM collection_grants')).rowCount, 0);
     assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
   }
+});
+
+test('localized settings keep focus, input and review across sizes with and without scripts', async t => {
+  const { actor, admin, path, submit } = await createPrivate();
+  const longName = 'Jardim'.repeat(30);
+  assert.equal((await submit({ ...metadata, name: longName, action: 'metadata' })).status, 303);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const javaScriptEnabled of [false, true]) {
+    const page = await browser.newPage({ javaScriptEnabled, hasTouch: true, ignoreHTTPSErrors: true });
+    t.after(() => page.close());
+    page.setDefaultTimeout(4000);
+    await page.context().addCookies([{ name: '__Host-signpuddle', value: actor.cookie.split('=')[1], url: origin }]);
+    const fit = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const button = name => page.getByRole('button', { name, exact: true });
+    for (const [locale, country, region, review, error, cancel, archive, confirm] of [
+      ['en', 'Country', 'Region', 'Review access', 'Check the Collection fields', 'Cancel', 'Review archive', 'Confirm archive'],
+      ['pt-BR', 'País', 'Região', 'Revisar acesso', 'Verifique os campos', 'Cancelar', 'Revisar arquivamento', 'Confirmar arquivamento'],
+      ['ar', 'البلد', 'المنطقة', 'مراجعة الوصول', 'تحقّق من الحقول', 'إلغاء', 'مراجعة الأرشفة', 'تأكيد الأرشفة'],
+    ]) {
+      const settings = origin + '/' + locale + admin.slice(3);
+      for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+        await page.setViewportSize({ width, height });
+        await page.goto(settings);
+        assert.equal(await page.locator('html').getAttribute('dir'), locale === 'ar' ? 'rtl' : 'ltr');
+        await fit();
+        await page.getByLabel(country).fill('BR');
+        await Promise.all([page.waitForResponse(response => response.url() === settings && response.status() === 422), button(review).tap()]);
+        await page.getByRole('alert').waitFor();
+        assert.ok((await page.locator(':focus').innerText()).includes(error));
+        assert.equal(await page.getByLabel(country).inputValue(), 'BR');
+        await page.keyboard.press('Tab');
+        assert.ok(await page.getByLabel(country).evaluate(input => document.activeElement === input));
+        await fit();
+        await page.getByLabel(region).fill('BR-SP');
+        await Promise.all([page.waitForURL(settings + '/settings/*'), button(review).press('Enter')]);
+        assert.equal(await page.locator(':focus').innerText(), review);
+        const url = page.url();
+        assert.ok((await page.getByRole('main').innerText()).includes(longName));
+        assert.ok((await page.getByRole('table').innerText()).includes('BR-SP'));
+        await fit();
+        await Promise.all([page.waitForURL(settings), button(cancel).tap()]);
+        assert.equal(await page.getByLabel(country).inputValue(), 'US');
+        assert.equal((await get(new URL(url).pathname, actor.cookie)).status, 404);
+        await Promise.all([page.waitForURL(settings + '/settings/*'), button(archive).tap()]);
+        assert.equal(await page.locator(':focus').innerText(), archive);
+        assert.ok(await button(confirm).isVisible());
+        await fit();
+        const archiveUrl = page.url();
+        await page.goBack();
+        assert.equal(page.url(), settings);
+        await page.goto(archiveUrl);
+        await Promise.all([page.waitForURL(settings), button(cancel).press('Enter')]);
+        assert.equal((await get(path, actor.cookie)).status, 200);
+      }
+    }
+  }
+  assert.equal((await owner.query("SELECT FROM audit_events WHERE action IN ('policy','archive')")).rowCount, 0);
 });

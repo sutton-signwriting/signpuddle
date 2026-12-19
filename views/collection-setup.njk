@@ -21,9 +21,9 @@
     {% elif cid %}
     <button name="action" value="recover">{{ t.recover }}</button>
     {% else %}
-    {{ details() }}
+    {{ details(item) }}
     <h2 class="full">{{ t.access }}</h2>
-    {{ policyFields() }}
+    {{ policyFields(item) }}
     <button>{{ t.createCollection }}</button>
     {% endif %}
     <a href="{{ links.newCollection + '#recover' if cid else home }}">{{ t.cancel }}</a>

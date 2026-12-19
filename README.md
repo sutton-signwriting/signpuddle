@@ -136,7 +136,7 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 035 and grant the web role the following additional permissions.
+migrations through 036 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
@@ -154,7 +154,7 @@ GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, ac
 GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region,
   public_level, registered_level, policy_revision, archived_at) ON collections TO signpuddle;
 GRANT INSERT, UPDATE, DELETE ON collection_grants TO signpuddle;
-GRANT SELECT, INSERT, DELETE ON grant_reviews TO signpuddle;
+GRANT SELECT, INSERT, DELETE ON grant_reviews, collection_settings_forms TO signpuddle;
 GRANT SELECT, INSERT, UPDATE (fields), DELETE ON collection_creation_forms TO signpuddle;
 GRANT SELECT (collection_id, owner_id, deleted_at) ON entries TO signpuddle;
 GRANT SELECT, INSERT, DELETE ON alphabet_mappings TO signpuddle;
@@ -228,8 +228,15 @@ SignPuddle keeps the last interrupted creation form in the same browser
 session until creation succeeds or the session is deleted.
 
 Open **Collection settings** to edit descriptive details at manage level.
-Admins can change location and access or archive the Collection. Confirm
-recent sign-in and open **Members** to inspect a Collection Grant and the
+Admins can choose **Review access** to compare the current and proposed
+country, region and defaults. Choose **None** for both levels to make a
+Collection private. **Review archive** opens a separate confirmation.
+Restriction and archive withdraw public media and Static Exports before
+the policy commits. Migration 036 keeps pending reviews and interrupted
+settings forms private to the submitting session. After renewed sign-in,
+check the details and submit again.
+
+Confirm recent sign-in and open **Members** to inspect a Collection Grant and the
 defaults that apply. Choose a member or use **Add person** with the exact **Global Account UUID**
 from the recipient’s **My session** page. Independent local installations
 use the **Local account ID**. Only accounts already known to this installation
@@ -362,7 +369,7 @@ for the web service and the account CLI. Nexus always requires OIDC.
 An unconfigured development server still supports anonymous browsing.
 A Login outage never switches authentication modes.
 
-Build and migrate through 035. Migration 007 generates a permanent issuer
+Build and migrate through 036. Migration 007 generates a permanent issuer
 for this database. Preserve it on restore and initialize a fresh database
 for each independent installation. In addition to the public views in
 Local development, grant the following permissions to the web role
@@ -377,7 +384,7 @@ GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, ac
 GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region,
   public_level, registered_level, policy_revision, archived_at) ON collections TO signpuddle;
 GRANT INSERT, UPDATE, DELETE ON collection_grants TO signpuddle;
-GRANT SELECT, INSERT, DELETE ON grant_reviews TO signpuddle;
+GRANT SELECT, INSERT, DELETE ON grant_reviews, collection_settings_forms TO signpuddle;
 GRANT SELECT, INSERT, UPDATE (fields), DELETE ON collection_creation_forms TO signpuddle;
 GRANT SELECT (collection_id, owner_id, deleted_at) ON entries TO signpuddle;
 GRANT SELECT, INSERT, DELETE ON alphabet_mappings TO signpuddle;
@@ -435,7 +442,7 @@ no account sync, legacy claim binding or Activity Telemetry.
 
 ## Writing Entries
 
-For either authentication mode migrate through 035 and grant the web role
+For either authentication mode migrate through 036 and grant the web role
 these additional permissions. Anonymous-only installations still need just
 the public views listed above.
 

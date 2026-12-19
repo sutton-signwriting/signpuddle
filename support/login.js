@@ -17,6 +17,15 @@ export function grantConfirmation(html) {
   return review;
 }
 
+export async function confirmSettings(response, get, post) {
+  const url = response.headers.get('location');
+  if (!url?.includes('/admin/settings/')) return response;
+  assert.equal(response.status, 303);
+  const page = await get(url);
+  if (page.status !== 200) return page;
+  return post(url, { action: 'confirm', review: grantConfirmation(await page.text()) });
+}
+
 export async function checkSessionLayout(page, locale) {
   assert.equal(await page.locator('html').getAttribute('lang'), locale);
   assert.equal(await page.locator('html').getAttribute('dir'), locale === 'ar' ? 'rtl' : 'ltr');
@@ -198,7 +207,7 @@ export async function grantCollectionAccess(owner) {
     GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, active_terms, active_signs, active_symbols, active_entry_owners TO health_probe;
     GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region, public_level, registered_level, policy_revision, archived_at) ON collections TO health_probe;
     GRANT INSERT, UPDATE, DELETE ON collection_grants TO health_probe;
-    GRANT SELECT, INSERT, DELETE ON grant_reviews TO health_probe;
+    GRANT SELECT, INSERT, DELETE ON grant_reviews, collection_settings_forms TO health_probe;
     GRANT SELECT, INSERT, UPDATE (fields), DELETE ON collection_creation_forms TO health_probe;
     GRANT INSERT ON audit_events TO health_probe;
     GRANT SELECT, INSERT ON activity_events TO health_probe;

@@ -3,11 +3,12 @@ import { Router, urlencoded } from 'express';
 import nunjucks from 'nunjucks';
 import type { Pool } from 'pg';
 import {
-  type Withdraw, administer, requireLevel, AdminError, icons, kinds, loadPolicy, inspectMembers,
+  type CollectionPolicySnapshot, requireLevel, AdminError, icons, kinds, loadPolicy, inspectMembers,
 } from './administration.js';
 import { collectionCreation, recoverAdministration } from './collection-setup.js';
+import { type EntryStorage, publishMedia } from './media-publication.js';
+import { submitSettings, settingsReview } from './collection-settings.js';
 import { grantReview, proposeGrant } from './grant-review.js';
-import { writeCollection } from './write-auth.js';
 import { isUuid } from './collections.js';
 import { languages, locales, uiContext } from './catalogs/v1/index.js';
 import { parseCookie } from 'cookie';
@@ -32,11 +33,12 @@ function noticeMarker(session: string, destination: string, action: string) {
   return digest(['grant', session, destination, action].join(':')).toString('base64url');
 }
 
-export function administration(db: Pool, login: { origin: string; issuer?: string; isNexus?: boolean }, sessions: SessionStore, start: Challenge, withdraw: Withdraw, publishCollectionMedia: (cid: string) => Promise<void>, exportsEnabled: boolean) {
+export function administration(db: Pool, login: { origin: string; issuer?: string; isNexus?: boolean }, sessions: SessionStore, start: Challenge, storage: EntryStorage) {
   const routes = Router({ caseSensitive: true, strict: true });
   const parse = urlencoded({ extended: false, limit: '32kb' });
   const paths = ['/:locale/collections/new', '/:locale/collections/:cid/recover',
     '/:locale/collections/:cid/admin', '/:locale/collections/:cid/admin/members',
+    '/:locale/collections/:cid/admin/settings/:settingsId',
     '/:locale/collections/:cid/admin/reviews/:reviewId'];
   routes.all(paths, (req, res, next) => {
     const locale = locales.find(tag => tag === req.params.locale);
@@ -56,6 +58,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
     const locale = res.locals.locale;
     const cid = req.params.cid as string | undefined;
     const reviewId = req.params.reviewId as string | undefined;
+    const settingsId = req.params.settingsId as string | undefined;
     const members = req.path.endsWith('/members');
     const recover = req.path.endsWith('/recover');
     const settings = !!cid && !recover;
@@ -66,7 +69,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
     const recoveryPath = typeof selection === 'string' && isUuid(selection) && Object.keys(req.query).length === 1
       ? links.recover(selection) : undefined;
     const path = !cid ? recoveryPath ?? links.newCollection : reviewId ? links.grantReview(cid, reviewId)
-      : recover ? links.recover(cid) : links.admin(cid);
+      : settingsId ? links.settingsReview(cid, settingsId) : recover ? links.recover(cid) : links.admin(cid);
     const csrf = sessions.csrfToken(req);
     const fail = (status: number, conflict?: AdminError['conflict'], retryReview?: string) => {
       const messages: Record<number, string> = {
@@ -79,14 +82,15 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
         recovery: retryReview ?? (recover && status === 404 ? links.newCollection + '#recover'
           : recover && [409, 422, 503].includes(status) ? './recover'
           : !cid && status === 503 ? path
+          : settingsId && cid ? (status === 409 ? links.admin(cid) : [503, 422].includes(status) ? path : undefined)
           : reviewId && (status === 503 || status === 422) ? path
           : members && cid && status === 422 ? links.members(cid) : undefined),
         recoveryLabel: !settings ? (status === 404 ? t.recoverById : t.tryAgain)
-          : retryReview || reviewId ? t.reviewGrant : t.members,
+          : settingsId || (retryReview && !members) ? t.tryAgain : retryReview || reviewId ? t.reviewGrant : t.members,
         signIn: status === 401 && '/auth/sign-in',
       }));
     };
-    if ((cid && !isUuid(cid)) || (reviewId && !isUuid(reviewId))) return fail(404);
+    if ((settingsId && !isUuid(settingsId)) || (cid && !isUuid(cid)) || (reviewId && !isUuid(reviewId))) return fail(404);
     if (write && (!csrf || req.body?.csrf !== csrf || req.get('origin') !== login.origin)) return fail(403);
     const switchesFor = (destination: string) => locales.map(tag => ({
       tag, name: languages[tag], href: switchLocale({ locale, path: destination }, tag),
@@ -150,7 +154,38 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
           ...result, feedback: result.status === 409 ? t.confirmCreation : result.status === 422 ? t.invalidCollection : undefined,
         });
       }
-      if (!actor.id) return write ? start(res, path, 'continue', actor.sessionId) : fail(401);
+      const mode = login.issuer ? 'oidc' : 'local';
+      const correct = ({ item, fields, status }: { item: CollectionPolicySnapshot; fields: object; status: number }) =>
+        res.status(status).send(templates.render('admin.njk', {
+          ...context, csrf, recent: true, roles, levels, kinds, icons, switches: switchesFor(path), path: links.admin(cid), cid,
+          item, correction: fields, stale: status === 409, revision: item.policy_revision,
+          feedback: status === 409 ? t.staleSettings : status === 422 ? t.invalidCollection : t.resumeSettings,
+        }));
+      if (write && !members && !reviewId && !settingsId) {
+        if (!req.body.action && !actor.recent) throw new ConfirmationRequired();
+        if (!validFields(req.body) || !/^[1-9]\d{0,9}$/.test(req.body.revision)) return fail(422);
+        const result = await submitSettings(storage, sessions, actor, mode, cid, req.body);
+        if ('status' in result) return correct(result);
+        if ('challenge' in result) {
+          const retry = links.settingsReview(cid, result.id);
+          return result.challenge ? start(res, retry, result.challenge, actor.sessionId) : fail(503, undefined, retry);
+        }
+        return res.redirect(303, result.id ? links.settingsReview(cid, result.id) : links.collection(cid));
+      }
+      if (!actor.id) throw new AuthorizationRequired();
+      if (settingsId) {
+        if (write && !validConfirmation(req.body, ['confirm', 'cancel'])) return fail(422);
+        const result = await settingsReview(db, sessions, actor, cid, settingsId, storage, mode, write ? req.body : undefined);
+        if (!('next' in result)) return correct(result);
+        if (!write) return res.send(templates.render('settings-review.njk', {
+          ...context, ...result, csrf, roles, path, switches: switchesFor(path),
+        }));
+        if (req.body.action === 'cancel') return res.redirect(303, links.admin(cid));
+        if (storage.store && result.next?.public_level && !result.item.public_level) {
+          await publishMedia(db, storage.store, result.item.id);
+        }
+        return res.redirect(303, result.next ? links.collection(cid) : localized(locale, '/'));
+      }
       if (reviewId) {
         if (write && !validConfirmation(req.body, ['confirm', 'cancel'])) return fail(422);
         const result = await grantReview(db, sessions, actor, cid, reviewId, write ? req.body : undefined);
@@ -180,35 +215,17 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
       const previous = await loadPolicy(db, cid, actor.id, !write && actor.recent);
       if (!previous) return fail(404);
       requireLevel(previous, members ? levels.admin : levels.manage);
-      if (!exportsEnabled && req.body?.action === 'refresh') return fail(404);
-      if (!write) {
-        const build = exportsEnabled && previous.public_level && actor.recent &&
-          (await db.query(`SELECT x.status, x.failure, x.progress FROM exports x JOIN collection_access($1) a
-            ON x.collection_id=a.id WHERE a.level>=$2 AND a.id=$3 AND x.actor_id IS NULL`,
-            [actor.id, levels.manage, cid])).rows[0];
-        res.send(templates.render('admin.njk', {
-          ...context, csrf, recent: actor.recent, roles, levels, kinds, icons,
-          item: previous, path, cid, build, revision: previous.policy_revision,
-        }));
-        return;
-      }
-      if (!actor.recent) throw new ConfirmationRequired();
-      if (!/^[1-9]\d{0,9}$/.test(req.body.revision)) return fail(422);
-      if (!validFields(req.body)) return fail(422);
-      const id = await writeCollection(sessions, actor, {
-        previous, revision: req.body.revision,
-        role: ['metadata', 'refresh'].includes(req.body.action) ? 'manage' : 'admin',
-        async commit({ db, item }) {
-          await administer(db, item, actor.id, req.body, withdraw);
-          return item.id;
-        },
-      });
-      if (req.body.action === 'policy' && req.body.public_level === '1' && !previous.public_level) await publishCollectionMedia(id);
-      const archived = req.body.action === 'archive';
-      res.redirect(303, archived ? localized(locale, '/') : links.collection(id));
+      const build = storage.store && previous.public_level && actor.recent &&
+        (await db.query(`SELECT x.status, x.failure, x.progress FROM exports x JOIN collection_access($1) a
+          ON x.collection_id=a.id WHERE a.level>=$2 AND a.id=$3 AND x.actor_id IS NULL`,
+          [actor.id, levels.manage, cid])).rows[0];
+      res.send(templates.render('admin.njk', {
+        ...context, csrf, recent: actor.recent, roles, levels, kinds, icons, switches: switchesFor(path),
+        item: previous, path, cid, build, revision: previous.policy_revision,
+      }));
     } catch (error) {
       if (error instanceof ConfirmationRequired) {
-        if (!write && !reviewId) return res.redirect(path);
+        if (!write && !reviewId && !settingsId) return res.redirect(path);
         return start(res, path, 'step-up', actor.sessionId);
       }
       if (error instanceof AuthorizationRequired) {

@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { Actor, SessionStore } from './session-store.js';
-import { entryWithdrawal, type EntryStorage } from './media-publication.js';
+import { publicationWithdrawal, type EntryStorage } from './media-publication.js';
 import { AdminError, type CollectionPolicySnapshot } from './administration.js';
 import { limits, lockPublishedEntry, prepareTarget, writerRole, type Draft, type Fields, type Target } from './drafts.js';
 import { preflightCollection, writeCollection } from './write-auth.js';
@@ -116,7 +116,7 @@ export function deleteEntry(sessions: SessionStore, actor: Actor, target: Target
   form: { revision: string; review: string }, storage: EntryStorage) {
   const { eid } = target;
   if (!eid) throw new AdminError(404);
-  const files = entryWithdrawal(storage, previous.id, eid);
+  const files = publicationWithdrawal(storage, previous.id, eid);
   return writeCollection(sessions, actor, {
     target, previous, role: 'manage',
     withLock: previous.public_level ? files.withLock : undefined,

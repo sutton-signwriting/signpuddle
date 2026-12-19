@@ -10,7 +10,7 @@ import { interchange } from '../dist/interchange.js';
 import express from 'express';
 import { chromium } from 'playwright';
 import { createApp } from '../dist/app.js';
-import { grantWebAccess, httpsFixture, login } from '../support/login.js';
+import { confirmSettings, grantWebAccess, httpsFixture, login } from '../support/login.js';
 import { revisionForm } from '../support/media.js';
 import { docker, startDatabase } from '../support/service.js';
 
@@ -25,8 +25,9 @@ async function post(path, fields) {
   const html = await (await get(path)).text();
   const value = field => new RegExp('name="' + field + '" value="([^"]*)"').exec(html)?.[1];
   const form = path.endsWith('/delete') ? revisionForm(html) : { csrf: value('csrf'), revision: value('revision') };
-  return get(path, { method: 'POST', redirect: 'manual', headers: { cookie, origin },
-    body: new URLSearchParams({ ...form, ...fields }) });
+  const send = (url, data) => get(url, { method: 'POST', redirect: 'manual', headers: { origin, cookie },
+    body: new URLSearchParams({ csrf: form.csrf, ...data }) });
+  return confirmSettings(await send(path, { ...form, ...fields }), get, send);
 }
 
 const policy = public_level => post(collection + '/admin', {

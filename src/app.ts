@@ -1,7 +1,6 @@
 import { apexBookmarks, bookmarks, bookmarkFont } from './bookmarks.js';
 import { privateExports } from './private-exports.js';
 import { imports } from './imports.js';
-import { publishMedia, withdrawal } from './media-publication.js';
 import { DiskMedia } from './media-storage.js';
 import { mediaRoutes } from './media.js';
 import { inventory } from './signwriting.js';
@@ -47,17 +46,14 @@ export function createApp(db: Pool, env: NodeJS.ProcessEnv, additional: Withdraw
   const auth = configureAuthentication(db, env);
   if (auth) app.use(bookmarks(db, auth.registration.origin, !!env.MEDIA_ROOT, env.LEGACY_REDIRECT_STATUS));
   const media = env.MEDIA_ROOT ? new DiskMedia(env.MEDIA_ROOT) : undefined;
-  const withdraw = withdrawal(media, additional);
-  const publishCollectionMedia = async (cid: string) => {
-    if (media) await publishMedia(db, media, cid);
-  };
+  const storage = { pool: db, store: media, additional };
   if (auth) {
     app.use(auth.routes);
     if (env.MEDIA_ROOT) app.use(privateExports(db, auth.sessions, auth.registration.origin, env.MEDIA_ROOT));
     app.use(imports(db, auth.registration, auth.sessions, auth.challenge));
     if (media) app.use(mediaRoutes(db, media, auth.registration, auth.sessions, auth.challenge));
-    app.use(writing(db, auth.registration, auth.sessions, auth.challenge, { pool: db, store: media, additional }));
-    app.use(administration(db, auth.registration, auth.sessions, auth.challenge, withdraw, publishCollectionMedia, !!media));
+    app.use(writing(db, auth.registration, auth.sessions, auth.challenge, storage));
+    app.use(administration(db, auth.registration, auth.sessions, auth.challenge, storage));
   }
   app.use(browse(db, auth?.sessions, auth?.challenge, !!media, auth?.registration));
   app.use((error: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
