@@ -4,7 +4,7 @@
 
 **Blocked by:** [04: Read and share a Split Entry](04-read-split-entry.md)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **User stories:** [Spec 27, 54–55](../spec.md#user-stories)
 
@@ -14,9 +14,9 @@
 
 ## Acceptance criteria
 
-- [ ] Offer the eligible creator’s first attachment with Add at revision one. Require Edit for later uploads, replacement and confirmed privileged removal. Preserve applicable Site Grant checks.
-- [ ] Validate sniffed PNG, GIF, JPEG up to 10 MB and MP4 up to 50 MB. Explain invalid or oversized uploads and retry. Stage privately and recheck target, rights and revision after streaming.
-- [ ] Serve only ready files, preserve authorized HEAD and video ranges and withdraw obsolete media and exports safely. Keep originals available on a rejected replacement.
+- [x] Offer the eligible creator’s first attachment with Add at revision one. Require Edit for later uploads, replacement and confirmed privileged removal. Preserve applicable Site Grant checks.
+- [x] Validate sniffed PNG, GIF, JPEG up to 10 MB and MP4 up to 50 MB. Explain invalid or oversized uploads and retry. Stage privately and recheck target, rights and revision after streaming.
+- [x] Serve only ready files, preserve authorized HEAD and video ranges and withdraw obsolete media and exports safely. Keep originals available on a rejected replacement.
 
 ## Test requirements
 
@@ -34,3 +34,9 @@ Use synthetic data only and isolate all test services. Check the localized flow 
 - A forced audit failure in the media HTTP suite checks that nginx serves identical image and CSV bytes after removal rolls back. A successful retry makes both URLs return 404. The replacement tests also check that stale URLs and export generations retire and a rejected change leaves the old generation intact.
 - The first combined run exposed an assumption about an empty staging directory. The rejection test now checks the original inventory so it also verifies preservation of another active upload.
 - The focused run of the media storage, media HTTP and Collection Write Authorization suites passed all 66 tests (exit 0).
+- Standards review of `bfd6dfe` identified missing assertions for disclosure on revocation and damaged media at revision one, plus a readability issue in the locale fixtures. Spec review found that the deployed proxy stripped completion feedback and returned a generic 413 above 51 MiB. `085753f` addresses both reviews. The 29 media tests and six nginx tests passed (exit 0).
+- `test/nexus-nginx.test.js` checks completion cookie forwarding and sends a 55,000,000-byte Content-Length for initial uploads and replacements. The rendered proxy rejects them with localized limits, a safe Entry link and no forwarded credentials or request body. Standards recheck found a missing Content Security Policy on this response. `cbc8c9e` adds the shared policy and its regression assertion. Both oversized-upload tests passed (exit 0).
+- Cumulative `/code-review` through `cbc8c9e` reported zero outstanding Standards findings and zero outstanding Spec findings. `git diff --check` passed.
+- Restarted the ticket check after the policy fix. `npm run check:ticket -- 764a6de67b8ce1c5e06abd256fac08553d8b29dd` passed lint, typechecking, build and all 722 serial tests (exit 0). No failures, cancellations, skips or todos.
+- Node emitted experimental SQLite and MockTimers warnings. Two `Session cleanup unavailable` messages appeared during passing passage-authoring tests. Both JavaScript modes passed again in isolation without the messages (exit 0).
+- All checks used synthetic data and isolated services. Deployment needs the updated app and regenerated nginx configuration, validated with `nginx -t` before reload. No deployment was performed.
