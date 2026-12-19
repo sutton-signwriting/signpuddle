@@ -78,6 +78,14 @@ test('only the operator can create accounts and normalized names are unique', ()
   assert.equal(cli(['create', 'visitor', '--operator'], password, webUrl), 1);
 });
 
+// Give each browser its own synthetic client address for the shared sign-in limit.
+function localPage(browser, options = {}) {
+  return browser.newPage({
+    ignoreHTTPSErrors: true, javaScriptEnabled: false, locale: 'en', ...options,
+    extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.' + (++visitor) },
+  });
+}
+
 const get = (path, cookie = '') => fetch(origin + path, { headers: { cookie }, redirect: 'manual' });
 const post = (path, cookie, data, source = origin) => fetch(origin + path, {
   method: 'POST', redirect: 'manual', headers: { cookie, origin: source, 'x-forwarded-for': '192.0.2.' + visitor }, body: new URLSearchParams(data),
@@ -152,7 +160,7 @@ test('an offline operator confirms a password and administers a private Collecti
   assert.equal(cli(['create', 'Admin', '--operator'], password), 0);
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ javaScriptEnabled: false, ignoreHTTPSErrors: true });
+  const page = await localPage(browser);
   await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
   page.setDefaultTimeout(3000);
   const click = (role, name) => page.getByRole(role, { name, exact: true }).click();
@@ -465,7 +473,7 @@ test('a local admin can review, confirm and approve a private import without JS'
   const path = created.headers.get('location');
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ javaScriptEnabled: false, ignoreHTTPSErrors: true });
+  const page = await localPage(browser);
   page.setDefaultTimeout(5000);
   await page.context().addCookies([{ name: '__Host-signpuddle', value: admin.cookie.split('=')[1], url: origin, secure: true }]);
   await page.goto(origin + path + '/admin');
@@ -496,7 +504,7 @@ test('local sign-in carries a filtered page through the ordinary form without Ja
   assert.equal(cli(['create', 'Browser'], password), 0);
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false, locale: 'en' });
+  const page = await localPage(browser);
   page.setDefaultTimeout(3000);
   const path = '/ar/?country=BR&language=A+%26+B&page=2';
   await page.goto(origin + path + '&token=private');
@@ -545,7 +553,7 @@ test('local sign-in restores a full Unicode search and its frequency focus witho
     VALUES ('Search','dictionary','📘','Libras','BR',1,true) RETURNING id`);
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
+  const page = await localPage(browser);
   page.setDefaultTimeout(3000);
   const results = '/en/collections/' + id + '/search?q=' + '%E6%9C%A8'.repeat(256) + '&mode=contains&page=2';
   const path = results.replace('page=2', 'page=3&frequency=group&returnPage=2&focus=sequence.S10011');
@@ -554,7 +562,10 @@ test('local sign-in restores a full Unicode search and its frequency focus witho
   assert.equal(await page.locator('[name=returnTo]').inputValue(), path);
   await page.fill('[name=username]', 'SearchReader');
   await page.fill('[name=password]', password);
-  await page.locator('form button').click();
+  const [signin] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'POST'), page.locator('form button').click(),
+  ]);
+  assert.equal(signin.status(), 303);
   assert.equal(page.url(), origin + path);
   assert.equal(await page.getByLabel('Word').inputValue(), '木'.repeat(256));
   assert.equal(await page.getByLabel('Match').inputValue(), 'contains');
@@ -659,10 +670,7 @@ test('local session controls support keyboard correction, confirmation and sign-
       ['pt-BR', 'Entrar', 'Minha sessão', 'Confirmar início de sessão recente', 'Início de sessão confirmado.', 'Sair', 'Verifique sua senha'],
       ['ar', 'تسجيل الدخول', 'جلستي', 'تأكيد تسجيل الدخول الأخير', 'تم تأكيد تسجيل الدخول الأخير.', 'تسجيل الخروج', 'تحقق من كلمة المرور'],
     ]) {
-      const page = await browser.newPage({
-        ignoreHTTPSErrors: true, javaScriptEnabled, hasTouch: true, locale: 'en',
-        extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.' + (++visitor) },
-      });
+      const page = await localPage(browser, { javaScriptEnabled, hasTouch: true });
       page.setDefaultTimeout(4000);
       const remote = [];
       await page.route('**/*', route => {
