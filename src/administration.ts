@@ -112,6 +112,19 @@ export function requireSiteGrant(item: CollectionPolicySnapshot, authority: Auth
   if (item.require_site_grant && !covers(authority.grants, role === 'writer-edit' ? 'edit' : role, item)) throw new AdminError(403);
 }
 
+export async function inspectBuild(sessions: SessionStore, actor: Actor, previous: CollectionPolicySnapshot) {
+  return sessions.write(actor, previous.require_site_grant ? 'privileged' : 'recent', async (db, authority, recheck) => {
+    const { rows: [build] } = await db.query(`
+      SELECT x.status, x.failure, x.progress, x.revision, c.country, c.region, c.require_site_grant
+      FROM exports x JOIN collections c ON c.id=x.collection_id JOIN collection_access($1) a ON a.id=c.id
+      WHERE a.level >= $2 AND c.id=$3 AND c.public_level=1 AND x.actor_id IS NULL
+    `, [actor.id, levels.manage, previous.id]);
+    if (!build || (build.require_site_grant && !covers(authority.grants, 'manage', build))) return;
+    await recheck();
+    return build;
+  });
+}
+
 export async function withMemberPolicy<T>(pool: Pool, sessions: SessionStore, actor: Actor, cid: string,
   read: (db: PoolClient, authority: Authority, item: CollectionPolicySnapshot) => Promise<T>) {
   const previous = await loadPolicy(pool, cid, actor.id);
@@ -189,9 +202,8 @@ export type Withdraw = (collectionId: string, db: PoolClient, entryId?: string) 
 
 export async function administer(db: PoolClient, item: CollectionPolicySnapshot, actor: string, form: Form, withdraw: Withdraw) {
   if (form.action === 'refresh') {
-    if (!item.public_level) throw new AdminError(422);
     await db.query(`UPDATE exports SET status='queued', attempts=0, progress=0, failure=NULL, available_at=now()
-      WHERE collection_id=$1 AND actor_id IS NULL AND status <> 'running'`, [item.id]);
+      WHERE collection_id=$1 AND actor_id IS NULL`, [item.id]);
     return audit(db, actor, item.id, 'export-refresh', item.content_revision, null, {});
   }
   if (form.action === 'alphabet') {

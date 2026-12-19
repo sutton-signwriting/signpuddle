@@ -10,7 +10,7 @@ import { interchange } from '../dist/interchange.js';
 import express from 'express';
 import { chromium } from 'playwright';
 import { createApp } from '../dist/app.js';
-import { submitWithReview, grantWebAccess, httpsFixture, login } from '../support/login.js';
+import { grantConfirmation, submitWithReview, grantWebAccess, httpsFixture, login } from '../support/login.js';
 import { revisionForm } from '../support/media.js';
 import { docker, startDatabase } from '../support/service.js';
 
@@ -65,6 +65,15 @@ async function signedIn(listen, host) {
   const { issuer, response } = await login(listen, host);
   const app = express();
   const origin = await listen('127.0.0.1', app);
+  // Match the deployment's same-origin nginx downloads, including attachments.
+  app.get('/exports/:id/:file', async (req, res) => {
+    const response = await fetch(new URL(req.path, base));
+    for (const name of ['content-type', 'content-disposition', 'cache-control']) {
+      const value = response.headers.get(name);
+      if (value) res.set(name, value);
+    }
+    res.status(response.status).send(Buffer.from(await response.arrayBuffer()));
+  });
   app.use(createApp(db, {
     SIGNPUDDLE_ORIGIN: origin, OIDC_ISSUER: issuer, OIDC_SITE: 'synthetic.test',
     OIDC_CLIENT_ID: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-secret', MEDIA_ROOT: root,
@@ -79,12 +88,42 @@ async function signedIn(listen, host) {
 }
 
 beforeEach(async () => {
+  for (const directory of ['live', 'generations']) {
+    await rm(join(root, 'exports', directory), { recursive: true, force: true });
+  }
   await owner.query('TRUNCATE collections CASCADE');
   await owner.query('UPDATE partner_sessions SET recent_auth_time=now()');
   await owner.query(await readFile('db/demo.sql', 'utf8'));
   await owner.query(`INSERT INTO collection_grants (collection_id, principal_id, level, grantor_id, origin)
     SELECT $1,id,5,id,'fixture' FROM principals WHERE issuer=$2`, [cid, issuer]);
   await owner.query('UPDATE collections SET published=false WHERE legacy_sgn=43');
+});
+
+test('readers see the published revision and checksums even while a newer revision is queued', async () => {
+  const read = async () => (await fetch(origin + collection)).text();
+  const empty = await read();
+  assert.match(empty, /No downloads are available yet/);
+  assert.doesNotMatch(empty, /\/exports\//);
+  assert.equal((await fetch(base + 'manifest.json')).status, 404);
+  await work();
+  const manifest = await (await fetch(base + 'manifest.json')).json();
+  const current = await read();
+  assert.match(current, /Current version · Collection revision 1/);
+  assert.ok(current.includes(manifest.timestamp));
+  assert.ok(current.includes('/exports/' + cid + '/manifest.json'));
+  assert.doesNotMatch(current, /alphabet\.json|Refresh downloads|Files verified/);
+  await owner.query('UPDATE collections SET content_revision=2');
+  const previous = await read();
+  assert.match(previous, /Last successful version · Collection revision 1/);
+  assert.doesNotMatch(previous, /Current version|Queued|Files verified/);
+  for (const name of ['entries.csv', 'entries.json', 'dictionary.json']) {
+    const bytes = await (await fetch(base + name)).arrayBuffer();
+    const checksum = createHash('sha256').update(Buffer.from(bytes)).digest('hex');
+    for (const page of [current, previous]) {
+      assert.ok(page.includes('/exports/' + cid + '/' + name));
+      assert.ok(page.includes(checksum));
+    }
+  }
 });
 
 test('one public build coalesces changes and round-trips both v1 downloads', async () => {
@@ -170,14 +209,53 @@ test('only valid changes to distinct alphabet signs refresh the eligible public 
 test('a manager refreshing exports needs the exact Site Grant when required', async t => {
   await owner.query('UPDATE collection_grants SET level=4');
   await owner.query('UPDATE collections SET require_site_grant=true WHERE id=$1', [cid]);
+  await work();
+  const status = async () => (await get(collection + '/admin')).text();
   const refresh = () => post(collection + '/admin', { action: 'refresh' });
   t.after(() => { delete provider.profile; });
   const grant = { site: 'synthetic.test', scope: 'country', country: 'BR', role: 'admin' };
   provider.profile = { site_grants: [grant] };
+  assert.doesNotMatch(await status(), /Refresh downloads|Files verified/);
   assert.equal((await refresh()).status, 403);
+  assert.equal(await work(), false);
   grant.role = 'manage';
-  assert.equal((await refresh()).status, 303);
+  assert.match(await status(), /Files verified 3/);
+  const accepted = await refresh();
+  assert.equal(accepted.status, 303);
+  assert.equal(accepted.headers.get('location'), collection + '/admin#downloads');
+  assert.match(await status(), /Queued · Collection revision 1 · Files verified 0/);
+  assert.match(await (await fetch(origin + collection)).text(), /Last successful version/);
+  assert.equal(await work(), true);
   assert.deepEqual((await owner.query('SELECT action FROM audit_events')).rows, [{ action: 'export-refresh' }]);
+});
+
+test('step-up returns to review without refreshing and a revoked manager cannot reuse the form', async t => {
+  await work();
+  const path = collection + '/admin';
+  const html = await (await get(path)).text();
+  const csrf = /name="csrf" value="([^"]+)"/.exec(html)[1];
+  const refresh = () => submitWithReview(get, origin, cookie, path, { csrf, revision: 1, action: 'refresh' });
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=NULL');
+  assert.doesNotMatch(await (await get(path)).text(), /Refresh downloads|Files verified/);
+  const start = await refresh();
+  assert.equal(start.status, 303);
+  assert.equal(new URL(start.headers.get('location')).searchParams.get('max_age'), '900');
+  const login = await fetch(start.headers.get('location'), { redirect: 'manual' });
+  const end = await fetch(login.headers.get('location'), { redirect: 'manual',
+    headers: { cookie: start.headers.get('set-cookie').split(';')[0] + '; ' + cookie } });
+  assert.equal(end.headers.get('location'), path);
+  assert.match(await (await get(path)).text(), /Refresh downloads/);
+  assert.equal(await work(), false);
+  t.after(() => { delete provider.onUserInfo; });
+  provider.onUserInfo = () => owner.query('DELETE FROM collection_grants');
+  const denied = await refresh();
+  assert.equal(denied.status, 403);
+  for (const response of [denied, await get(path)]) {
+    assert.equal(response.status, 403);
+    assert.doesNotMatch(await response.text(), /Refresh downloads|Files verified/);
+  }
+  assert.equal(await work(), false);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
 });
 
 test('failed builds keep the previous files and a manager can refresh them', async () => {
@@ -227,6 +305,66 @@ async function waitForBlockedWorker(client, count = 1) {
     await client.query('SELECT pg_stat_clear_snapshot(), pg_sleep(0.01)');
   }
   assert.fail('worker did not reach the lock');
+}
+
+test('a manager can check progress without replacing or auditing a running attempt', async () => {
+  await owner.query(`UPDATE exports SET status='running', attempts=1, lease=gen_random_uuid(),
+    lease_until=clock_timestamp()+interval '30 seconds', progress=2`);
+  const before = await owner.query('SELECT * FROM exports');
+  const admin = await (await get(collection + '/admin')).text();
+  assert.match(admin, /Processing · Collection revision 1 · Files verified 2/);
+  assert.doesNotMatch(admin, /Refresh downloads/);
+  const response = await post(collection + '/admin', { action: 'refresh' });
+  assert.equal(response.status, 409);
+  assert.ok((await response.text()).includes(collection + '/admin#downloads'));
+  assert.deepEqual((await owner.query('SELECT * FROM exports')).rows, before.rows);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+});
+
+for (const action of ['restrict', 'archive']) {
+  test(action + ' during a rebuild withdraws every nginx download and fences the staged worker', async () => {
+    await owner.query("INSERT INTO alphabet_mappings VALUES($1,'é',1,$2)", [cid, eid]);
+    await work();
+    const previous = await (await fetch(base + 'manifest.json')).json();
+    const files = ['entries.csv', 'entries.json', 'dictionary.json', 'alphabet.json', 'manifest.json'];
+    for (const file of files) assert.equal((await fetch(base + file)).status, 200);
+    await owner.query('UPDATE collections SET content_revision=2 WHERE id=$1', [cid]);
+    const lock = await owner.connect();
+    let rebuild, change;
+    try {
+      // Queue the visibility confirmation before the worker at the switch lock.
+      const path = collection + '/admin';
+      const html = await (await get(path)).text();
+      const csrf = /name="csrf" value="([^"]+)"/.exec(html)[1];
+      const send = (url, fields) => get(url, { method: 'POST', redirect: 'manual', headers: { origin, cookie },
+        body: new URLSearchParams({ csrf, ...fields }) });
+      const proposal = await send(path, action === 'restrict'
+        ? { action: 'policy', revision: 1, public_level: 0, registered_level: 0, country: 'BR', region: 'BR-SP' }
+        : { action, revision: 1 });
+      const reviewPath = proposal.headers.get('location');
+      const review = grantConfirmation(await (await get(reviewPath)).text());
+      await lock.query('BEGIN; LOCK TABLE collections IN EXCLUSIVE MODE');
+      change = send(reviewPath, { action: 'confirm', review });
+      await waitForBlockedWorker(lock);
+      rebuild = work();
+      await waitForBlockedWorker(lock, 2);
+      const { rows: [{ lease }] } = await owner.query('SELECT lease FROM exports');
+      assert.deepEqual(JSON.parse(await readFile(join(root, 'export-stage', lease, 'manifest.json'))).revision, 2);
+      assert.deepEqual(await (await fetch(base + 'manifest.json')).json(), previous);
+      for (const path of ['/export-stage/' + lease, '/exports/export-stage/' + lease,
+        '/exports/live/' + cid, '/exports/generations/' + cid + '/' + lease]) {
+        assert.equal((await fetch(new URL(path + '/entries.csv', base))).status, 404);
+      }
+    } finally {
+      await lock.query('ROLLBACK');
+      lock.release();
+      await Promise.all([rebuild, change]);
+    }
+    assert.equal((await change).status, 303);
+    assert.equal((await fetch(origin + collection)).status, 404);
+    assert.equal(await work(), false);
+    for (const file of files) assert.equal((await fetch(base + file)).status, 404);
+  });
 }
 
 test('publication rechecks the lease after waiting for the export row lock', async () => {
@@ -418,11 +556,6 @@ test('Collection downloads and SignMaker load the same public files without expo
   t.after(() => browser.close());
   const page = await browser.newPage({ ignoreHTTPSErrors: true });
   page.setDefaultTimeout(4000);
-  await page.route('**/exports/**', async route => {
-    const file = new URL(route.request().url()).pathname;
-    const result = await fetch(new URL(file, base));
-    await route.fulfill({ status: result.status, body: Buffer.from(await result.arrayBuffer()), contentType: result.headers.get('content-type') });
-  });
   await page.goto(origin + collection);
   assert.equal(await page.getByRole('link', { name: 'CSV' }).getAttribute('href'), '/exports/' + cid + '/entries.csv');
   await page.getByRole('link', { name: 'SignMaker', exact: true }).click();
@@ -501,22 +634,31 @@ test('only ready attachment descriptors survive export and reconciliation', asyn
   assert.deepEqual((await (await fetch(base + 'entries.json')).json()).entries[0].media, []);
 });
 
-test('a failed commit after the switch preserves the last committed generation for recovery', async () => {
-  const { reconcileExports } = await import('../dist/export-worker.js');
-  await work();
-  const previous = await (await fetch(base + 'manifest.json')).json();
-  await owner.query(`UPDATE collections SET content_revision=2;
-    CREATE FUNCTION interrupt_switch() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN RAISE EXCEPTION 'simulated commit failure'; END $$;
-    CREATE CONSTRAINT TRIGGER interrupt_switch AFTER UPDATE ON exports DEFERRABLE INITIALLY DEFERRED
-      FOR EACH ROW WHEN (NEW.status='succeeded') EXECUTE FUNCTION interrupt_switch()`);
-  try { await work(); } finally { await owner.query('DROP FUNCTION interrupt_switch() CASCADE'); }
-  assert.equal((await fetch(base + 'entries.csv')).status, 200);
-  assert.deepEqual((await owner.query('SELECT status, failure, progress FROM exports')).rows,
-    [{ status: 'queued', failure: 'switch', progress: 3 }]);
-  await reconcileExports(db, root);
-  assert.deepEqual(await (await fetch(base + 'manifest.json')).json(), previous);
-});
+for (const firstBuild of [true, false]) {
+  test('a failed switch commit restores the previous nginx state, first build=' + firstBuild, async () => {
+    const { reconcileExports } = await import('../dist/export-worker.js');
+    if (!firstBuild) await work();
+    const previous = firstBuild ? null : await (await fetch(base + 'manifest.json')).json();
+    await owner.query(`UPDATE collections SET content_revision=2;
+      CREATE FUNCTION interrupt_switch() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'simulated commit failure'; END $$;
+      CREATE CONSTRAINT TRIGGER interrupt_switch AFTER UPDATE ON exports DEFERRABLE INITIALLY DEFERRED
+        FOR EACH ROW WHEN (NEW.status='succeeded') EXECUTE FUNCTION interrupt_switch()`);
+    try { await work(); } finally { await owner.query('DROP FUNCTION interrupt_switch() CASCADE'); }
+    assert.deepEqual((await owner.query('SELECT status, failure, progress FROM exports')).rows,
+      [{ status: 'queued', failure: 'switch', progress: 3 }]);
+    assert.match(await (await get(collection + '/admin')).text(), /Could not publish the files/);
+    const check = async () => {
+      assert.equal((await fetch(base + 'entries.csv')).status, firstBuild ? 404 : 200);
+      const manifest = await fetch(base + 'manifest.json');
+      if (firstBuild) assert.equal(manifest.status, 404);
+      else assert.deepEqual(await manifest.json(), previous);
+    };
+    await check();
+    await reconcileExports(db, root);
+    await check();
+  });
+}
 
 test('a damaged file invalidates the generation even when the manifest is intact', async () => {
   const { reconcileExports } = await import('../dist/export-worker.js');
@@ -552,6 +694,7 @@ test('an abandoned third publication fails without a fourth attempt and allows m
   assert.deepEqual((await owner.query('SELECT status, attempts, progress, failure, lease, lease_until FROM exports')).rows,
     [{ status: 'failed', attempts: 3, progress: 0, failure: 'lease', lease: null, lease_until: null }]);
   assert.equal(await work(), false);
+  assert.match(await (await get(collection + '/admin')).text(), /The worker timed out/);
   assert.equal(await readlink(join(root, 'exports/live', cid)), previous);
   assert.equal((await post(collection + '/admin', { action: 'refresh' })).status, 303);
   assert.equal(await work(), true);
@@ -583,3 +726,89 @@ test('a lost heartbeat stops publication before taking the storage lock', async 
     client.release();
   }
 });
+
+const downloadLabels = {
+  en: {
+    current: 'Current version', previous: 'Last successful version', manifest: 'Manifest', checksums: 'Checksums',
+    settings: 'Collection settings', failure: 'Could not build the files.', refresh: 'Refresh downloads',
+    check: 'Check build status', queued: 'Queued', ready: 'Ready', downloads: 'Downloads',
+  },
+  'pt-BR': {
+    current: 'Versão atual', previous: 'Última versão gerada com sucesso', manifest: 'Manifesto', checksums: 'Somas de verificação',
+    settings: 'Configurações da coleção', failure: 'Não foi possível criar os arquivos.', refresh: 'Atualizar downloads',
+    check: 'Verificar progresso', queued: 'Na fila', ready: 'Pronto', downloads: 'Downloads',
+  },
+  ar: {
+    current: 'الإصدار الحالي', previous: 'آخر إصدار ناجح', manifest: 'بيان الملفات', checksums: 'قيم التحقق',
+    settings: 'إعدادات المجموعة', failure: 'تعذر إنشاء الملفات.', refresh: 'تحديث التنزيلات',
+    check: 'التحقق من حالة الإنشاء', queued: 'في الانتظار', ready: 'جاهز', downloads: 'التنزيلات',
+  },
+};
+
+for (const javaScriptEnabled of [false, true]) {
+  test('localized downloads and failed build recovery, JavaScript=' + javaScriptEnabled, async t => {
+    const browser = await chromium.launch({ args: ['--ignore-certificate-errors'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true, hasTouch: true });
+    page.setDefaultTimeout(5000);
+    await page.context().addCookies([{ name: '__Host-signpuddle', value: cookie.split('=')[1], url: origin, secure: true }]);
+    await owner.query('UPDATE collection_grants SET level=4');
+    await owner.query('UPDATE collections SET name=$1 WHERE id=$2', ['Jardim'.repeat(30), cid]);
+    await owner.query("INSERT INTO alphabet_mappings VALUES($1,'é',1,$2)", [cid, eid]);
+    await work();
+    const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+    const focused = locator => locator.evaluate(node => node === document.activeElement);
+    const link = name => page.getByRole('link', { name, exact: true });
+    const button = name => page.getByRole('button', { name, exact: true });
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      await page.setViewportSize({ width, height });
+      for (const [locale, labels] of Object.entries(downloadLabels)) {
+        const url = origin + collection.replace('/en/', '/' + locale + '/');
+        await owner.query(`UPDATE collections SET content_revision=content_revision+1 WHERE public_level=1;
+          UPDATE exports SET attempts=2; REVOKE SELECT ON active_terms FROM health_probe`);
+        try { await work(); } finally { await owner.query('GRANT SELECT ON active_terms TO health_probe'); }
+        assert.equal((await page.goto(url)).status(), 200);
+        assert.equal(await page.evaluate(() => document.dir), locale === 'ar' ? 'rtl' : 'ltr');
+        const panel = page.getByRole('region', { name: labels.downloads });
+        assert.ok((await panel.innerText()).includes(labels.previous));
+        assert.equal(await panel.getByRole('link').count(), 5);
+        const event = page.waitForEvent('download');
+        await link(labels.manifest).press('Enter');
+        const manifest = JSON.parse(await readFile(await (await event).path()));
+        await page.keyboard.press('Tab');
+        const toggle = page.getByText(labels.checksums, { exact: false });
+        assert.ok(await focused(toggle));
+        await page.keyboard.press('Enter');
+        const expanded = await panel.innerText();
+        for (const name of ['entries.csv', 'entries.json', 'dictionary.json', 'alphabet.json']) {
+          assert.ok(expanded.includes(manifest.files[name].sha256));
+        }
+        assert.ok(await fits());
+        await link(labels.settings).press('Enter');
+        const alert = page.getByRole('alert');
+        assert.equal(await alert.innerText(), labels.failure);
+        assert.ok(await focused(alert));
+        await page.keyboard.press('Tab');
+        const refresh = button(labels.refresh);
+        assert.ok(await focused(refresh));
+        assert.ok(await fits());
+        if (width === 390) await refresh.tap();
+        else await page.keyboard.press('Enter');
+        const status = page.getByRole('status');
+        await button(labels.check).waitFor();
+        assert.ok((await status.innerText()).includes(labels.queued));
+        assert.ok(await focused(status));
+        assert.ok(await fits());
+        assert.deepEqual(await (await fetch(base + 'manifest.json')).json(), manifest);
+        assert.equal(await work(), true);
+        await button(labels.check).press('Enter');
+        await page.getByText(labels.ready, { exact: false }).waitFor();
+        assert.ok((await status.innerText()).includes(labels.ready));
+        await link(labels.downloads).press('Enter');
+        assert.ok((await panel.innerText()).includes(labels.current));
+        await page.goBack();
+        assert.ok((await status.innerText()).includes(labels.ready));
+      }
+    }
+  });
+}

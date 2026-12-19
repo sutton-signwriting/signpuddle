@@ -64,6 +64,14 @@ export async function submitSettings(storage: EntryStorage, sessions: SessionSto
     if (!storage.store && form.action === 'refresh') throw new AdminError(404);
     return await writeCollection(sessions, manager, {
       previous, revision: form.revision, role,
+      async prepare({ db, item }) {
+        if (form.action !== 'refresh') return;
+        if (!item.public_level) throw new AdminError(422);
+        // Wait for the queue row before the final session deadline check.
+        const pending = await db.query(`SELECT FROM exports
+          WHERE collection_id=$1 AND actor_id IS NULL AND status <> 'running' FOR UPDATE`, [item.id]);
+        if (!pending.rowCount) throw new AdminError(409);
+      },
       async commit({ db, item, authority }) {
         if (form.action === 'policy' || form.action === 'archive') {
           return { id: await proposeSettings(db, authority, manager, cid, form) };

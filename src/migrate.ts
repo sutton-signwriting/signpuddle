@@ -69,6 +69,7 @@ try {
     [35, 'db/035-collection-creation.sql'],
     [36, 'db/036-collection-settings.sql'],
     [37, 'db/037-import-approval.sql'],
+    [38, 'db/038-public-downloads.sql'],
   ] as const) {
     if ((await db.query('SELECT version FROM schema_migrations WHERE version = $1', [version])).rowCount) continue;
     await db.query(await readFile(file, 'utf8'));

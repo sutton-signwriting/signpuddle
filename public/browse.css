@@ -553,3 +553,14 @@ main:has(> .access-title) { max-width: 34rem; margin: clamp(1rem, 6vh, 4rem) aut
 .import-sample dl { margin: 0; }
 .import-sample dt { margin-top: .5rem; }
 .import-sample dd { margin: 0; }
+
+.downloads { margin-block: 1rem 0; }
+.downloads h2 { font-size: 1.2rem; margin: 0; }
+.downloads .actions a { font-weight: 700; padding-inline: .8rem; border: 1px solid #dcd9ee; border-radius: .6rem; }
+.downloads dl { margin: 0; padding-block-end: 1rem; }
+.downloads dt { font-weight: 700; }
+.downloads dd { margin: .2rem 0 .6rem; }
+.downloads code { display: block; font-size: .94rem; user-select: all; }
+.collection-setup.downloads { margin: 1.5rem auto; }
+.collection-setup.downloads form { margin: 0; }
+.collection-setup.downloads .actions a { display: inline-flex; align-items: center; min-height: 44px; }

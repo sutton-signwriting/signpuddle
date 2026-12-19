@@ -346,6 +346,12 @@ test('a failed switch commit leaves evidence for cutover and a recoverable pendi
   assert.equal(pending.revision, 2);
   assert.equal(pending.generation, saved.generation);
   assert.deepEqual(pending.manifest, saved.manifest);
+  await assertLive(saved);
+  // Recreate the crash window in which the worker never got to restore the pointer.
+  const orphan = (await readdir(generations)).find(name => name !== saved.generation);
+  assert.ok(orphan);
+  await rm(live);
+  await symlink('../generations/' + cid + '/' + orphan, live);
   assert.equal(JSON.parse(await readFile(join(live, 'manifest.json'))).revision, 2);
   assert.deepEqual(await inventory(join(generations, saved.generation)), original);
   await assertVerification({ expected: 1, verified: 0, unexpected: 0 });

@@ -73,6 +73,7 @@ export async function publish({ pool, store, root }: { pool: Pool; store: MediaS
     signal.throwIfAborted();
     if (!manifest) return;
     job.switching();
+    let installed = false;
     const switched = await transaction(pool, async db => {
       const current = await db.query(`SELECT id FROM collections WHERE id=$1 AND content_revision=$2
         AND published AND public_level=1 AND archived_at IS NULL FOR UPDATE`, [cid, job.revision]);
@@ -87,9 +88,26 @@ export async function publish({ pool, store, root }: { pool: Pool; store: MediaS
         signal.throwIfAborted();
         await job.recordSuccess(db, manifest);
         await rename(stage, paths.directory(generation));
+        installed = true;
         await switchPointer(paths, generation);
         return true;
       });
+    }).catch(async error => {
+      if (installed) {
+        // A failed COMMIT can leave nginx ahead of the published manifest.
+        // Recheck both the live pointer and PostgreSQL after reacquiring the locks.
+        await transaction(pool, async db => {
+          await db.query('SELECT FROM collections WHERE id=$1 FOR UPDATE', [cid]);
+          await store.exclusive(cid, async () => {
+            await checkStorage(db, store);
+            if (await store.exportPointer(cid) !== paths.target(generation)) return;
+            const saved = await savedGeneration(db, store, cid);
+            if (!saved) await store.unlinkExportPointer(cid);
+            else if (saved !== generation) await switchPointer(paths, saved);
+          });
+        });
+      }
+      throw error;
     });
     if (!switched) return;
     // Keep the previous generation until PostgreSQL confirms the switch.

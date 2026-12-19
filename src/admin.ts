@@ -3,7 +3,7 @@ import { Router, urlencoded } from 'express';
 import nunjucks from 'nunjucks';
 import type { Pool } from 'pg';
 import {
-  type CollectionPolicySnapshot, requireLevel, AdminError, icons, kinds, loadPolicy, inspectMembers,
+  type CollectionPolicySnapshot, requireLevel, AdminError, icons, kinds, loadPolicy, inspectMembers, inspectBuild,
 } from './administration.js';
 import { collectionCreation, recoverAdministration } from './collection-setup.js';
 import type { EntryStorage } from './media-publication.js';
@@ -78,15 +78,17 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
         409: t[conflict ?? 'conflict'], 422: members || reviewId ? t.invalidGrant : t.invalidCollection,
       };
       const message = messages[status] ?? t.unavailable;
+      const checkBuild = write && cid && path === links.admin(cid) && req.body?.action === 'refresh' &&
+        (status === 409 || status === 503);
       res.status(status).send(templates.render('error.njk', {
         ...context, message,
-        recovery: retryReview ?? (recover && status === 404 ? links.newCollection + '#recover'
+        recovery: checkBuild ? path + '#downloads' : retryReview ?? (recover && status === 404 ? links.newCollection + '#recover'
           : recover && [409, 422, 503].includes(status) ? './recover'
           : !cid && status === 503 ? path
           : settingsId && cid ? (status === 409 ? links.admin(cid) : [503, 422].includes(status) ? path : undefined)
           : reviewId && (status === 503 || status === 422) ? path
           : members && cid && status === 422 ? links.members(cid) : undefined),
-        recoveryLabel: !settings ? (status === 404 ? t.recoverById : t.tryAgain)
+        recoveryLabel: checkBuild ? t.checkBuild : !settings ? (status === 404 ? t.recoverById : t.tryAgain)
           : settingsId || (retryReview && !members) ? t.tryAgain : retryReview || reviewId ? t.reviewGrant : t.members,
         signIn: status === 401 && '/auth/sign-in',
       }));
@@ -175,6 +177,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
           const retry = links.settingsReview(cid, result.id);
           return result.challenge ? start(res, retry, result.challenge, actor.sessionId) : fail(503, undefined, retry);
         }
+        if (req.body.action === 'refresh') return res.redirect(303, links.admin(cid) + '#downloads');
         if (req.body.action === 'alphabet') return res.redirect(303, links.admin(cid) + '#alphabet');
         return res.redirect(303, result.id ? links.settingsReview(cid, result.id) : links.collection(cid));
       }
@@ -226,9 +229,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
       if (!previous) return fail(404);
       requireLevel(previous, members ? levels.admin : levels.manage);
       const build = storage.store && previous.public_level && actor.recent &&
-        (await db.query(`SELECT x.status, x.failure, x.progress FROM exports x JOIN collection_access($1) a
-          ON x.collection_id=a.id WHERE a.level>=$2 AND a.id=$3 AND x.actor_id IS NULL`,
-          [actor.id, levels.manage, cid])).rows[0];
+        await inspectBuild(sessions, actor, previous);
       const pending = parseCookie(req.headers.cookie ?? '')[mediaNotice] === noticeMarker(actor.sessionId, path, 'media');
       if (pending) res.clearCookie(mediaNotice, cookie);
       res.send(templates.render('admin.njk', {

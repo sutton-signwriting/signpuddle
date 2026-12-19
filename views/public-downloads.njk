@@ -1,0 +1,26 @@
+<section class="downloads" aria-labelledby="downloads">
+  <h2 id="downloads">{{ t.exports }}</h2>
+  {% if not downloads.revision %}
+    <p>{{ t.noDownloads }}</p>
+  {% else %}
+    <p><strong>{{ t.currentVersion if downloads.current_version else t.lastVersion }} · {{ t.importRevision }} {{ downloads.revision }}</strong>
+      · <time datetime="{{ downloads.built_at }}">{{ timestamp(downloads.built_at) }}</time></p>
+    {% set files = '/exports/' + item.id + '/' %}
+    {% set names = ['entries.csv', 'entries.json', 'dictionary.json', 'alphabet.json'] %}
+    <div class="actions">
+      {% for name in names %}{% if downloads.files[name] %}
+      <a href="{{ files }}{{ name }}" download>{% if name == 'entries.csv' %}CSV{% elif name == 'entries.json' %}JSON{% else %}SignMaker · {{ t.dictionary if name == 'dictionary.json' else t.alphabet }}{% endif %}</a>
+      {% endif %}{% endfor %}
+      <a href="{{ files }}manifest.json" download>{{ t.manifest }}</a>
+    </div>
+    <details>
+      <summary>{{ t.checksums }} · SHA-256</summary>
+      <dl>
+        {% for name in names %}{% if downloads.files[name] %}
+        <dt><bdi dir="ltr">{{ name }}</bdi></dt>
+        <dd><code dir="ltr">{{ downloads.files[name].sha256 }}</code></dd>
+        {% endif %}{% endfor %}
+      </dl>
+    </details>
+  {% endif %}
+</section>

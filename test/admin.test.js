@@ -1543,6 +1543,22 @@ test('a forbidden Collection action offers localized browse recovery in Chromium
   }
 });
 
+test('disabled downloads stay hidden from readers and cannot be refreshed by managers', async () => {
+  const { cookie, id, csrf } = await signIn();
+  await owner.query(`INSERT INTO collection_grants (collection_id, principal_id, level, grantor_id, origin)
+    SELECT id,$1,4,$1,'manual' FROM collections WHERE legacy_sgn=42`, [id]);
+  const admin = collection + '/admin';
+  for (const path of [collection, admin]) {
+    const page = await get(path, cookie);
+    assert.equal(page.status, 200);
+    assert.doesNotMatch(await page.text(), /Downloads|\/exports\/|Files verified|Refresh downloads/);
+  }
+  const before = await owner.query('SELECT * FROM exports ORDER BY id');
+  assert.equal((await post(admin, cookie, { csrf, revision: 1, action: 'refresh' })).status, 404);
+  assert.deepEqual((await owner.query('SELECT * FROM exports ORDER BY id')).rows, before.rows);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+});
+
 test('Cards switch among readable Collections and offer actions at Add and Manage', async () => {
   const { cookie, id } = await signIn();
   await owner.query(`UPDATE collections SET kind='encyclopedia' WHERE legacy_sgn=44`);
