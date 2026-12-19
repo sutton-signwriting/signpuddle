@@ -12,14 +12,18 @@ export type Style = {
 
 function numberField(value: unknown) {
   if (typeof value !== 'string' || !/^-?(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) return '';
-  return Number.isFinite(+value) ? String(+value) : '';
+  return Number.isFinite(+value) ? value : '';
 }
 
 export function styleOptions(body: Record<string, unknown>) {
   const { scale = '1', padding = '0', color = '#000000', fill = '#ffffff', background = '#ffffff', match, transparent } = body;
   const hex = (value: unknown): value is string => typeof value === 'string' && /^#[\da-fA-F]{6}$/.test(value);
+  function normalized(value: unknown) {
+    const field = numberField(value);
+    return field && String(+field);
+  }
   const fields = {
-    scale: numberField(scale), padding: numberField(padding),
+    scale: normalized(scale), padding: normalized(padding),
     color: hex(color) ? color : '#000000', fill: hex(fill) ? fill : '#ffffff',
     background: hex(background) ? background : '#ffffff',
     match: match === 'on', transparent: transparent === 'on',
@@ -44,7 +48,7 @@ export function columnOptions(body: Record<string, unknown>) {
   const fields = { width: numberField(width), height: numberField(height), spacing: numberField(spacing) };
   for (const { name, min, max } of columnControls) {
     const value = fields[name];
-    if (!/^\d{1,3}$/.test(value) || +value < min || +value > max) return { fields };
+    if (!/^\d+(?:\.0+)?$/.test(value) || +value < min || +value > max) return { fields };
   }
   return { fields, options: { width: +fields.width, height: +fields.height, spacing: +fields.spacing } };
 }

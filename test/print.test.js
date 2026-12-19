@@ -143,7 +143,7 @@ test('server rejects malformed controls, unsafe colors and excessive work', asyn
     assert.equal((await submit('customize', { value: sign, ...params })).status, 422);
   }
   for (const params of [{ width: '641' }, { width: '63' }, { height: '63' }, { height: '881' },
-    { spacing: '-1' }, { spacing: '65' }, { spacing: '0.5' }, { width: '' },
+    { width: '640.00000000000001' }, { spacing: '-1e-400' }, { spacing: '-1' }, { spacing: '65' }, { spacing: '0.5' }, { width: '' },
     { value: Array(65).fill(sign).join(' ') }]) {
     assert.equal((await submit('columnmaker', { value: sign, ...params })).status, 422);
   }
@@ -152,6 +152,11 @@ test('server rejects malformed controls, unsafe colors and excessive work', asyn
   assert.equal(response.status, 422);
   assert.match(await response.text(), new RegExp(large));
 });
+
+async function pdfPageCount(page) {
+  const pdf = await page.pdf({ format: 'A4' });
+  return pdf.toString('latin1').match(/\/Type \/Page\b/g)?.length;
+}
 
 test('Collection and Entry tools print in Chromium with and without JavaScript', async t => {
   const browser = await chromium.launch();
@@ -175,13 +180,11 @@ test('Collection and Entry tools print in Chromium with and without JavaScript',
     await page.locator('[name=height]').fill('64');
     await page.locator('[name=width]').fill('400');
     await page.getByRole('button', { name: 'Preview' }).click();
-    const preview = await page.pdf({ format: 'A4' });
-    assert.equal(preview.toString('latin1').match(/\/Type \/Page\b/g)?.length, 2);
+    assert.equal(await pdfPageCount(page), 2);
     await page.locator('button[value=print]').click();
     assert.equal(page.url(), columns);
     assert.equal(await page.locator('.print-page').count(), 2);
-    const pdf = await page.pdf({ format: 'A4' });
-    assert.equal(pdf.toString('latin1').match(/\/Type \/Page\b/g)?.length, 2);
+    assert.equal(await pdfPageCount(page), 2);
     await page.close();
   }
 });
@@ -320,7 +323,7 @@ test('ColumnMaker returns the passage and settings for correction', async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ javaScriptEnabled: false });
-  const params = { value: sign, width: '641', height: '70', spacing: '0', action: 'print' };
+  const params = { value: sign, width: '641.50', height: '70', spacing: '0', action: 'print' };
   const response = await submit('columnmaker', params);
   assert.equal(response.status, 422);
   await page.setContent(await response.text());
@@ -357,6 +360,8 @@ test('ColumnMaker focuses localized corrections and numbered pages across screen
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         await page.goBack();
         assert.equal(page.url(), path);
+        assert.equal(await alert.count(), 0);
+        assert.equal(await figure.count(), 0);
         await page.locator('textarea').fill(value);
         await input.fill('641');
         await page.locator('[name=height]').fill('64');
