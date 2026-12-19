@@ -451,14 +451,76 @@ test('local edits, invalid checkpoints and drifted owner sets cannot be blessed 
   assert.equal((await owner.query("SELECT FROM entries WHERE text='Changed'")).rowCount, 0);
 });
 
-test('duplicate usr attributes cannot silently choose a historical owner', async t => {
+test('trusted conversion rejects duplicate attributes or skipped duplicate IDs without replacing the snapshot', async t => {
   const { dir, file } = await snapshot(t);
   const data = join(dir, 'data');
   await mkdir(join(data, 'spml'), { recursive: true });
+  const before = await readFile(file);
+  for (const entries of [
+    '<entry id="9" usr="Secret one" usr="Secret two"><term>M520x520S10000490x490</term></entry>',
+    '<entry id="9" usr="Secret one"/><entry id="9" usr="Secret two"><term>M520x520S10000490x490</term></entry>',
+  ]) {
+    await writeFile(join(data, 'spml', 'sgn4.spml'), `<spml type="sgn" puddle="4">${entries}</spml>`);
+    const result = await exec(process.execPath, ['dist/signpuddle-snapshot.js',
+      '--sp20-data', data, '--out', file, '--all', '--trust-usr']).catch(e => e);
+    assert.equal(result.code, 1);
+    assert.doesNotMatch(result.stdout + result.stderr, /Secret/);
+    assert.deepEqual(await readFile(file), before);
+  }
+});
+
+test('a verified usr longer than public attribution survives intact as private evidence', async t => {
+  const { dir, file, run } = await snapshot(t);
+  const data = join(dir, 'data');
+  await mkdir(join(data, 'spml'), { recursive: true });
+  const username = 'Secret'.padEnd(201, 'é');
   await writeFile(join(data, 'spml', 'sgn4.spml'), `<spml type="sgn" puddle="4">
-    <entry id="9" usr="Secret one" usr="Secret two"><term>M520x520S10000490x490</term></entry></spml>`);
-  const result = await exec(process.execPath, ['dist/signpuddle-snapshot.js',
-    '--sp20-data', data, '--out', file, '--all', '--trust-usr']).catch(e => e);
-  assert.equal(result.code, 1);
-  assert.doesNotMatch(result.stdout + result.stderr, /Secret/);
+    <entry id="9" usr="${username}"><term>M520x520S10000490x490</term></entry></spml>`);
+  const { stdout, stderr } = await exec(process.execPath, ['dist/signpuddle-snapshot.js',
+    '--sp20-data', data, '--out', file, '--all', '--trust-usr']);
+  assert.doesNotMatch(stdout + stderr, /Secret/);
+  assert.equal(JSON.parse(stdout).skippedEntries, 0);
+  assert.equal((await run('--apply')).owners.accepted, 1);
+  assert.deepEqual((await owner.query(`SELECT username,attribution,original_credit FROM entries e
+    JOIN legacy_entry_owners o ON o.entry_id=e.id`)).rows, [{ username, attribution: null, original_credit: null }]);
+});
+
+test('an ownership conflict cannot advance the Entry checkpoint of a partial Collection', async t => {
+  const { source, run } = await snapshot(t, 171);
+  const add = ownerExport(source);
+  add(171, 'Secret first');
+  source.exec("INSERT INTO terms VALUES (171,10,1,'Orphan',NULL)");
+  assert.equal((await run('--apply', 171, 2)).owners.accepted, 1);
+  source.exec("DELETE FROM terms WHERE sid=10; DELETE FROM entry_owners; UPDATE entries SET text='Conflict'");
+  add(171, 'Secret replacement');
+  assert.equal((await run('--resume', 171, 2)).conflicts, 1);
+  const query = `SELECT e.text,e.revision,m.revision AS checkpoint,c.published,o.username
+    FROM entries e JOIN collections c ON c.id=e.collection_id
+    JOIN legacy_entry_owners o ON o.entry_id=e.id
+    JOIN migration_items m ON m.collection_id=c.id AND m.source_key=o.source_key`;
+  assert.deepEqual((await owner.query(query)).rows,
+    [{ text: 'Private phrase', revision: 1, checkpoint: 1, published: false, username: 'Secret first' }]);
+  source.exec('DELETE FROM entry_owners');
+  add(171, 'Secret first');
+  assert.equal((await run('--resume')).owners.skipped, 1);
+  assert.deepEqual((await owner.query(query)).rows,
+    [{ text: 'Conflict', revision: 2, checkpoint: 2, published: true, username: 'Secret first' }]);
+});
+
+test('adding only ownership evidence preserves published media and the previous Static Export', async t => {
+  const { source, run, dir } = await snapshot(t, 181);
+  const files = join(dir, 'media', 'sgn181', '9');
+  await mkdir(files, { recursive: true });
+  await writeFile(join(files, 'example.png'), sample('png'));
+  source.exec("INSERT INTO attachments VALUES (181,9,'a','example.png','image/png')");
+  await run('--apply');
+  await owner.query("UPDATE exports SET generation=gen_random_uuid(), status='succeeded', manifest='{}'");
+  const publication = async () => (await owner.query(`SELECT c.content_revision,c.media_generation,
+    x.generation,x.status,x.manifest FROM collections c JOIN exports x ON x.collection_id=c.id`)).rows;
+  const before = await publication();
+  assert.ok(before[0].generation);
+  ownerExport(source)(181, 'Secret');
+  assert.equal((await run('--apply')).owners.accepted, 1);
+  assert.deepEqual(await publication(), before);
+  assert.equal((await owner.query("SELECT FROM audit_events WHERE action='legacy-import'")).rowCount, 2);
 });

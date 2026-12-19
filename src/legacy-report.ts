@@ -63,6 +63,10 @@ export class Report {
 
 type Checkpoint = { entity: string; outcome: string; owner_digest: Buffer | null; source_key: Buffer; digest: Buffer; revision: number };
 
+export function sourceKey(entity: Entity, id: unknown) {
+  return digest([entity, id]);
+}
+
 export class Replay {
   private previous = new Map<string, Checkpoint>();
   constructor(readonly run: Run) {}
@@ -73,21 +77,25 @@ export class Replay {
     for (const item of rows) this.previous.set(item.source_key.toString('hex'), item);
   }
 
+  ownerDigest(entryKey: Buffer) {
+    return this.previous.get(entryKey.toString('hex'))?.owner_digest;
+  }
+
   private untracked = 0;
   get missing() { return this.previous.size + this.untracked; }
 
   absent(entity: 'entries' | 'grants', id: unknown) {
     // An omitted identity with a checkpoint already contributes to missing.
-    if (!this.previous.has(digest([entity, id]).toString('hex'))) this.untracked++;
+    if (!this.previous.has(sourceKey(entity, id).toString('hex'))) this.untracked++;
   }
 
   seen(entity: Entity, id: unknown) {
-    this.previous.delete(digest([entity, id]).toString('hex'));
+    this.previous.delete(sourceKey(entity, id).toString('hex'));
   }
 
   decide(entity: 'collections' | 'entries' | 'grants', id: unknown, data: unknown,
     target?: { revision: number; current: unknown; blocked: boolean; published?: boolean }) {
-    const key = digest([entity, id]);
+    const key = sourceKey(entity, id);
     const hash = digest(data);
     const previous = this.previous.get(key.toString('hex'));
     this.previous.delete(key.toString('hex'));
@@ -100,13 +108,13 @@ export class Replay {
       (target?.published !== undefined && target.published !== (previous?.outcome !== 'partial')) ||
       (!!previous && !previous.digest.equals(digest(target?.current))));
     const result = report.classify(entity, mode, conflict, !!previous?.digest.equals(hash));
-    if (result !== 'accepted' || mode !== 'apply') return { result, previous };
+    if (result !== 'accepted' || mode !== 'apply') return { result };
     const save = async (cid: string, version: number) => {
       await db.query(`INSERT INTO migration_items(collection_id,entity,source_key,digest,revision,outcome)
         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (source,collection_id,entity,source_key)
         DO UPDATE SET digest=excluded.digest,revision=excluded.revision,outcome=excluded.outcome`,
       [cid, entity, key, hash, version, entity === 'grants' && data === 0 ? 'zero' : 'accepted']);
     };
-    return { result, save, previous };
+    return { result, save };
   }
 }

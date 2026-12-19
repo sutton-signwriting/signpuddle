@@ -636,7 +636,9 @@ without copying email or password columns. Entry attribution retains `usr`.
 Only add `--trust-usr` when the operator has verified that the original
 Entry `usr` attributes in the selected frozen SPML identify historical
 owners. This option writes a separate private `entry_owners` table from
-those attributes. It does not require `--include-users`. Omit it for
+those attributes. A verified name longer than the 200-unit attribution
+limit stays intact in private evidence with public credit unset.
+The option does not require `--include-users`. Omit it for
 unverified or mixed sources. Public attribution and original credit alone
 never establish ownership. Keep the export and its directory private.
 

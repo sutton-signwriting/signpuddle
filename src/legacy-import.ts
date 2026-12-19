@@ -1,4 +1,4 @@
-import { planOwners } from './legacy-owners.js';
+import { planOwners, reportOwners } from './legacy-owners.js';
 import { publishedContent, recordPublication } from './entry-history.js';
 import { importCatalogs } from './legacy-catalogs.js';
 import type { DatabaseSync } from 'node:sqlite';
@@ -6,7 +6,7 @@ import { checkStorage, publishMedia, withdrawal } from './media-publication.js';
 import { Attachments, type Storage } from './legacy-media.js';
 import type { PoolClient, Pool } from 'pg';
 import { AdminError } from './administration.js';
-import { collection, entry, group, positive, readCollection, readGrants, readOwners, type Row } from './legacy-snapshot.js';
+import { collection, entry, group, positive, readCollection, readGrants, orphanOwners, type Row } from './legacy-snapshot.js';
 import { Report, Replay, type Mode, type Run } from './legacy-report.js';
 
 async function importGrants(replay: Replay, cid: string, grants: Row[]) {
@@ -49,8 +49,7 @@ async function importGrants(replay: Replay, cid: string, grants: Row[]) {
   return changed;
 }
 
-async function importEntries(replay: Replay, cid: string, sgn: number, rows: ReturnType<typeof readCollection>,
-  owners: Map<unknown, Row[]>, storage: Storage) {
+async function importEntries(replay: Replay, cid: string, sgn: number, rows: ReturnType<typeof readCollection>, storage: Storage) {
   const { db, report, mode } = replay.run;
   const existing = new Map();
   if (cid) {
@@ -70,6 +69,8 @@ async function importEntries(replay: Replay, cid: string, sgn: number, rows: Ret
     for (const row of rows) existing.set(row.legacy_sid, row);
   }
   let changed = false;
+  let backfilled = false;
+  const { owners } = rows;
   const bySid = group(rows.entries, 'sid');
   for (const sid of owners.keys()) if (bySid.get(sid)?.length !== 1) report.owners.review++;
   for (const sid of existing.keys()) if (!bySid.has(sid)) replay.absent('entries', sid);
@@ -103,16 +104,17 @@ async function importEntries(replay: Replay, cid: string, sgn: number, rows: Ret
       }
       report.terms.source += terms.length;
       report.attachments.source += files.length;
-      const { save: store, result, previous: checkpoint } = replay.decide('entries', row.sid, { data, attachments },
-        before && { revision: before.revision, current: before.current, blocked: !!before.deleted_at });
+      const plan = planOwners(replay, sgn, Number(row.sid), owners.get(row.sid) ?? [], before);
+      const { save: store, result } = replay.decide('entries', row.sid, { data, attachments },
+        before && { revision: before.revision, current: before.current,
+          blocked: !!before.deleted_at || plan === 'conflict' });
       report.terms[result] += terms.length;
       report.attachments[result] += files.length;
-      const saveOwners = planOwners(replay.run, sgn, Number(row.sid), owners.get(row.sid) ?? [],
-        before, checkpoint?.owner_digest, result === 'rejected');
+      const saveOwners = reportOwners(replay, plan, result === 'rejected');
       if (!store) {
         if (saveOwners) {
           await saveOwners(cid, before.id);
-          changed = true;
+          backfilled = true;
         }
         continue;
       }
@@ -137,10 +139,10 @@ async function importEntries(replay: Replay, cid: string, sgn: number, rows: Ret
       await media.discard();
     }
   }
-  return changed;
+  return { changed, backfilled };
 }
 
-async function importCollection(run: Run, sgn: number, grants: Row[], references: Row[], storage: Storage) {
+async function importCollection(run: Run, sgn: number, grants: Row[], storage: Storage) {
   const { db, source, mode, report } = run;
   const apply = mode === 'apply';
   const rows = readCollection(source, sgn);
@@ -158,7 +160,7 @@ async function importCollection(run: Run, sgn: number, grants: Row[], references
     await checkStorage(db, storage.target);
   }
   function rejectChildren() {
-    report.owners.review += group(references, 'sid').size;
+    report.owners.review += rows.owners.size;
     report.invalid('entries', 'parent', rows.entries.length);
     report.invalid('grants', 'parent', grants.length);
     for (const terms of rows.terms.values()) report.invalid('terms', 'parent', terms.length);
@@ -207,23 +209,26 @@ async function importCollection(run: Run, sgn: number, grants: Row[], references
     cid = item.id;
     await save(cid, item.policy_revision);
   }
-  let changed = await importEntries(replay, cid, sgn, rows, group(references, 'sid'), storage) || !!save;
-  if (await importGrants(replay, cid, grants)) changed = true;
+  const entries = await importEntries(replay, cid, sgn, rows, storage);
+  const changed = await importGrants(replay, cid, grants) || entries.changed || !!save;
   report.missing += replay.missing;
   const complete = report.rejected === start && !replay.missing;
   if (!complete && prior?.published) {
-    if (changed) report.rolledBack++;
+    if (changed || entries.backfilled) report.rolledBack++;
     await db.query('ROLLBACK');
     return;
   }
   if (mode === 'reconcile' && prior && !prior.published) report.missing++;
-  if (apply && (changed || (complete && !prior?.published))) {
+  const publish = apply && (changed || (complete && !prior?.published));
+  if (publish) {
     const withdraw = prior?.published && prior.public_level && (!details.public_level || rows.attachments.size);
     if (withdraw) await withdrawal(storage.target, async () => {})(cid, db);
     await db.query(`UPDATE collections SET published=$2,content_revision=content_revision+1,
       media_generation=CASE WHEN $3 THEN gen_random_uuid() ELSE media_generation END WHERE id=$1`, [cid, complete, !!withdraw]);
     await db.query(`UPDATE migration_items SET outcome=$2
       WHERE collection_id=$1 AND entity='collections' AND source='sp20'`, [cid, complete ? 'accepted' : 'partial']);
+  }
+  if (publish || entries.backfilled) {
     const policy = ({ country, region, public_level, registered_level }: typeof details, published: boolean) =>
       ({ country, region, public_level, registered_level, published });
     await db.query(`INSERT INTO audit_events(operator_name,collection_id,action,revision,old_policy,new_policy)
@@ -238,7 +243,6 @@ export async function migrate(pool: Pool, db: PoolClient, source: DatabaseSync, 
   const report = new Report();
   const run = { db, report, mode, source };
   const grants = readGrants(source, selection);
-  const owners = readOwners(source, selection);
   const numbers = new Set<number>();
   if (selection) numbers.add(selection);
   else {
@@ -253,15 +257,14 @@ export async function migrate(pool: Pool, db: PoolClient, source: DatabaseSync, 
   }
   for (const sgn of numbers) {
     const tag = 'sgn' + sgn;
-    const cid = await importCollection(run, sgn, grants.get(tag) ?? [], owners.get(sgn) ?? [], storage);
-    owners.delete(sgn);
+    const cid = await importCollection(run, sgn, grants.get(tag) ?? [], storage);
     if (cid) await publishMedia(pool, storage.target!, cid);
     grants.delete(tag);
     const { rows: [total] } = await db.query(`SELECT count(*)::integer AS n FROM pending_grants g
       JOIN collections c ON c.id=g.collection_id WHERE c.legacy_sgn=$1 AND g.source='sp20' AND disposition='pending'`, [sgn]);
     report.pending += total.n;
   }
-  for (const rows of owners.values()) report.owners.review += group(rows, 'sid').size;
+  if (!selection) report.owners.review += orphanOwners(source, numbers);
   for (const rows of grants.values()) report.invalid('grants', 'orphan', rows.length);
   if (!selection && mode === 'reconcile') {
     const { rows } = await db.query(`SELECT legacy_sgn FROM collections c WHERE EXISTS

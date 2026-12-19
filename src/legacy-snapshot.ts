@@ -106,7 +106,9 @@ export function readCollection(source: DatabaseSync, sgn: number) {
   const entries = read(source, 'entries', 'sid sign signtext text source detail attribution created_at updated_at', scope, sgn);
   const terms = read(source, 'terms', 'sid ordinal term language', scope + ' ORDER BY ordinal', sgn);
   const files = read(source, 'attachments', 'sid attachment filename mime', scope + ' ORDER BY attachment COLLATE BINARY', sgn);
-  return { collections, entries, terms: group(terms, 'sid'), attachments: group(files, 'sid') };
+  const owners = hasOwners(source)
+    ? read(source, 'entry_owners', 'source sid username provenance checkpoint', scope, sgn) : [];
+  return { collections, entries, terms: group(terms, 'sid'), attachments: group(files, 'sid'), owners: group(owners, 'sid') };
 }
 
 export function readCatalogs(source: DatabaseSync) {
@@ -132,8 +134,20 @@ export function readGrants(source: DatabaseSync, selection: number | undefined) 
 }
 
 // Older six-table snapshots carry public credit only.
-export function readOwners(source: DatabaseSync, selection: number | undefined) {
-  if (!source.prepare("SELECT 1 FROM main.sqlite_schema WHERE name='entry_owners'").get()) return new Map<unknown, Row[]>();
-  return group(read(source, 'entry_owners', 'source sgn sid username provenance checkpoint',
-    selection ? "WHERE typeof(sgn)='integer' AND sgn=?" : '', selection), 'sgn');
+function hasOwners(source: DatabaseSync) {
+  return source.prepare("SELECT 1 FROM main.sqlite_schema WHERE name='entry_owners'").get();
+}
+
+// Count orphan groups without retaining the entire snapshot's usernames.
+export function orphanOwners(source: DatabaseSync, collections: Set<number>) {
+  if (!hasOwners(source)) return 0;
+  let count = 0;
+  const groups = source.prepare(`SELECT scope, count(*) AS n FROM (
+    SELECT DISTINCT CASE WHEN typeof(sgn)='integer' AND sgn BETWEEN 1 AND 2147483647 THEN sgn END AS scope,
+      CASE WHEN typeof(sid)='integer' AND sid BETWEEN 1 AND 2147483647 THEN sid END
+    FROM main.entry_owners) GROUP BY scope`);
+  for (const { scope, n } of groups.iterate()) {
+    if (!positive(scope) || !collections.has(scope)) count += Number(n);
+  }
+  return count;
 }

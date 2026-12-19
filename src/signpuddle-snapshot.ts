@@ -99,8 +99,11 @@ function writeEntries(db: DatabaseSync, sgn: number, skip: Skip, trustUsr: boole
     }
     const detail = [fields.get('detail'), fields.get('video')].filter(Boolean).join('\n') || null;
     if (detail && detail.length > limits.detail) return reject('detail_too_long');
+    const usr = owner && historicalName(attributes.usr) ? attributes.usr : undefined;
+    // Never truncate a private identity into another person's public credit.
+    const attribution = usr && usr.length > limits.attribution ? null : attributes.usr || null;
     const row = { sid, sign, signtext, text, source: fields.get('src') ?? null, detail,
-      attribution: attributes.usr || null, created_at: created, updated_at: updated };
+      attribution, created_at: created, updated_at: updated };
     try { entry(row, spoken); }
     catch (error) {
       if (error instanceof InvalidField && error.field !== 'terms') return reject(`invalid_${error.field}`);
@@ -108,9 +111,7 @@ function writeEntries(db: DatabaseSync, sgn: number, skip: Skip, trustUsr: boole
       throw error;
     }
     insert.run(sgn, sid, sign, signtext, text, row.source, detail, row.attribution, created, updated);
-    if (owner && historicalName(attributes.usr)) {
-      owner.run(sgn, sid, attributes.usr, ownerCheckpoint(sgn, sid, 'spml-usr', attributes.usr));
-    }
+    if (owner && usr) owner.run(sgn, sid, usr, ownerCheckpoint(sgn, sid, 'spml-usr', usr));
     for (const item of spoken) term.run(sgn, sid, item.ordinal, item.term, item.language);
   };
 }
@@ -286,7 +287,7 @@ async function run() {
       db.exec('BEGIN;' + schema);
       const trustUsr = !!values['trust-usr'];
       if (trustUsr) db.exec(`CREATE TABLE entry_owners(source TEXT, sgn INTEGER, sid INTEGER,
-        username TEXT, provenance TEXT, checkpoint TEXT)`);
+        username TEXT, provenance TEXT, checkpoint TEXT); CREATE INDEX owner_scope ON entry_owners(sgn,sid)`);
       await writeCollections(db, spml, files, selection, skip, trustUsr);
       await writeMessages(db, spml, select('ui'));
       if (values['include-users']) await writeGrants(db, data, selection);

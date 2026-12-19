@@ -1,5 +1,5 @@
 import type { Row } from './legacy-snapshot.js';
-import { digest, type Run } from './legacy-report.js';
+import { digest, sourceKey, type Replay } from './legacy-report.js';
 
 export function historicalName(value: unknown): value is string {
   return typeof value === 'string' && !!value.trim() && value.length <= 256 && !/[\0\ud800-\udfff]/u.test(value);
@@ -27,47 +27,26 @@ function references(sgn: number, sid: number, rows: Row[]) {
     }
     if (!names.has(username) || provenance === 'spml-usr') names.set(username, provenance);
   }
-  return [...names.keys()].sort().map(username => ({ username, provenance: names.get(username)! }));
+  return Array.from(names, ([username, provenance]) => ({ username, provenance }));
 }
 
-export function planOwners(run: Run, sgn: number, sid: number, rows: Row[], prior: Prior | undefined,
-  checkpoint: Buffer | null | undefined, rejected: boolean) {
-  const { report, db, mode } = run;
+type Plan = 'review' | 'skipped' | 'transferred' | 'conflict' | ((cid: string, id: string) => Promise<void>);
+
+export function planOwners(replay: Replay, sgn: number, sid: number, rows: Row[], prior?: Prior): Plan {
   const refs = references(sgn, sid, rows);
-  const fingerprint = (id: string, owners: Reference[]) => digest(['sp20', sgn, sid, id, owners]);
-  const key = digest(['entries', sid]);
-  if (rejected) {
-    report.owners.review++;
-    return;
-  }
+  const fingerprint = (id: string, owners: Reference[]) => digest(['sp20', sgn, sid, id,
+    owners.map(({ username, provenance }) => [username, provenance]).sort(([a], [b]) => a < b ? -1 : 1)]);
+  const key = sourceKey('entries', sid);
+  const checkpoint = replay.ownerDigest(key);
   if (prior && (checkpoint || prior.owners.length)) {
     const misplaced = prior.owners.some(o => o.sgn !== sgn || o.sid !== sid || o.key !== key.toString('hex'));
-    const stored = prior.owners.map(({ username, provenance }) => ({ username, provenance }))
-      .sort((a, b) => a.username < b.username ? -1 : 1);
-    if (misplaced || !checkpoint?.equals(fingerprint(prior.id, stored)) ||
-        !refs || !checkpoint.equals(fingerprint(prior.id, refs))) {
-      report.owners.review++;
-      report.conflicts++;
-      report.rejected++;
-    } else if (prior.owner_id) report.owners.transferred++;
-    else report.owners.skipped++;
-    return;
+    if (misplaced || !checkpoint?.equals(fingerprint(prior.id, prior.owners)) ||
+        !refs || !checkpoint.equals(fingerprint(prior.id, refs))) return 'conflict';
+    return prior.owner_id ? 'transferred' : 'skipped';
   }
-  if (prior?.owner_id) {
-    report.owners.transferred++;
-    return;
-  }
-  if (!refs?.length) {
-    report.owners.review++;
-    return;
-  }
-  if (mode === 'reconcile') {
-    report.missing++;
-    report.owners.review++;
-    return;
-  }
-  report.owners.accepted++;
-  if (mode !== 'apply') return;
+  if (prior?.owner_id) return 'transferred';
+  if (!refs?.length) return 'review';
+  const { db } = replay.run;
   return async (cid: string, id: string) => {
     await db.query(`INSERT INTO legacy_entry_owners(entry_id,source,sgn,sid,source_key,username,provenance)
       SELECT $1,'sp20',$2,$3,$4,username,provenance FROM jsonb_to_recordset($5) AS r(username text,provenance text)`,
@@ -77,4 +56,16 @@ export function planOwners(run: Run, sgn: number, sid: number, rows: Row[], prio
     [cid, key, fingerprint(id, refs)]);
     if (result.rowCount !== 1) throw Error('Missing Entry checkpoint');
   };
+}
+
+export function reportOwners({ run: { report, mode } }: Replay, plan: Plan, rejected: boolean) {
+  if (rejected || plan === 'conflict') report.owners.review++;
+  else if (typeof plan !== 'function') report.owners[plan]++;
+  else if (mode === 'reconcile') {
+    report.missing++;
+    report.owners.review++;
+  } else {
+    report.owners.accepted++;
+    if (mode === 'apply') return plan;
+  }
 }
