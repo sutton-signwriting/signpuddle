@@ -1,4 +1,5 @@
 {% extends "layout.njk" %}
+{% from "visit.njk" import visitButton with context %}
 {% from "tool-links.njk" import toolAnchor with context %}
 {% block title %}{{ terms[0].term or t.entry }}{% endblock %}
 {% block content %}
@@ -39,6 +40,7 @@
         {% if entry.level >= levels.edit %}<a href="{{ links.edit(cid, entry.id) }}">{{ t.editEntry }}</a>{% endif %}
         {% if entry.level >= levels.manage %}<a href="{{ links.delete(cid, entry.id) }}">{{ t.deleteEntry }}</a>{% endif %}
       </nav>
+      {{ visitButton(entry) }}
       <dl>
         <dt>{{ t.language }}</dt><dd><bdi>{{ entry.language }}</bdi></dd>
         {% if termLanguages.length %}

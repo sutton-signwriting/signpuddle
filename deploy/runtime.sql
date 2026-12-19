@@ -19,6 +19,7 @@ REVOKE ALL ON ALL TABLES IN SCHEMA public FROM :"web", :"worker", :"activity";
 
 GRANT SELECT ON public_collections, public_entries, public_terms, public_signs, public_symbols,
   public_media, public_exports, legacy_ui, legacy_entry_keys, subdivisions, active_signs, active_symbols TO :"web";
+GRANT SELECT, INSERT, DELETE, UPDATE (entries) ON visit_bookmarks TO :"web";
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO :"web";
 GRANT INSERT, UPDATE (locale) ON principals TO :"web";
 GRANT INSERT, DELETE, UPDATE (recent_auth_time, additional_sids, last_activity, first_activity,

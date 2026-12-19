@@ -93,7 +93,7 @@ export function signQuery(params: Record<string, unknown>) {
   };
 }
 
-function candidates(pattern: Pattern, values: string[]) {
+function candidates(pattern: Pattern, values: unknown[]) {
   const bind = (value: string) => '$' + values.push(value);
   const choices = pattern.alternatives.map(item => {
     const base = bind(item.slice(1, 4));
@@ -120,7 +120,7 @@ export async function searchSigns(db: Pool, cid: string, search: ReturnType<type
     if (!collection) return;
     const matches = new Map<string, Position[]>();
     if (search.pattern) {
-      const values = [cid];
+      const values: unknown[] = [cid];
       const { tests } = search.pattern;
       const predicate = search.pattern.exact
         ? 'fsw=$' + values.push(search.pattern.exact)
@@ -129,12 +129,13 @@ export async function searchSigns(db: Pool, cid: string, search: ReturnType<type
           WHERE (o.entry_id,o.field,o.position)=(s.entry_id,s.field,s.position)
             AND ${candidates(search.pattern, values)}
         )`;
+      const saved = search.savedIds ? `AND entry_id=ANY($${values.push(search.savedIds)}::uuid[])` : '';
       const topic = search.topic ? `AND entry_id IN (
         SELECT id FROM ${scope}_entries WHERE collection_id=$1 AND topic=$${values.push(search.topic)}
       )` : '';
       const { rows } = await client.query<Candidate>(`
         SELECT entry_id, field, position, fsw FROM ${scope}_signs s
-        WHERE collection_id=$1 ${topic} AND ${predicate}
+        WHERE collection_id=$1 ${topic} ${saved} AND ${predicate}
         ORDER BY entry_id, field, position LIMIT ${limit + 1}`, values);
       if (rows.length > limit) throw new BroadSearch();
       const deadline = performance.now() + 150;

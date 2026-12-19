@@ -3,7 +3,7 @@ import { frequencyPage, type Frequency } from './frequency.js';
 import { type SearchQuery, type SearchItem, searchItems, pageSize } from './search-db.js';
 import { selectedTermKey, termPriority, topicChoices, type Sort } from './collections.js';
 
-export type SearchOptions = { frequency: Frequency; topic?: string; sort: Sort; spoken?: string };
+export type SearchOptions = { savedIds?: string[]; frequency: Frequency; topic?: string; sort: Sort; spoken?: string };
 
 export function searchRank(sort: Sort, languages: string, featured: string) {
   if (sort === 'featured') return featured;

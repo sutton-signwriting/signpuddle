@@ -1,3 +1,4 @@
+import { changeVisit, readVisit } from './visit.js';
 import { legacyLocale } from './bookmarks.js';
 import { attachments } from './media.js';
 import { columnControls, columnOptions, fitsImage, styleOptions } from './display.js';
@@ -10,7 +11,7 @@ import { searchWords } from './word-search.js';
 import { levels } from './policy.js';
 import {
   tools, toolPage, toolLink, signText, browseLanguage, browsePage, supportedLocale, localized, switchLocale,
-  layouts, splitContext, splitPath, missingPageQuery, signInLink, searchPage, searchForm, newEntryForm, pageContext,
+  layouts, afterRemoval, splitContext, splitPath, missingPageQuery, signInLink, searchPage, searchForm, newEntryForm, pageContext,
 } from './browse-paths.js';
 import type { Challenge } from './auth.js';
 import { AuthorizationRequired, type SessionStore } from './session-store.js';
@@ -38,7 +39,7 @@ async function entryPage(
   return templates.render('entry.njk', { ...context, entry, result, image: image?.toString('base64') });
 }
 
-export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge, media = false) {
+export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge, media = false, origin?: string) {
   const routes = Router();
   async function downloads(cid?: string) {
     if (!media || !cid) return;
@@ -49,7 +50,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
   const show: RequestHandler = async (req, res, next) => {
     const prefix = supportedLocale(req.params.locale);
     if (req.params.locale && !prefix) return next();
-    res.set('Cache-Control', sessions ? 'private, no-store' : 'no-store');
+    res.set('Cache-Control', 'private, no-store');
     res.set('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     const cid = req.params.cid as string | undefined;
     const eid = req.params.eid as string | undefined;
@@ -114,14 +115,14 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     }
     const root = localized(locale, browse.root);
     function modeLink(type: 'word' | 'sign' | 'symbol' | 'query') {
-      if (type === 'word') return searchForm(root, type);
+      if (type === 'word') return searchForm(root, type) + (browse.saved ? '?list=saved' : '');
       const { layout, spoken, topic, sort } = browse;
-      return searchPage(cid!, { type, layout, spoken, topic, sort }, locale).path();
+      return searchPage(cid!, { type, layout, spoken, topic, sort, list: browse.saved ? 'saved' : undefined }, locale).path();
     }
     function searchError(message: string) {
       res.status(422).send(templates.render('search.njk', {
         ...context, modeLink, root, search, message, layout: browse.layout, spoken: browse.spoken,
-        topic: browse.topic, sort: browse.sort,
+        topic: browse.topic, sort: browse.sort, saved: browse.saved,
       }));
     }
     const { switch: languageSwitch, ...options } = req.query;
@@ -159,11 +160,15 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       const names = new Intl.DisplayNames(locale, { type: 'language' });
       const { tags = new Set<string>(), preferred } = detail ?? {};
       const params = { spoken: browse.spoken, layout: browse.layout, sort: browse.sort };
-      const clearTopic = search
-        ? searchPage(cid!, { ...params, ...search.criteria }, locale).path()
-        : localized(locale, browsePage({ cid, params }).path());
+      const criteria = { ...params, ...search?.criteria };
+      function filterLink(saved: boolean, topic?: string) {
+        const options = { ...criteria, list: saved ? 'saved' : undefined, topic };
+        return search ? searchPage(cid!, options, locale).path()
+          : localized(locale, browsePage({ cid, params: options }).path());
+      }
       return {
-        ...params, preferred, topic: browse.topic, sorts, clearTopic: browse.topic && clearTopic,
+        ...params, preferred, topic: browse.topic, sorts, clearTopic: browse.topic && filterLink(browse.saved),
+        saved: browse.saved, allLink: filterLink(false, browse.topic), savedLink: filterLink(true, browse.topic),
         unavailableLanguage: preferred && !tags.has(preferred) ? names.of(preferred) : null,
         languages: Array.from(tags, tag => ({ tag, label: names.of(tag) })),
       };
@@ -195,6 +200,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     };
     let result;
     let collectionDownloads;
+    let bookmark;
     try {
       if (cid && pageTool) {
         const { tool, entryParam } = pageTool;
@@ -263,10 +269,13 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         }));
         return;
       }
+      const visit = cid && !principal?.id ? await readVisit(db, res) : undefined;
+      const savedIds = browse.saved ? visit?.entries ?? [] : undefined;
       if (cid && search) {
-        const result = search.type === 'word'
-          ? await searchWords(db, cid, search, page, locale, principal?.id)
-          : await searchSigns(db, cid, search, page, locale, principal?.id);
+        const query = { ...search, savedIds };
+        const result = query.type === 'word'
+          ? await searchWords(db, cid, query, page, locale, principal?.id)
+          : await searchSigns(db, cid, query, page, locale, principal?.id);
         if (!result) return missing();
         const selected = result.items?.find(row => row.id === browse.selection);
         if (browse.selection && !selected) return missing(t.noEntry);
@@ -288,6 +297,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         });
         res.send(templates.render('search.njk', {
           ...reading(cards ?? [], links), cards, ...filters,
+          bookmark: cards?.length ? await visit?.forms(links.path()) : undefined,
           ...context, modeLink, search: links, result, root, entryUrl, signIn: signInFor(links.path()), switches: switches(links.path()),
           firstPage: links.path(1),
           previous: page > 1 && result.total ? links.path(page - 1) : null,
@@ -303,22 +313,25 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
           const tag = termLanguage(language);
           return { term, tag, label: tag && names.of(tag) };
         });
+        const unselected = split && !visit?.entries.includes(entry.id) && afterRemoval(split.back, entry.id);
         const { drafts, result: previewResult } = notation(entry, req.method === 'POST' ? req.body ?? {} : undefined);
         res.status(previewResult?.invalid ? 422 : 200).send(await entryPage(entry, previewResult, {
           csrf: sessions?.csrfToken(req), media: media && await attachments(db, cid, eid, principal?.id),
           termLanguages: [...new Set(terms.map(item => item.label).filter(Boolean))],
-          ...context, drafts, terms, cid, levels, signIn, root, destination: entryUrl(eid), switches: switches(),
-          back: split && localized(locale, split.back) + '#' + (split.hit ?? 'card') + '-' + entry.id, hit: split?.hit,
+          ...context, drafts, terms, cid, levels, signIn, root, entryUrl, bookmark: await visit?.forms(destination),
+          destination: entryUrl(eid), switches: switches(),
+          back: unselected ? localized(locale, unselected) : split && localized(locale, split.back) + '#' + (split.hit ?? 'card') + '-' + entry.id, hit: split?.hit,
         }));
         return;
       }
-      result = cid ? await findCollection(db, cid, browse, locale, principal?.id) : await listCollections(db, filters, page, principal?.id);
+      result = cid ? await findCollection(db, cid, { ...browse, savedIds }, locale, principal?.id) : await listCollections(db, filters, page, principal?.id);
       if (cid && !result.items.length) return missing();
       if (browse.selection && !('total' in result)) {
         const current = result.items[0].selected_page;
         if (!current) return missing(t.noEntry);
         if (current !== page) return res.redirect(localized(locale, browse.path(current, browse.selection)));
       }
+      if (!('total' in result) && result.items[0].entries.length) bookmark = await visit?.forms(destination);
       collectionDownloads = cid && await downloads(result.items[0]?.id);
     } catch (error) {
       if (translating && error instanceof AdminError) {
@@ -355,7 +368,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       })),
     }));
     res.send(templates.render('browse.njk', {
-      modeLink, search: cid && searchPage(cid, {}),
+      bookmark, modeLink, search: cid && searchPage(cid, {}),
       ...context,
       signIn, switches: switches(),
       choices: detail?.choices.map(choice => ({
@@ -382,6 +395,32 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
   routes.get(['/collections/:cid/search', '/:locale/collections/:cid/search'], throttle(), markSearch, show);
   routes.get(['/', '/collections/:cid', '/:locale/', '/:locale/collections/:cid', entryPath, '/:locale' + entryPath], show);
   const parse = urlencoded({ extended: false, limit: '32kb' });
+  routes.post('/:locale' + entryPath + '/bookmark', (req, res, next) => {
+    res.set('Cache-Control', 'private, no-store');
+    res.set('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+    next();
+  }, throttle(), parse, async (req, res) => {
+    const locale = supportedLocale(req.params.locale) ?? 'en';
+    const context = uiContext(locale);
+    const { t } = context;
+    function failed(status: number, message: string) {
+      res.status(status).send(templates.render('error.njk', { ...context, message }));
+    }
+    if (res.locals.throttled) return failed(429, t.tooManyRequests);
+    if (req.get('origin') !== (origin ?? req.protocol + '://' + req.get('host')) ||
+        (await sessions?.use(req, 'background'))?.id) return failed(403, t.visitExpired);
+    const { cid, eid } = req.params;
+    if (typeof cid !== 'string' || typeof eid !== 'string') return failed(404, t.noEntry);
+    const result = await changeVisit(db, req, cid, eid);
+    if (typeof result === 'number') {
+      return failed(result, result === 404 ? t.noEntry : result === 409 ? t.visitFull : t.visitExpired);
+    }
+    const removed = result.change === 'remove' && afterRemoval(result.path, eid);
+    if (removed) {
+      return res.redirect(303, removed + '#visit-removed');
+    }
+    res.redirect(303, result.path + '#bookmark-' + eid);
+  });
   // Pure conversion reads no Collection or session state. A late Accept
   // can still reach the original writer's single-use recovery binding.
   routes.post('/validate-fsw', rateLimit({ limit: 120, windowMs: 60_000 }), (req, res) => {

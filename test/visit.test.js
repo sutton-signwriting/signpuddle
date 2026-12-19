@@ -1,0 +1,341 @@
+import { chromium } from 'playwright';
+import assert from 'node:assert/strict';
+import { before, test } from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { Client, Pool } from 'pg';
+import express from 'express';
+import { startDatabase } from '../support/service.js';
+import { grantWebAccess, httpsFixture, login } from '../support/login.js';
+import { createApp } from '../dist/app.js';
+
+let owner, origin, db;
+const collection = '/en/collections/00000000-0000-4000-8000-000000000001';
+const id = '10000000-0000-4000-8000-000000000001';
+const entry = collection + '/entries/' + id;
+const saved = collection + '?list=saved';
+const get = (path, cookie = '') => fetch(origin + path, { headers: { cookie } });
+
+before(async t => {
+  t.after(() => owner?.end());
+  t.after(() => db?.end());
+  const { ownerUrl, webUrl } = await startDatabase(t);
+  execFileSync(process.execPath, ['dist/migrate.js'], { env: { DATABASE_URL: ownerUrl } });
+  owner = new Client({ connectionString: ownerUrl });
+  await owner.connect();
+  await owner.query(await readFile('db/demo.sql', 'utf8'));
+  await grantWebAccess(owner);
+  db = new Pool({ connectionString: webUrl });
+  const listen = await httpsFixture(t);
+  const issuer = await login(listen, '127.0.0.2');
+  const app = express();
+  origin = await listen('127.0.0.1', app);
+  app.use(createApp(db, {
+    SIGNPUDDLE_ORIGIN: origin, OIDC_ISSUER: issuer.issuer, OIDC_SITE: 'synthetic.test',
+    OIDC_CLIENT_ID: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-secret',
+  }));
+});
+
+test('a visitor starts with an empty Saved list and can return to All', async () => {
+  const page = await get(saved);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /Entries \(0\)/);
+  assert.match(html, /No saved Entries/);
+  assert.ok(html.includes('href="' + collection + '">All'));
+  assert.doesNotMatch(html, /Flower/);
+});
+
+async function bookmark(path, cookie, target = entry) {
+  const page = await get(path, cookie);
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get('cache-control'), 'private, no-store');
+  const header = page.headers.get('set-cookie');
+  if (header) {
+    assert.match(header, /^__Host-signpuddle-visit=[\w-]{43}; Path=\/; HttpOnly; Secure; SameSite=Lax$/);
+    cookie = header.split(';')[0];
+  }
+  const action = target + '/bookmark';
+  const html = await page.text();
+  const form = html.split('<form ').find(text => text.includes('action="' + action + '"'));
+  assert.ok(form, 'Expected a visit bookmark form for ' + target);
+  const values = Object.fromEntries(Array.from(form.split('</form>')[0].matchAll(/name="(\w+)" value="([^"]*)"/g),
+    ([, name, value]) => [name, value.replaceAll('&amp;', '&')]));
+  return { action, values, cookie, html };
+}
+
+function submit({ action, values, cookie, ip = '192.0.2.50' }, source = origin) {
+  return fetch(origin + action, {
+    method: 'POST', redirect: 'manual', body: new URLSearchParams(values), headers: { origin: source, cookie, 'x-forwarded-for': ip },
+  });
+}
+
+test('duplicate adds from Cards save once for this browser and Split can remove', async () => {
+  const add = await bookmark(collection);
+  assert.match(add.html, /Save for this visit/);
+  const { cookie } = add;
+  for (const response of await Promise.all([submit(add), submit(add)])) {
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+    assert.equal(response.headers.get('location'), collection + '#bookmark-' + id);
+  }
+  const list = await (await get(saved, cookie)).text();
+  assert.match(list, /Entries \(1\)/);
+  assert.match(list, /Flower/);
+  assert.doesNotMatch(await (await get(saved)).text(), /Flower/);
+  const remove = await bookmark(entry + '?from=browse&list=saved', cookie);
+  assert.match(remove.html, /Remove from this visit/);
+  assert.ok(remove.html.includes('rel="bookmark" href="' + entry + '"'));
+  assert.equal((await submit(remove)).status, 303);
+  assert.doesNotMatch(await (await get(saved, cookie)).text(), /Flower/);
+});
+
+async function roses(t, count) {
+  const { rows } = await owner.query(`WITH added AS (
+    INSERT INTO entries(collection_id,topic,sign)
+    SELECT $1,'Garden','M520x520S10000490x490' FROM generate_series(1,$2) RETURNING id
+  ) INSERT INTO terms(entry_id,ordinal,term,language)
+    SELECT id,1,'Rose ' || lpad(row_number() OVER ()::text,3,'0'),'en' FROM added RETURNING entry_id`,
+  [collection.split('/').pop(), count]);
+  const ids = rows.map(row => row.entry_id);
+  t.after(() => owner.query('DELETE FROM entries WHERE id=ANY($1)', [ids]));
+  return ids.map(value => collection + '/entries/' + value);
+}
+
+test('Saved precedes paging, search ranking, sign matching and frequency counts', async t => {
+  const items = await roses(t, 15);
+  let cookie;
+  for (const path of items.slice(1, 14)) {
+    const add = await bookmark(path, cookie, path);
+    cookie = add.cookie;
+    assert.equal((await submit(add)).status, 303);
+  }
+  const options = 'spoken=en&topic=Garden&sort=asc&list=saved&page=2&layout=columns';
+  for (const prefix of ['?', '/search?q=Rose&mode=prefix&', '/search?type=symbol&q=100&']) {
+    const path = collection + prefix + options;
+    const page = await bookmark(path, cookie, items[13]);
+    assert.match(page.html, /Entries \(13\)/);
+    assert.match(page.html, /Rose 014/);
+    assert.doesNotMatch(page.html, /Rose 00|Rose 01[235]/);
+    assert.equal(page.values.path, path);
+  }
+  const frequency = await get(collection + '/search?q=Rose&mode=prefix&list=saved&frequency=base', cookie);
+  assert.match(await frequency.text(), /S100<\/a><\/td><td>13<\/td><td>13</);
+  for (const query of ['?list=mine', '?list=saved&list=saved', '/search?q=Rose&list=other']) {
+    assert.equal((await get(collection + query, cookie)).status, 422);
+  }
+});
+
+test('canceling sign-in returns once to Split and keeps the browser bookmarks separate from an account', async () => {
+  const add = await bookmark(entry);
+  const { cookie } = add;
+  assert.equal((await submit(add)).status, 303);
+  const path = entry + '?from=browse&list=saved&layout=reader';
+  async function authorize() {
+    const start = await fetch(origin + '/auth/sign-in?returnTo=' + encodeURIComponent(path), {
+      headers: { cookie }, redirect: 'manual',
+    });
+    const url = start.headers.get('location');
+    assert.doesNotMatch(url, /saved|bookmark|entries|returnTo/);
+    const redirect = await fetch(url, { redirect: 'manual' });
+    const callback = new URL(redirect.headers.get('location'));
+    const binding = cookie + '; ' + start.headers.get('set-cookie').split(';')[0];
+    return {
+      callback,
+      finish: (extra = '') => fetch(callback, { redirect: 'manual', headers: { cookie: binding + extra } }),
+    };
+  }
+  const flow = await authorize();
+  flow.callback.searchParams.delete('code');
+  flow.callback.searchParams.set('error', 'access_denied');
+  const cancel = await flow.finish();
+  assert.equal(cancel.status, 303);
+  assert.equal(cancel.headers.get('location'), path);
+  assert.doesNotMatch(cancel.headers.get('set-cookie'), /signpuddle=|signpuddle-visit/);
+  assert.equal((await flow.finish()).status, 400);
+  assert.match(await (await get(path, cookie)).text(), /Remove from this visit/);
+  assert.match(await (await get(saved, cookie)).text(), /Flower/);
+
+  const success = await (await authorize()).finish();
+  const session = success.headers.getSetCookie().find(item => item.startsWith('__Host-signpuddle=')).split(';')[0];
+  const both = cookie + '; ' + session;
+  assert.equal((await get('/auth/session', both)).status, 200);
+  assert.doesNotMatch(await (await get(path, both)).text(), /Remove from this visit|Save for this visit/);
+  assert.doesNotMatch(await (await get(saved, both)).text(), /Flower/);
+  const remove = await bookmark(entry, cookie);
+  assert.equal((await submit({ ...remove, cookie: both })).status, 403);
+  const swapped = await authorize();
+  swapped.callback.searchParams.delete('code');
+  swapped.callback.searchParams.set('error', 'access_denied');
+  assert.equal((await swapped.finish('; ' + session)).status, 403);
+  assert.equal((await swapped.finish()).status, 400);
+  assert.match(await (await get(saved, cookie)).text(), /Flower/);
+});
+
+test('cross-origin, substituted, malformed and expired forms cannot change either visit', async () => {
+  const first = await bookmark(collection);
+  const second = await bookmark(entry);
+  assert.notEqual(first.cookie, second.cookie);
+  const { values, cookie } = first;
+  for (const [form, source] of [
+    [first, 'https://elsewhere.example'], [first, 'null'], [{ ...first, cookie: '' }],
+    [{ ...first, cookie: second.cookie }], [{ ...first, values: { ...values, change: 'remove' } }],
+    [{ ...first, values: { ...values, csrf: 'wrong' } }],
+    [{ ...first, values: { ...values, path: 'https://elsewhere.example' } }],
+    [{ ...first, action: first.action.replace('000001/bookmark', '000002/bookmark') }],
+    [{ ...first, values: [...Object.entries(values), ['change', 'remove']] }],
+  ]) {
+    const response = await submit(form, source);
+    assert.equal(response.status, 403);
+    assert.equal(response.headers.get('location'), null);
+    assert.doesNotMatch(await response.text(), /Flower|elsewhere|10000000-0000/);
+  }
+  for (const browser of [first, second]) assert.match(await (await get(saved, browser.cookie)).text(), /Entries \(0\)/);
+  assert.equal((await submit(first)).status, 303);
+  const remove = await bookmark(entry, cookie);
+  assert.equal((await submit({ ...remove, cookie: second.cookie })).status, 403);
+  assert.match(await (await get(saved, cookie)).text(), /Flower/);
+  await owner.query("UPDATE visit_bookmarks SET expires_at=now() - interval '1 second'");
+  assert.equal((await submit(first)).status, 403);
+  assert.doesNotMatch(await (await get(saved, cookie)).text(), /Flower/);
+  const fresh = await bookmark(collection, cookie);
+  assert.notEqual(fresh.cookie, cookie);
+  assert.equal((await submit({ ...first, cookie: fresh.cookie })).status, 403);
+  assert.match(await (await get(saved, fresh.cookie)).text(), /Entries \(0\)/);
+});
+
+test('withdrawal hides saved Entries from lists, search, previews and stale forms', async t => {
+  const [target] = await roses(t, 1);
+  const add = await bookmark(target, undefined, target);
+  const { cookie } = add;
+  assert.equal((await submit(add)).status, 303);
+  const remove = await bookmark(target, cookie, target);
+  const eid = target.split('/').pop();
+  const preview = saved + '&layout=reader&selected=' + eid;
+  assert.match(await (await get(preview, cookie)).text(), /Rose 001/);
+  for (const [hide, restore] of [
+    ['UPDATE entries SET deleted_at=now() WHERE topic=\'Garden\'', 'UPDATE entries SET deleted_at=NULL'],
+    ['UPDATE collections SET public_level=0 WHERE legacy_sgn=42', 'UPDATE collections SET public_level=1 WHERE legacy_sgn=42'],
+    ['UPDATE collections SET archived_at=now() WHERE legacy_sgn=42', 'UPDATE collections SET archived_at=NULL WHERE legacy_sgn=42'],
+  ]) {
+    await owner.query(hide);
+    try {
+      for (const path of [saved, collection + '/search?q=Rose&mode=prefix&list=saved', preview, target]) {
+        const page = await get(path, cookie);
+        const html = await page.text();
+        if (page.status === 200) assert.match(html, /Entries \(0\)/);
+        else assert.equal(page.status, 404);
+        assert.ok(!html.includes(eid));
+        assert.doesNotMatch(html, /Rose 001/);
+      }
+      for (const form of [add, remove]) {
+        const denied = await submit(form);
+        assert.equal(denied.status, 404);
+        assert.doesNotMatch(await denied.text(), /Rose 001/);
+      }
+    } finally {
+      await owner.query(restore);
+    }
+    assert.match(await (await get(saved, cookie)).text(), /Rose 001/);
+  }
+});
+
+test('keyboard and touch keep Saved private through localized search, Split, Back and removal', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const other = await browser.newPage({ ignoreHTTPSErrors: true });
+  let address = 10;
+  for (const javaScriptEnabled of [false, true]) {
+    for (const [locale, save, remove, list, empty, expired] of [
+      ['en', 'Save for this visit', 'Remove from this visit', 'Saved', 'No saved Entries', 'expired'],
+      ['pt-BR', 'Salvar nesta visita', 'Remover desta visita', 'Salvas', 'Nenhuma entrada salva', 'expirou'],
+      ['ar', 'حفظ لهذه الزيارة', 'إزالة من هذه الزيارة', 'المحفوظة', 'لا توجد مداخل محفوظة', 'انتهت'],
+    ]) {
+      const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true, hasTouch: true });
+      await page.setExtraHTTPHeaders({ 'x-forwarded-for': '192.0.2.' + address++ });
+      page.setDefaultTimeout(4000);
+      const root = origin + collection.replace('/en/', '/' + locale + '/');
+      const button = name => page.getByRole('button', { name, exact: true });
+      const fits = async () => {
+        assert.equal(await page.locator('html').getAttribute('dir'), locale === 'ar' ? 'rtl' : 'ltr');
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      };
+      for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+        await page.setViewportSize({ width, height });
+        const path = root + '/search?q=Flo&mode=prefix&spoken=pt&sort=desc&layout=columns';
+        assert.equal((await page.goto(path)).status(), 200);
+        await fits();
+        const add = button(save);
+        assert.ok(await add.evaluate(el => el.offsetHeight >= 44 && el.scrollWidth <= el.clientWidth));
+        await add.press('Enter');
+        await button(remove).waitFor();
+        assert.ok(await button(remove).evaluate(el => el === document.activeElement));
+        assert.equal(page.url().split('#')[0], path);
+        await page.getByRole('link', { name: list, exact: true }).tap();
+        const url = path.replace('&layout', '&list=saved&layout');
+        await page.waitForURL(url);
+        assert.equal(page.url(), url);
+        await fits();
+        await other.goto(url);
+        assert.equal(await other.getByRole('listitem').count(), 0);
+        await page.getByRole('link', { name: /Flower/ }).click();
+        const share = await page.locator('[rel=bookmark]').getAttribute('href');
+        assert.equal(origin + share, root + '/entries/' + id);
+        await page.goBack();
+        assert.equal(page.url(), url);
+        await page.getByRole('link', { name: /Flower/ }).click();
+        await button(remove).press('Enter');
+        await button(save).waitFor();
+        await fits();
+        await page.locator('[rel=up]').click();
+        assert.equal(page.url().split('#')[0], url);
+        const status = page.getByRole('status');
+        assert.ok((await status.innerText()).includes(empty));
+        assert.ok(await status.evaluate(el => el === document.activeElement));
+        await fits();
+      }
+      await page.goto(root);
+      await page.context().clearCookies();
+      await button(save).click();
+      const error = page.getByRole('heading', { level: 1 });
+      assert.ok((await error.innerText()).includes(expired));
+      assert.ok(await error.evaluate(el => el === document.activeElement));
+      await fits();
+      await page.context().close();
+    }
+  }
+});
+
+test('a concurrent last slot cannot exceed 100 bookmarks or evict earlier choices', async t => {
+  const paths = await roses(t, 101);
+  let cookie;
+  const forms = [];
+  for (const [index, path] of paths.entries()) {
+    const form = await bookmark(path, cookie, path);
+    cookie = form.cookie;
+    form.ip = '192.0.2.' + (index < 60 ? 80 : 81);
+    if (index < 99) assert.equal((await submit(form)).status, 303);
+    else forms.push(form);
+  }
+  const responses = await Promise.all(forms.map(form => submit(form)));
+  assert.deepEqual(responses.map(response => response.status).sort(), [303, 409]);
+  assert.match(await responses.find(response => response.status === 409).text(), /100 bookmarks/);
+  assert.match(await (await get(saved, cookie)).text(), /Entries \(100\)/);
+  assert.match((await bookmark(paths[0], cookie, paths[0])).html, /Remove from this visit/);
+  const last = await (await get(saved + '&sort=asc&page=9', cookie)).text();
+  assert.ok(last.includes('Rose 100') !== last.includes('Rose 101'));
+});
+
+test('removing a selected Reader result keeps the filters and announces removal', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false, viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(3000);
+  await page.goto(origin + entry);
+  await page.getByRole('button', { name: 'Save for this visit' }).click();
+  await page.goto(origin + saved + '&selected=' + id + '&layout=reader#preview');
+  await page.getByRole('button', { name: 'Remove from this visit' }).press('Enter');
+  await page.waitForURL(origin + saved + '&layout=reader#visit-removed');
+  assert.equal(await page.locator(':focus').innerText(), 'Bookmark removed.');
+  assert.match(await page.locator('main').innerText(), /No saved Entries/);
+});

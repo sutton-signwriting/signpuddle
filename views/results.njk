@@ -1,3 +1,4 @@
+{% from "visit.njk" import visitButton with context %}
 {% macro terms(row) -%}
   {% for term in row.terms -%}
     {% if not loop.first %} · {% endif %}<bdi{% if term.tag %} lang="{{ term.tag }}"{% endif %}>{{ term.term }}</bdi>
@@ -8,6 +9,7 @@
     {% if row[field] %}<img class="{{ field }}" loading="lazy" src="{{ entryUrl(row.id) }}/{{ field }}.svg" alt="{{ t[field] }} · {{ row[field] }}">{% endif %}
   {% endfor %}
 {% endmacro %}
+{% if saved %}<p id="visit-removed" tabindex="-1" role="status">{{ t.visitRemoved }}</p>{% endif %}
 <nav id="results" class="layouts" aria-label="{{ t.readingLayout }}">
   {% for option in layouts %}
   <a href="{{ option.href }}"{% if layout == option.name %} aria-current="page"{% endif %}>{{ t[option.name] }}</a>
@@ -28,6 +30,7 @@
         <a id="{{ anchor }}-{{ row.id }}" href="{{ openEntry(row.id, anchor) }}"{% if row.id == selection and search.hit == anchor %} autofocus{% endif %}>{{ t[hit.field] }} {{ hit.position }}</a>
       {% endfor %}</div>
       {% endif %}
+      {{ visitButton(row) }}
       <a href="{{ select(row.id) }}"{% if row.id == selection or row.id == preview.id %} aria-current="true"{% if selection and not search.hit %} autofocus{% endif %}{% endif %}>{{ t.selectEntry }}</a>
     </li>
     {% endfor %}
@@ -38,6 +41,7 @@
     <h3>{{ terms(preview) }}</h3>
     <div class="surface" dir="ltr" tabindex="0" role="region" aria-label="{{ t.preview }}">{{ picture(preview) }}</div>
     <a class="primary" id="read-{{ preview.id }}" href="{{ openEntry(preview.id, search.hit) }}">{{ t.openEntry }}</a>
+    {{ visitButton(preview, true) }}
   </aside>
   {% endif %}
 </div>

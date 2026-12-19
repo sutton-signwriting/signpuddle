@@ -218,8 +218,8 @@ dialog [role=alert] { color: #912f20; }
   .split { grid-template-columns: minmax(0, 1fr); }
 }
 
-nav.layouts { gap: .25rem; margin-top: 1rem; padding: .25rem; border: 0; background: #f3f2fd; border-radius: .85rem; }
-.layouts a, .results aside a {
+nav:is(.layouts, .lists) { gap: .25rem; margin-top: 1rem; padding: .25rem; border: 0; background: #f3f2fd; border-radius: .85rem; }
+:is(.layouts, .lists) a, .results aside a {
   display: inline-block;
   box-sizing: border-box;
   min-height: 44px;
@@ -228,8 +228,8 @@ nav.layouts { gap: .25rem; margin-top: 1rem; padding: .25rem; border: 0; backgro
   text-align: center;
   font-weight: 800;
 }
-.layouts a { flex: 1; text-decoration: none; }
-.layouts a[aria-current], .results aside .primary { color: white; background: var(--accent); }
+:is(.layouts, .lists) a { flex: 1; text-decoration: none; }
+:is(.layouts, .lists) a[aria-current], .results aside .primary { color: white; background: var(--accent); }
 .results .cards li:has([aria-current]) { outline: 2px solid var(--accent); }
 .results .cards [aria-current] { background: #e2dcff; color: var(--ink); }
 .results li > div a { padding-inline: .5rem; }
@@ -246,7 +246,7 @@ nav.layouts { gap: .25rem; margin-top: 1rem; padding: .25rem; border: 0; backgro
 .columns .picture { flex-direction: column; min-height: 6rem; max-height: 60vh; overflow: auto; justify-content: start; }
 .columns .picture img { flex: none; max-height: none; max-width: none; align-self: start; margin-inline: auto; }
 @media (max-width: 40rem) {
-  .layouts a { padding-inline: .35rem; }
+  :is(.layouts, .lists) a { padding-inline: .35rem; }
   .reader { display: block; }
   .reader .cards { max-height: none; }
   .reader aside:not(:target), .reader:has(aside:target) .cards { display: none; }
@@ -335,3 +335,16 @@ main:has(> .access-title) { max-width: 34rem; margin: clamp(1rem, 6vh, 4rem) aut
 @media (max-width: 40rem) {
   .session-actions > *, .session-actions button, .access-title ~ form button { width: 100%; text-align: center; }
 }
+
+.bookmark { justify-content: center; padding: .5rem; }
+.bookmark button {
+  min-height: 44px;
+  padding-inline: .75rem;
+  background: white;
+  color: var(--accent);
+  font-weight: 700;
+  border-color: var(--accent);
+}
+.bookmark button[value=remove] { background: #f3f2fd; }
+.meaning .bookmark { justify-content: start; padding-inline: 0; }
+#visit-removed:not(:target) { display: none; }

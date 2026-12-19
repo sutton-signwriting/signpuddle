@@ -92,8 +92,8 @@ test('a browser without JavaScript returns to its Collection and Login locale ap
   assert.equal(await page.locator('html').getAttribute('lang'), 'ar');
   assert.match(await page.locator('article').innerText(), /Jardim/);
   const cookies = await page.context().cookies(origin);
-  assert.equal(cookies.length, 1);
-  const [session] = cookies;
+  assert.deepEqual(cookies.map(c => c.name).sort(), ['__Host-signpuddle', '__Host-signpuddle-visit']);
+  const session = cookies.find(c => c.name === '__Host-signpuddle');
   assert.ok(session.name.startsWith('__Host-') && session.secure && session.httpOnly);
   assert.equal(session.sameSite, 'Lax');
   assert.equal(session.path, '/');
@@ -113,7 +113,7 @@ test('a browser without JavaScript returns to its Collection and Login locale ap
   await page.getByRole('button', { name: 'Sair' }).click();
   assert.equal(new URL((await logout).url()).searchParams.get('ui_locales'), 'pt-BR');
   await page.waitForURL(origin + '/pt-BR/');
-  assert.equal((await page.context().cookies(origin)).length, 0);
+  assert.deepEqual((await page.context().cookies(origin)).map(c => c.name), ['__Host-signpuddle-visit']);
   assert.ok(await page.getByRole('link', { name: 'Entrar' }).isVisible());
 });
 

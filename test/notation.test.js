@@ -25,6 +25,7 @@ before(async t => {
   owner = new Client({ connectionString: service.ownerUrl });
   await owner.connect();
   await owner.query(await readFile('db/demo.sql', 'utf8'));
+  await owner.query('GRANT SELECT, INSERT, DELETE, UPDATE (entries) ON visit_bookmarks TO health_probe');
   await owner.query('GRANT SELECT ON public_collections, public_entries, public_terms, public_signs, public_symbols TO health_probe');
 });
 

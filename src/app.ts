@@ -59,7 +59,7 @@ export function createApp(db: Pool, env: NodeJS.ProcessEnv, additional: Withdraw
     app.use(writing(db, auth.registration, auth.sessions, auth.challenge, withdraw));
     app.use(administration(db, auth.registration, auth.sessions, auth.challenge, withdraw, publishCollectionMedia, !!media));
   }
-  app.use(browse(db, auth?.sessions, auth?.challenge, !!media));
+  app.use(browse(db, auth?.sessions, auth?.challenge, !!media, auth?.registration.origin));
   app.use((error: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (res.headersSent) return res.destroy();
     const unavailable = () => res.status(503).send("Service unavailable");

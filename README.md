@@ -24,6 +24,7 @@ npm run typecheck
 npm run build
 DATABASE_URL="$OWNER_URL" npm run migrate
 psql "$OWNER_URL" -v ON_ERROR_STOP=1 -c 'GRANT SELECT ON public_collections, public_entries, public_terms, public_alphabet, public_signs, public_symbols, public_media, legacy_ui TO signpuddle'
+psql "$OWNER_URL" -v ON_ERROR_STOP=1 -c 'GRANT SELECT, INSERT, DELETE, UPDATE (entries) ON visit_bookmarks TO signpuddle'
 # Optional synthetic Collections for a fresh local database only
 psql "$OWNER_URL" -v ON_ERROR_STOP=1 -f db/demo.sql
 DATABASE_URL='postgresql://signpuddle:local-password@127.0.0.1:5432/signpuddle' PORT=3000 npm start
@@ -1067,7 +1068,7 @@ configuration. They cannot certify Nexus, Access or actual Login registration.
 ### Backup and isolated restore
 
 Every night quiesce writers and timers, record the revision and UTC time,
-run `pg_dump -Fc` as owner and snapshot the matching entire data tree,
+run `pg_dump -Fc --exclude-table-data=visit_bookmarks` as owner and snapshot the matching entire data tree,
 including .installation, objects, hard links, permissions and export
 generations. Verify checksums on encrypted protected storage on imac-linux
 outside the legacy trees. Resume writers after the consistent snapshot.
