@@ -319,6 +319,12 @@ test('A busy renderer returns a retryable Customize form without a partial downl
   assert.deepEqual(images(html), []);
 });
 
+test('ColumnMaker accepts whole pixel values with leading or trailing zeros', async () => {
+  const response = await submit('columnmaker', { value: sign, width: '640.0', height: '0064', spacing: '0.00' });
+  assert.equal(response.status, 200);
+  assert.match(images(await response.text())[0], /width="640" height="64"/);
+});
+
 test('ColumnMaker returns the passage and settings for correction', async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
