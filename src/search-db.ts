@@ -18,6 +18,9 @@ export async function searchSnapshot<T>(db: Pool, read: (client: PoolClient) => 
   }
 }
 
+// Ranked matching Entries and the bound language preference used for their terms.
+export type SearchQuery = { sql: string; values: unknown[]; languages: string };
+
 export type Position = { field: Field; position: number };
 export type SearchItem = {
   id: string;

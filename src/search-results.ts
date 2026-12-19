@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 import { frequencyPage, type Frequency } from './frequency.js';
-import { type SearchItem, searchItems, pageSize } from './search-db.js';
+import { type SearchQuery, type SearchItem, searchItems, pageSize } from './search-db.js';
 import { selectedTermKey, termPriority, topicChoices, type Sort } from './collections.js';
 
 export type SearchOptions = { frequency: Frequency; topic?: string; sort: Sort; spoken?: string };
@@ -19,9 +19,10 @@ type Result = {
 };
 
 // Both searches supply one ranked row per matching Entry in the same snapshot.
-export async function searchResults(client: PoolClient, sql: string, values: unknown[], languages: string,
+export async function searchResults(client: PoolClient, query: SearchQuery,
   frequency: Frequency, page: number, actor?: string) {
-  if (frequency.level) return frequencyPage(client, sql, values, languages, frequency, page, actor);
+  if (frequency.level) return frequencyPage(client, query, frequency, page, actor);
+  const { sql, values, languages } = query;
   const { rows: [result] } = await client.query<Result>(sql + `
     SELECT name, (SELECT count(*)::int FROM matches) AS total, ${topicChoices} AS topics,
       ARRAY(SELECT row_to_json(item) FROM (

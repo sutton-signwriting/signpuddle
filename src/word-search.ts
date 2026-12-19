@@ -44,7 +44,7 @@ export async function searchWords(db: Pool, cid: string, search: WordSearch & Se
         WHERE e.collection_id=$2 AND ($4::text IS NULL OR e.topic=$4)
       )
     `;
-    const result = await searchResults(client, sql, values, languages, search.frequency, page, actor);
+    const result = await searchResults(client, { sql, values, languages }, search.frequency, page, actor);
     return result && { ...result, tags, preferred };
   });
 }

@@ -813,14 +813,22 @@ test('localized frequency keeps the originating page separate from focused posit
   t.after(() => owner.query('DELETE FROM entries WHERE id=ANY($1)', [ids]));
   await owner.query(`INSERT INTO terms(entry_id,ordinal,term,language)
     SELECT id,2,'Pétala','pt' FROM unnest($1::uuid[]) id`, [ids]);
-  for await (const { page } of searchPages(t, 190)) {
-    for (const [locale, frequency, spatial, columns, back] of [
-      ['en', 'Symbol frequency', 'Spatial', 'Columns', 'Back to search results'],
-      ['pt-BR', 'Frequência de símbolos', 'Espacial', 'Colunas', 'Voltar aos resultados'],
-      ['ar', 'تكرار الرموز', 'الموضع', 'أعمدة', 'العودة إلى نتائج البحث'],
+  for await (const { page, javaScriptEnabled } of searchPages(t, 190)) {
+    for (const [locale, frequency, spatial, columns, back, invalid, empty] of [
+      ['en', 'Symbol frequency', 'Spatial', 'Columns', 'Back to search results', 'Check the frequency', 'No matching Entries'],
+      ['pt-BR', 'Frequência de símbolos', 'Espacial', 'Colunas', 'Voltar aos resultados', 'Verifique a visualização', 'Nenhuma entrada'],
+      ['ar', 'تكرار الرموز', 'الموضع', 'أعمدة', 'العودة إلى نتائج البحث', 'تحقق من عرض التكرار', 'لا توجد مداخل'],
     ]) {
       const path = origin + collection.replace('/en/', '/' + locale + '/') +
         '/search?q=Pet&mode=prefix&spoken=pt&topic=Garden&sort=desc&page=3';
+      const error = await page.goto(path + '&frequency=base&focus=spatial.G101');
+      assert.equal(error.status(), 422);
+      assert.ok((await page.getByRole('alert').innerText()).includes(invalid));
+      assert.equal(await page.locator(':focus').inputValue(), 'Pet');
+      await page.goto(path + '&frequency=base&focus=sequence.S15a');
+      const status = page.getByRole('status');
+      assert.ok((await status.innerText()).includes(empty));
+      assert.ok(await status.evaluate(el => el === document.activeElement));
       await page.goto(path);
       const link = name => page.getByRole('link', { name, exact: true });
       await link(frequency).click();
@@ -844,6 +852,7 @@ test('localized frequency keeps the originating page separate from focused posit
       assert.equal(await page.locator(':focus').innerText(), repeated);
       await page.goBack();
       assert.equal(page.url(), drill);
+      if (javaScriptEnabled) await page.waitForFunction(id => document.activeElement.id === id, await hit.getAttribute('id'));
       await hit.click();
       await page.locator('[rel=up]').click();
       assert.ok(await hit.evaluate(el => el === document.activeElement));
@@ -857,4 +866,22 @@ test('localized frequency keeps the originating page separate from focused posit
       assert.equal(page.url(), path + '&layout=columns');
     }
   }
+});
+
+test('frequency restores the original Reader position after opening a different position', async t => {
+  const page = await frequencyBrowser(t);
+  const id = '10000000-0000-4000-8000-000000000001';
+  const path = origin + collection + '/search?type=symbol&q=100&spoken=ar&selected=' + id + '&layout=reader&hit=signtext-2';
+  await page.goto(path);
+  await page.getByRole('link', { name: 'Symbol frequency' }).click();
+  await page.getByRole('link', { name: 'Sequence ISWA base S100' }).click();
+  const card = page.getByRole('listitem');
+  assert.match(await card.innerText(), /Flor · Flower/);
+  assert.match(await card.innerText(), /No term in Arabic/);
+  await page.getByRole('link', { name: 'Sign 1' }).click();
+  await page.locator('[rel=up]').click();
+  assert.equal(await page.locator(':focus').innerText(), 'Sign 1');
+  await page.getByRole('link', { name: 'Back to search results' }).click();
+  assert.equal(page.url(), path + '#signtext-2-' + id);
+  assert.equal(await page.locator(':focus').innerText(), 'Passage 2');
 });

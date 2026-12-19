@@ -193,11 +193,18 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
   const unsupportedFilters = search.type === 'word' && !search.submitted &&
     (!!reading.spoken || params.topic !== undefined || params.sort !== undefined);
   const hit = matchAnchor(params.hit);
+  const origin = readingOptions({ selected: params.returnSelected });
+  const originHit = matchAnchor(params.returnHit);
+  if (origin.invalid || (params.returnHit !== undefined && (!originHit || !origin.selection || search.type === 'word'))) {
+    state.invalid = true;
+  }
   const invalidHit = params.hit !== undefined && (!hit || !reading.selection || (search.type === 'word' && !state.focus));
   const invalidSelection = !!reading.selection && (!search.submitted || (!!state.level && !state.focus));
   const invalid = invalidFilters || unsupportedFilters || reading.invalid || invalidSelection || invalidHit
     || unexpected || paging.invalid || search.invalid || state.invalid;
   const { level, focus, returnPage } = state;
+  const returnSelected = level ? origin.selection : reading.selection;
+  const returnHit = level ? originHit : hit;
   // Switching the form back to exact can still submit checked structural options.
   const ignored = search.type === 'sign' && search.mode === 'exact' ? search.flags : [];
   const criteria = new URLSearchParams();
@@ -207,32 +214,39 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
     }
     if (search.type === 'word' && search.submitted) criteria.set('mode', search.mode);
   }
-  function link(page: number, view?: typeof level, selection?: string, layout = reading.layout, entry?: string) {
+  type LinkOptions = Partial<Pick<ReadingOptions, 'layout' | 'entry' | 'hit'>> & { view?: typeof level; selection?: string };
+  function link(page: number, options: LinkOptions) {
     if (invalid) return base;
-    const values = readingParams(criteria, {
-      page, layout, entry, topic, sort, spoken: reading.spoken, hit: entry === reading.selection ? hit : undefined,
-    });
+    const { view, selection, layout = reading.layout, entry, hit } = options;
+    const values = readingParams(criteria, { page, layout, entry, topic, sort, spoken: reading.spoken, hit });
     if (view) {
       values.set('frequency', view);
       values.set('returnPage', String(level ? returnPage : paging.page));
+      if (returnSelected) values.set('returnSelected', returnSelected);
+      if (returnHit) values.set('returnHit', returnHit);
       if (selection) values.set('focus', selection);
     }
     return values.size ? base + '?' + values : base;
   }
   const selection = (part: string, key: string) => part + '.' + key;
-  const select = (part: string, key: string) => link(1, level, selection(part, key));
-  const clear = level && link(1, level);
+  const select = (part: string, key: string) => link(1, { view: level, selection: selection(part, key) });
+  const clear = level && link(1, { view: level });
   const crumbs = focus?.path.map((step, index) => ({
     ...step, href: select(focus.part, step.key),
     remove: index ? select(focus.part, focus.path[index - 1].key) : clear,
   })) ?? [];
   const frequency = {
-    ...state, select, crumbs, back: link(returnPage),
-    group: link(1, 'group'), base: link(1, 'base'), symbol: link(1, 'symbol'),
+    ...state, select, crumbs,
+    back: link(returnPage, { entry: returnSelected, hit: returnHit })
+      + (!invalid && returnSelected ? '#' + (returnHit ?? 'card') + '-' + returnSelected : ''),
+    group: link(1, { view: 'group' }), base: link(1, { view: 'base' }), symbol: link(1, { view: 'symbol' }),
     clear,
   };
   const query = (page = paging.page, entry = page === paging.page ? reading.selection : undefined, layout = reading.layout) =>
-    link(page, level, focus && selection(focus.part, focus.key), layout, entry);
+    link(page, {
+      view: level, selection: focus && selection(focus.part, focus.key), layout, entry,
+      hit: entry === reading.selection ? hit : undefined,
+    });
   return { ...search, ...reading, criteria: Object.fromEntries(criteria), topic, sort, frequency, query, hit, invalid, ignored };
 }
 

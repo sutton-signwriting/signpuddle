@@ -1,13 +1,13 @@
 import type { PoolClient } from 'pg';
 import { fsw } from '@sutton-signwriting/core/core.js';
 import { inventory } from './signwriting.js';
-import { type SearchItem, searchItems, pageSize } from './search-db.js';
+import { type SearchQuery, type SearchItem, searchItems, pageSize } from './search-db.js';
 
 const groups = fsw.group.map(start => start.toString(16)).reverse();
 const hierarchy = ['group', 'base', 'fill', 'rotation'] as const;
 type Level = typeof hierarchy[number] | 'symbol';
 const levels = ['group', 'base', 'symbol'] as const;
-export const frequencyParams = ['frequency', 'returnPage', 'focus'];
+export const frequencyParams = ['frequency', 'returnPage', 'returnSelected', 'returnHit', 'focus'];
 
 // A focus is one occurrence constraint, e.g. spatial.G100 or sequence.S10011.
 function parseFocus(value: unknown) {
@@ -54,8 +54,10 @@ const codes: Record<Level, string> = {
 };
 
 // The caller supplies one row per authorized matching Entry, before pagination.
-export async function frequencyPage(client: PoolClient, matches: string, values: unknown[],
-  languages: string, frequency: Frequency, page: number, actor?: string) {
+export async function frequencyPage(client: PoolClient, query: SearchQuery,
+  frequency: Frequency, page: number, actor?: string) {
+  const { sql, languages } = query;
+  const values = [...query.values];
   const { focus, choice } = frequency;
   const bind = (value: unknown) => '$' + values.push(value);
   const offset = bind((page - 1) * pageSize);
@@ -64,7 +66,7 @@ export async function frequencyPage(client: PoolClient, matches: string, values:
   // Pagination then applies to the matching Entries instead of the frequency table.
   const paging = `LIMIT ${pageSize} OFFSET ${offset}`;
   const { rows: [result] } = await client.query<Result>(`
-    ${matches}, hits AS (
+    ${sql}, hits AS (
       SELECT entry_id, field, position, part, base, fill, rotation
       FROM ${actor ? 'active' : 'public'}_symbols JOIN matches ON entry_id=matches.id
       WHERE collection_id=$2 AND base <> '000' ${filter}

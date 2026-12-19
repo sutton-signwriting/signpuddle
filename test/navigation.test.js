@@ -100,6 +100,9 @@ test('invalid or unrelated search values cannot become sign-in returns', () => {
     'type=sign&q=' + sign + '&variants=0', 'type=sign&q=' + sign + '&mode=contains',
     'type=query&q=QS100uuJUNK', 'type=query&q=QS100uu&part=any', 'type=sign&page=2',
     'q=a&frequency=base&focus=sequence.G101', 'q=a&frequency=group&returnPage=0',
+    'q=a&returnSelected=' + cid, 'q=a&frequency=base&returnSelected=bad',
+    'q=a&frequency=base&returnSelected=' + cid + '&returnHit=sign-1',
+    'type=symbol&q=100&frequency=base&returnHit=sign-1',
     'q=a&frequency=base&returnPage=2&returnPage=3', 'q=a&returnPage=2',
   ]) assert.equal(navigation.destination(search + '?' + query), undefined, query);
   assert.equal(navigation.destination(search + '?q=a%0Db'), undefined);
