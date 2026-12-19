@@ -1941,6 +1941,13 @@ async function searchChoices(send, admin) {
   return choices;
 }
 
+async function privateDenial(response, status, ...subjects) {
+  assert.equal(response.status, status);
+  const html = await response.text();
+  assert.doesNotMatch(html, /New Writer|New signs|new_writer|Site Grants|synthetic\.test|name="choice"/);
+  for (const sub of subjects) assert.ok(!html.includes(sub));
+}
+
 test('Partner Lookup binds a single-use five-minute choice to one session, Collection and verified new subject', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   origin = lookupOrigin;
@@ -1963,23 +1970,23 @@ test('Partner Lookup binds a single-use five-minute choice to one session, Colle
   ]) {
     const response = await attempt();
     assert.ok([403, 422].includes(response.status));
-    assert.doesNotMatch(await response.text(), /New Writer|New signs|new_writer/);
+    await privateDenial(response, response.status, first.sub, second.sub, actor.sub);
   }
   const references = () => owner.query('SELECT subject FROM principals WHERE issuer=$1 AND subject=ANY($2)', [provider.issuer, [first.sub, second.sub]]);
   assert.equal((await references()).rowCount, 0);
-  assert.equal((await propose(admin, actor, second.sub, 1)).status, 422);
+  await privateDenial(await propose(admin, actor, second.sub, 1), 422, second.sub);
   t.mock.timers.tick(299999);
   const selected = await send(members, form);
   assert.equal(selected.status, 303);
   assert.equal(location(selected), members + '?member=' + second.sub);
-  assert.equal((await send(members, form)).status, 403);
+  await privateDenial(await send(members, form), 403, second.sub);
   t.mock.timers.tick(1);
-  assert.equal((await send(members, { ...form, choice: expired, member: first.sub })).status, 403);
+  await privateDenial(await send(members, { ...form, choice: expired, member: first.sub }), 403, first.sub);
   assert.deepEqual((await references()).rows, [{ subject: second.sub }]);
   const person = await signIn(second.sub);
   const review = await reviewGrant(admin, actor, second.sub, 1);
   assert.ok(review.html.includes(second.sub) && !review.html.includes(first.sub));
-  assert.equal((await get(path, person.cookie)).status, 404);
+  await privateDenial(await get(path, person.cookie), 404, actor.sub, person.sub);
   assert.equal((await review.send()).status, 303);
   assert.equal((await get(path, person.cookie)).status, 200);
   assert.deepEqual((await owner.query('SELECT action FROM audit_events WHERE collection_id=$1 ORDER BY revision', [cid])).rows,
@@ -2014,7 +2021,7 @@ test('Partner Lookup inspects only a selected known account using stored geograp
   assert.doesNotMatch(section, /<form|<input|<button|unavailable/);
   assert.match(html, /Collection access.*None/s);
   provider.response.profile.site_grants = [region];
-  assert.equal((await get(path, person.cookie)).status, 404);
+  await privateDenial(await get(path, person.cookie), 404, actor.sub, person.sub);
   grants.length = 0;
   await owner.query('UPDATE collections SET region=NULL WHERE id=$1', [cid]);
   const empty = await (await get(detail, actor.cookie)).text();
@@ -2027,7 +2034,7 @@ test('Partner Lookup inspects only a selected known account using stored geograp
 test('Partner Lookup distinguishes misses and errors while preserving the known-account fallback', async () => {
   origin = lookupOrigin;
   const known = await signIn();
-  const { admin, actor, send } = await createPrivate();
+  const { admin, actor, send, path: collectionPath } = await createPrivate();
   const path = admin + '/members';
   const search = query => send(path, { action: 'search', query });
   const detail = () => get(path + '?member=' + known.sub, actor.cookie);
@@ -2041,6 +2048,7 @@ test('Partner Lookup distinguishes misses and errors while preserving the known-
     assert.equal(response.status, 422);
     const html = await response.text();
     assert.match(html, /Check the name or Community Handle/);
+    if (query === '@bad handle') assert.ok(html.includes('value="@bad handle"'));
     assert.doesNotMatch(html, /hidden@example|name="choice"/);
   }
   assert.equal(calls, 0);
@@ -2056,6 +2064,8 @@ test('Partner Lookup distinguishes misses and errors while preserving the known-
     if (status === 429) assert.equal(response.headers.get('retry-after'), '17');
     const html = await response.text();
     assert.match(html, message);
+    if (status === 422) assert.ok(html.includes('value="New Writer"'));
+    if (status === 401) assert.ok(html.includes('href="/auth/sign-in?returnTo=' + encodeURIComponent(collectionPath) + '"'));
     assert.doesNotMatch(html, /name="choice"|No matching Global Account/);
     assert.match(html, /Global Account UUID/);
     const fallback = await (await detail()).text();
@@ -2137,16 +2147,16 @@ test('Partner Lookup rechecks authority and unchanged policy after delayed succe
   };
   const inspect = () => get(detail, actor.cookie);
   await delayed(inspect, () => owner.query("UPDATE collections SET region='US-NY' WHERE id=$1", [cid]), 409);
-  assert.equal((await select()).status, 403);
+  await privateDenial(await select(), 403, actor.sub, person.sub);
   await delayed(search, () => owner.query('UPDATE collections SET policy_revision=2 WHERE id=$1', [cid]), 409);
   await owner.query('UPDATE collections SET require_site_grant=true WHERE id=$1', [cid]);
   provider.response.profile.site_grants = [globalAdmin];
   await delayed(inspect, () => { provider.response.profile.site_grants = []; }, 403, true);
   provider.response.lookup = () => assert.fail('Missing Site Admin must prevent lookup');
-  assert.equal((await search()).status, 403);
+  await privateDenial(await search(), 403, actor.sub, person.sub);
   provider.response.profile.site_grants = [globalAdmin];
   await delayed(search, () => owner.query('DELETE FROM collection_grants WHERE collection_id=$1', [cid]), 404);
-  assert.equal((await select()).status, 404);
+  await privateDenial(await select(), 404, actor.sub, person.sub);
   assert.equal((await owner.query('SELECT FROM principals WHERE subject=$1', [writers()[0].sub])).rowCount, 0);
   assert.equal((await owner.query('SELECT FROM partner_choices')).rowCount, 2);
 });
@@ -2181,10 +2191,10 @@ test('Partner Lookup in Chromium keeps localized feedback, duplicate choices, fo
   const [first, second] = matches;
   const known = await signIn(first.sub);
   for (const javaScriptEnabled of [false, true]) {
-    for (const [locale, label, empty, found, add, grants, back] of [
-      ['en', 'Full name or Community Handle', 'No matching Global Account', 'Matching accounts', 'Add person', 'No applicable Site Grants', 'Back to members'],
-      ['pt-BR', 'Nome completo ou nome de usuário', 'Nenhuma conta global', 'Contas encontradas', 'Adicionar pessoa', 'Nenhuma permissão de site aplicável', 'Voltar aos membros'],
-      ['ar', 'الاسم الكامل أو اسم المستخدم', 'لا يوجد حساب عالمي مطابق', 'الحسابات المطابقة', 'إضافة شخص', 'لا توجد صلاحيات موقع منطبقة', 'العودة إلى الأعضاء'],
+    for (const [locale, label, invalid, empty, found, add, grants, back] of [
+      ['en', 'Full name or Community Handle', 'Check the name', 'No matching Global Account', 'Matching accounts', 'Add person', 'No applicable Site Grants', 'Back to members'],
+      ['pt-BR', 'Nome completo ou nome de usuário', 'Verifique o nome', 'Nenhuma conta global', 'Contas encontradas', 'Adicionar pessoa', 'Nenhuma permissão de site aplicável', 'Voltar aos membros'],
+      ['ar', 'الاسم الكامل أو اسم المستخدم', 'تحقق من الاسم', 'لا يوجد حساب عالمي مطابق', 'الحسابات المطابقة', 'إضافة شخص', 'لا توجد صلاحيات موقع منطبقة', 'العودة إلى الأعضاء'],
     ]) {
       for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
         visitor++;
@@ -2210,6 +2220,7 @@ test('Partner Lookup in Chromium keeps localized feedback, duplicate choices, fo
           assert.equal(await input.inputValue(), query);
           await fits();
         };
+        await search('@bad handle', invalid);
         await search('Missing', empty);
         await search(longName, found);
         await page.keyboard.press('Tab');

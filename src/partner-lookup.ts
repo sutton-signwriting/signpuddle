@@ -21,7 +21,7 @@ function fields(value: unknown, keys: string[]): value is Record<string, unknown
     keys.every(key => Object.hasOwn(value, key));
 }
 
-function eligibleName(value: unknown): value is string {
+export function eligibleName(value: unknown): value is string {
   // Login allows standalone @mentions but excludes embedded addresses.
   const address = /(?:[^\s()<>[\]:;@\\,"]|"[^"]*")@(?:[a-zA-Z0-9]|\[|[^\p{ASCII}\s])/u;
   return typeof value === 'string' && !!value && [...value].length <= 80 &&

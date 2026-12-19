@@ -1,4 +1,4 @@
-import { localized, memberPage, pageContext, switchLocale } from './browse-paths.js';
+import { localized, memberPage, pageContext, signInLink, switchLocale } from './browse-paths.js';
 import { Router, urlencoded } from 'express';
 import nunjucks from 'nunjucks';
 import type { Pool } from 'pg';
@@ -8,6 +8,8 @@ import {
 import { collectionCreation, recoverAdministration } from './collection-setup.js';
 import type { EntryStorage } from './media-publication.js';
 import { submitSettings, settingsReview } from './collection-settings.js';
+import type { Login } from './login.js';
+import { eligibleName } from './partner-lookup.js';
 import { inspectMembers, selectAccount } from './member-directory.js';
 import { grantReview, proposeGrant } from './grant-review.js';
 import { isUuid } from './collections.js';
@@ -35,7 +37,9 @@ function noticeMarker(session: string, destination: string, action: string) {
   return digest(['notice', session, destination, action].join(':')).toString('base64url');
 }
 
-export function administration(db: Pool, login: { origin: string; issuer?: string; isNexus?: boolean; lookup?: import('./login.js').Login['lookup'] }, sessions: SessionStore, start: Challenge, storage: EntryStorage) {
+type Registration = { origin: string } & Partial<Pick<Login, 'issuer' | 'isNexus' | 'lookup'>>;
+
+export function administration(db: Pool, login: Registration, sessions: SessionStore, start: Challenge, storage: EntryStorage) {
   const routes = Router({ caseSensitive: true, strict: true });
   const parse = urlencoded({ extended: false, limit: '32kb' });
   const paths = ['/:locale/collections/new', '/:locale/collections/:cid/recover',
@@ -241,8 +245,8 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
         }[failure.status];
         res.status(invalid ? 422 : searching && failure ? failure.status : 200).send(templates.render('members.njk', {
           ...context, ...result, cid, roles, csrf, notice, local: !login.issuer, switches: switchesFor(destination),
-          lookup: !!login.lookup, query: failure?.status === 422 ? '' : query, warning,
-          retry: failure?.status === 503 && destination, reauthorize: failure?.status === 401,
+          lookup: !!login.lookup, query: eligibleName(query) ? query : '', warning,
+          retry: failure?.status === 503 && destination, reauthorize: failure?.status === 401 && signInLink(links.collection(cid)),
           privileges: (login.isNexus || login.lookup) && login.issuer + localized(locale, '/admin/grants'),
           onPage: result.members.some(person => person.account === member),
           page, invalid, correction: result.selected ? '' : correction, missing: member !== undefined && !result.selected,

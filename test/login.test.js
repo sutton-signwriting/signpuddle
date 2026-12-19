@@ -1220,3 +1220,58 @@ test('cancelling step-up returns once to the localized session without fresh con
   assert.match(await page.text(), /تعذر إكمال الطلب/);
   assert.doesNotMatch(await (await session(base, cookie)).text(), /Início de sessão confirmado/);
 });
+
+test('Partner Lookup requires explicit opt-in on the exact staging or www registration', async t => {
+  const { Sessions } = await import('../dist/sessions.js');
+  const { configureLogin } = await import('../dist/login.js');
+  const request = fetch;
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({ url, options });
+    const { iss, sub } = JSON.parse(options.body);
+    return Response.json({ iss, sub, site_grants: [] }, { headers: { 'Cache-Control': 'no-store' } });
+  });
+  const production = 'https://login.signwriting.org';
+  const staging = 'https://login-test.signwriting.org';
+  for (const [site, issuer, client, flag, enabled] of [
+    ['test.signpuddle.org', staging, 'signpuddle-test', undefined, false],
+    ['test.signpuddle.org', staging, 'signpuddle-test', 'true', true],
+    ['www.signpuddle.org', production, 'signpuddle-www', 'true', true],
+    ['signpuddle.org', production, 'signpuddle', 'true', false],
+    ['independent.test', 'https://other.test', 'other', 'true', false],
+  ]) {
+    const gated = issuer === staging;
+    const env = {
+      SIGNPUDDLE_ORIGIN: 'https://' + site, OIDC_SITE: site, OIDC_ISSUER: issuer, OIDC_CLIENT_ID: client,
+      OIDC_CLIENT_SECRET: 'synthetic-secret', OIDC_PARTNER_LOOKUP: flag,
+      ...(gated ? { CF_ACCESS_CLIENT_ID: 'gate-id', CF_ACCESS_CLIENT_SECRET: 'gate-secret' } : {}),
+    };
+    const base = await partner(primary, env);
+    const sub = crypto.randomUUID();
+    const now = Math.floor(Date.now() / 1000);
+    const { value } = await new Sessions(db, configureLogin(env)).open({ headers: {} }, {
+      sub, sid: sub, authTime: now, accessToken: 'synthetic', expiresAt: now + 600, absolute: now + 3600, remembered: false,
+    });
+    await owner.query("UPDATE partner_sessions SET recent_auth_time=now() WHERE sid=$1", [sub]);
+    await owner.query(`INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
+      SELECT $1,id,5,id,'manual' FROM principals WHERE subject=$2 AND issuer=$3`, [collection.split('/')[3], sub, issuer]);
+    const response = await request(base + collection + '/admin/members?member=' + sub, {
+      headers: { cookie: '__Host-signpuddle=' + value },
+    });
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    assert.equal(html.includes('name="query"'), enabled);
+    assert.doesNotMatch(html, /gate-secret|synthetic-secret/);
+    assert.equal(calls.length, Number(enabled));
+    if (enabled) {
+      const { url, options } = calls.pop();
+      assert.equal(url, issuer + '/api/v1/partner/accounts/site-grants');
+      assert.equal(options.redirect, 'manual');
+      const headers = new Headers(options.headers);
+      assert.equal(headers.get('cf-access-client-secret'), gated ? 'gate-secret' : null);
+      assert.equal(headers.get('cf-access-client-id'), gated ? 'gate-id' : null);
+      assert.equal(headers.get('authorization'), 'Basic ' + Buffer.from(client.replaceAll('-', '%2D') + ':synthetic%2Dsecret').toString('base64'));
+      assert.ok(html.includes('href="' + issuer + '/ar/admin/grants"'));
+    }
+  }
+});
