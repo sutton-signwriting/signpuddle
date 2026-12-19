@@ -808,6 +808,7 @@ test('removing the last sign clears the optional draft passage only on Accept', 
   const button = editorButton(page);
   await button('SignText');
   await button('Remove');
+  assert.ok(await page.getByRole('button', { name: 'Insert sign' }).evaluate(el => el === document.activeElement));
   assert.equal(await passage.inputValue(), sign);
   await button('Accept');
   await page.locator('#passage').waitFor({ state: 'hidden' });
@@ -2071,6 +2072,7 @@ test('SignText keeps nested insertion private and recovers the last draft after 
   await page.getByRole('combobox', { name: 'Punctuation' }).selectOption('S38800');
   await button('Move up');
   await button('Remove');
+  assert.ok(await page.getByRole('combobox', { name: 'Punctuation' }).evaluate(el => el === document.activeElement));
   assert.equal(await field.inputValue(), sign);
   assert.deepEqual(writes, []);
   await owner.query('UPDATE collections SET registered_level=1 WHERE legacy_sgn=42');
@@ -2126,6 +2128,7 @@ test('a delayed passage Accept cannot close SignText during a nested edit', asyn
   await page.route('**/validate-fsw', pending.resolve, { times: 1 });
   await editorButton(page)('Accept');
   const route = await pending.promise;
+  assert.ok(await page.getByRole('button', { name: 'Use current sign' }).isDisabled());
   await editorButton(page)('Edit');
   await route.continue();
   await page.locator('#passage [data-accept]:enabled').waitFor({ state: 'attached' });
@@ -2192,6 +2195,7 @@ test('delayed sign reuse keeps the nested sign visible and ignores a discarded p
   await source.fill(sign);
   await button('SignText');
   const route = await reuseLater();
+  assert.ok(await page.getByRole('button', { name: 'Accept' }).isDisabled());
   await button('Edit');
   await route.continue();
   await page.locator('#passage select').nth(1).waitFor({ state: 'attached' });
@@ -2203,4 +2207,22 @@ test('delayed sign reuse keeps the nested sign visible and ignores a discarded p
   await button('Accept');
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   assert.equal(await field.inputValue(), 'R520x520S10000490x490 ' + sign);
+});
+
+test('adding punctuation reveals the new token at the end of a long passage', async t => {
+  const page = await browserPage(t, true, { width: 390, height: 844 });
+  await page.goto(origin + collection + '/tools/signtext');
+  const field = page.locator('textarea[name=value]');
+  const long = Array(18).fill(sign).join(' ');
+  await field.fill(long);
+  await editorButton(page)('SignText');
+  await editorButton(page)('Punctuation');
+  const added = page.getByRole('combobox', { name: 'Punctuation' });
+  assert.ok(await added.evaluate(el => {
+    const { x, y } = el.getBoundingClientRect();
+    return document.elementFromPoint(x + 5, y + 5) === el;
+  }));
+  await editorButton(page)('Accept');
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  assert.equal(await field.inputValue(), long + ' S38700463x496');
 });

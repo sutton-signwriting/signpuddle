@@ -32,13 +32,18 @@ async function validate(field, value, encoding = 'FSW') {
   return (await response.json()).fsw;
 }
 
+// Reuse and Accept both validate asynchronously. Neither can overtake the other.
+function validating(dialog, pending) {
+  for (const button of dialog.querySelectorAll('[data-accept], #reuse')) button.disabled = pending;
+}
+
 function openEditor(dialog, field, value, accept) {
   const error = dialog.querySelector('[role=alert]');
   const button = dialog.querySelector('[data-accept]');
   error.textContent = '';
   error.tabIndex = -1;
   dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
-  button.disabled = false;
+  validating(dialog, false);
   button.onclick = async function submit() {
     const candidate = value();
     // Coordinate changes only reach the board on blur. Protect edits still being typed.
@@ -49,7 +54,7 @@ function openEditor(dialog, field, value, accept) {
     const action = event => { if (event.target.closest('button')) invalidate(); };
     dialog.addEventListener('click', action, true);
     const current = () => !edited && dialog.open && button.onclick === submit && candidate === value();
-    button.disabled = true;
+    validating(dialog, true);
     try {
       // Removing the entire optional passage clears the field. No FSW is returned.
       const clear = !candidate && field === 'signtext' && document.querySelector('#editor');
@@ -63,7 +68,7 @@ function openEditor(dialog, field, value, accept) {
     } finally {
       dialog.removeEventListener('input', invalidate);
       dialog.removeEventListener('click', action, true);
-      if (button.onclick === submit) button.disabled = false;
+      if (button.onclick === submit) validating(dialog, false);
     }
   };
   dialog.showModal();
@@ -276,6 +281,7 @@ function editPassage(value, accept) {
     error.textContent = '';
     items.push(token);
     list.append(tokenRow(token, items.length - 1));
+    list.scrollTop = list.scrollHeight;
   }
   dialog.querySelector('#insert').onclick = () => editSign('', append);
   dialog.querySelector('#punctuate').onclick = () => append('S38700463x496');
@@ -284,12 +290,15 @@ function editPassage(value, accept) {
   reuse.hidden = !current?.value;
   reuse.onclick = async function reuseSign() {
     const active = () => dialog.open && reuse.onclick === reuseSign;
+    validating(dialog, true);
 
     try {
       const token = await validate('sign', current.value, inputEncoding(current)?.value);
       if (active()) append(token);
     } catch (err) {
       if (active()) showError(error, err);
+    } finally {
+      if (active()) validating(dialog, false);
     }
   };
   render();
