@@ -884,8 +884,8 @@ test('silent authorization and step-up return to the Entry without removing its 
 
 test('publication failure after commit leaves the new policy in force and reconciliation can safely finish', async t => {
   assert.equal((await upload()).status, 303);
-  const objects = join(root, 'objects', cid);
-  const original = join(objects, (await readdir(objects))[0]);
+  const { rows: [file] } = await owner.query('SELECT object_key FROM media WHERE entry_id=$1', [entry.split('/').at(-1)]);
+  const original = join(root, 'objects', cid, file.object_key);
   const { rename } = await import('node:fs/promises');
   await rename(original, original + '.held');
   try {
