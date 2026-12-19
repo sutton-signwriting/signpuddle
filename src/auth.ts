@@ -20,19 +20,20 @@ const focusName = '__Host-signpuddle-focus';
 
 const reassignedName = '__Host-signpuddle-reassigned';
 
-function reassignedMarker(session: string, entry: string) {
-  return digest('reassigned:' + session + ':' + entry).toString('base64url');
+function reassignedMarker(session: string, target: string, count: number) {
+  return count + '.' + digest('reassigned:' + session + ':' + target + ':' + count).toString('base64url');
 }
 
-export function markReassigned(res: Response, session: string, entry: string) {
-  res.cookie(reassignedName, reassignedMarker(session, entry), { ...cookie, maxAge: 60_000 });
+export function markReassigned(res: Response, session: string, target: string, count: number) {
+  res.cookie(reassignedName, reassignedMarker(session, target, count), { ...cookie, maxAge: 60_000 });
 }
 
-export function showReassigned(res: Response, session: string, entry: string) {
+export function showReassigned(res: Response, session: string, target: string) {
   const marker = parseCookie(res.req.headers.cookie ?? '')[reassignedName];
-  if (marker !== reassignedMarker(session, entry)) return false;
+  const count = Number(marker?.split('.')[0]);
+  if (!count || marker !== reassignedMarker(session, target, count)) return;
   res.clearCookie(reassignedName, cookie);
-  return true;
+  return count;
 }
 
 function browserSecret(value?: string) {

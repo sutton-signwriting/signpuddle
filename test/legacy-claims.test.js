@@ -866,13 +866,7 @@ for (const javaScriptEnabled of [false, true]) {
   });
 }
 
-test('reviewed historical reassignment survives import replay and a later claim, but a claim first invalidates review', async t => {
-  const { run, source } = await legacySnapshot(t, importer, 18, 19);
-  const add = ownerExport(source);
-  add(18, 'Old name', 'spml-usr');
-  add(18, 'Alias');
-  add(19, 'Early');
-  await run('--apply');
+async function assignmentManager(t) {
   const { provider, origin, cookie, request } = await signedInContributor(t);
   const { rows: [recipient] } = await owner.query(`INSERT INTO principals(issuer,subject)
     VALUES ($1,$2) RETURNING id`, [provider.issuer, secondId]);
@@ -880,10 +874,21 @@ test('reviewed historical reassignment survives import replay and a later claim,
   await owner.query(`INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
     SELECT c.id,p.id,4,p.id,'manual' FROM collections c,principals p WHERE p.issuer=$1 AND p.subject=$2`,
   [provider.issuer, sub]);
-  const { rows: entries } = await owner.query(`SELECT e.id,collection_id FROM entries e
-    JOIN collections c ON c.id=e.collection_id ORDER BY legacy_sgn`);
   const post = (url, body) => fetch(url, { headers: { cookie, origin }, method: 'POST',
     redirect: 'manual', body: new URLSearchParams(body) });
+  return { origin, cookie, request, recipient, post };
+}
+
+test('reviewed historical reassignment survives import replay and a later claim, but a claim first invalidates review', async t => {
+  const { run, source } = await legacySnapshot(t, importer, 18, 19);
+  const add = ownerExport(source);
+  add(18, 'Old name', 'spml-usr');
+  add(18, 'Alias');
+  add(19, 'Early');
+  await run('--apply');
+  const { origin, cookie, request, recipient, post } = await assignmentManager(t);
+  const { rows: entries } = await owner.query(`SELECT e.id,collection_id FROM entries e
+    JOIN collections c ON c.id=e.collection_id ORDER BY legacy_sgn`);
   async function review({ id, collection_id }, name) {
     const path = origin + '/en/collections/' + collection_id + '/entries/' + id + '/reassign';
     const page = await request(path, cookie);
@@ -918,4 +923,56 @@ test('reviewed historical reassignment survives import replay and a later claim,
   assert.deepEqual((await owner.query('SELECT entry_id FROM legacy_entry_transfers')).rows, [{ entry_id: entries[1].id }]);
   assert.deepEqual((await owner.query('SELECT username FROM claim_bindings ORDER BY username')).rows,
     [{ username: 'Alias' }, { username: 'Early' }]);
+});
+
+test('historical contributor reassignment uses distinct still-owned Entries and survives overlapping Account Claims', async t => {
+  const { run, source } = await legacySnapshot(t, importer, 18, 19);
+  source.exec(`INSERT INTO entries SELECT sgn,10,sign,signtext,text,source,detail,attribution,created_at,updated_at
+      FROM entries WHERE sgn=18;
+    INSERT INTO entries SELECT sgn,11,sign,signtext,text,source,detail,attribution,created_at,updated_at
+      FROM entries WHERE sgn=18 AND sid=9`);
+  const add = ownerExport(source);
+  add(18, 'Old name', 'spml-usr');
+  add(18, 'Alias');
+  add(18, 'Old name', 'reviewed', 10);
+  add(18, 'Old name', 'reviewed', 11);
+  add(19, 'Old name');
+  await run('--apply');
+  const { origin, cookie, request, recipient, post } = await assignmentManager(t);
+  const { rows: [first, second, moved, outside] } = await owner.query(`SELECT e.id,collection_id FROM entries e
+    JOIN collections c ON c.id=e.collection_id ORDER BY legacy_sgn,legacy_sid`);
+  await owner.query('UPDATE entries SET owner_id=(SELECT principal_id FROM collection_grants WHERE collection_id=$1) WHERE id=$2', [moved.collection_id, moved.id]);
+  const path = origin + '/en/collections/' + first.collection_id + '/reassign';
+  const html = await (await request(path, cookie)).text();
+  const csrf = /name="csrf" value="([^"]+)"/.exec(html)[1];
+  const key = name => new RegExp('value="([^"]+)">Historical username · ' + name + '<').exec(html)[1];
+  const review = async name => {
+    const contributor = key(name);
+    const response = await post(path, { csrf, action: 'review', account: recipient.id, contributor });
+    assert.equal(response.status, 200);
+    const text = await response.text();
+    assert.ok(text.includes(name));
+    assert.ok(text.includes(name === 'Alias' ? 'Entries (1)' : 'Entries (2)'));
+    return assignmentConfirmation(text, recipient.id, contributor);
+  };
+  const both = await review('Old name');
+  const alias = await review('Alias');
+  assert.equal((await post(path, { ...both, contributor: alias.contributor })).status, 409);
+  assert.equal((await post(path, both)).status, 303);
+  assert.equal((await post(path, alias)).status, 409);
+  assert.doesNotMatch(await (await request(path, cookie)).text(), /Old name|Alias/);
+  assert.equal((await run('--resume')).owners.transferred, 3);
+  for (const [legacy_username, claim_id] of [['Alias', claimId], ['Old name', thirdId]]) {
+    assert.equal(await live.deliver(live.sign({ sub, legacy_username, claim_id })), 204);
+  }
+  assert.deepEqual((await owner.query(`SELECT p.subject,e.original_credit FROM entries e JOIN collections c ON c.id=e.collection_id
+    JOIN principals p ON p.id=e.owner_id ORDER BY legacy_sgn,legacy_sid`)).rows,
+  [secondId, secondId, sub, sub].map(subject => ({ subject, original_credit: 'Imaginary author' })));
+  assert.deepEqual((await owner.query('SELECT entry_id FROM legacy_entry_transfers')).rows, [{ entry_id: outside.id }]);
+  const { rows: audits } = await owner.query(`SELECT old_policy,new_policy FROM audit_events a
+    JOIN entries e ON e.id=(old_policy->>'entry_id')::uuid WHERE action='entry-reassign' ORDER BY legacy_sid`);
+  assert.deepEqual(audits, [first, second].map(({ id }, index) => ({
+    old_policy: { entry_id: id, owner_id: null, historical: index ? ['Old name'] : ['Alias', 'Old name'] },
+    new_policy: { entry_id: id, owner_id: recipient.id },
+  })));
 });

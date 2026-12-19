@@ -45,7 +45,8 @@
     </details>
     {% if item.level >= levels.add %}<a class="primary" href="{{ newEntryForm(item.url) }}">{{ t.newEntry }}</a>{% endif %}
     {% endif %}
-    {% if item.level >= levels.manage %}<p><a href="{{ links.admin(item.id) }}">{{ t.settings }}</a></p>{% endif %}
+    {% if item.level >= levels.manage %}<p><a href="{{ links.admin(item.id) }}">{{ t.settings }}</a>
+      {% if cid %} · <a href="{{ links.reassign(item.id) }}">{{ t.reassignContributions }}</a>{% endif %}</p>{% endif %}
     {% if not cid %}<p>{{ t.entries }} ({{ item.entry_count }})</p>{% endif %}
   {% if cid %}
   {% if media %}

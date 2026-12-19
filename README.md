@@ -435,10 +435,15 @@ With View you can choose **Edit Entry** on your own work. Editing other
 Entries still requires Edit. Ownership gives no extra access to private
 Collections, attachments or deletion.
 
-With Manage, open **Reassign Entry**, confirm recent sign-in and enter
-the recipient’s **Account** ID from **My session**. Use an account from
-the same issuer. Review the current owner, Entry and recipient, then
-confirm or cancel. Reassignment changes **Mine** and owner editing.
+With Manage, open **Reassign Entry** on an Entry or **Reassign contributions**
+on the Collection. Confirm recent sign-in. For a bulk transfer, choose a
+current owner or historical username. Only Entries still owned by that
+contributor in this Collection are eligible. Enter the recipient’s **Account**
+ID from **My session** using an account from the same issuer.
+
+Review the owner, Entries and recipient, then confirm or cancel. If the set
+or ownership changes, review again. All reviewed Entries move together.
+Reassignment changes **Mine** and owner editing.
 Credit, drafts and grants stay with their original accounts. The recipient
 still needs View. The audit records the transfer separately from published
 revisions.

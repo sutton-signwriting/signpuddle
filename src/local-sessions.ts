@@ -125,7 +125,10 @@ export class LocalSessions extends SessionStore {
         if (check === 'privileged' && !recent(row.recent_auth_time, at)) throw new ConfirmationRequired();
       };
       await recheck();
-      const result = await change(db, { mode: 'local', grants: [], canCreateAndRecover: row.operator, issuer: row.issuer }, recheck);
+      const result = await change(db, {
+        authentication: row.recent_auth_time?.toISOString() ?? '',
+        mode: 'local', grants: [], canCreateAndRecover: row.operator, issuer: row.issuer,
+      }, recheck);
       await recheck();
       return result;
     }, client);

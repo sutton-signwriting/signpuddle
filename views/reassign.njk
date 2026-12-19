@@ -1,9 +1,27 @@
 {% extends "layout.njk" %}
-{% block title %}{{ t.reassignEntry }}{% endblock %}
+{% set title = t.reassignContributions if bulk else t.reassignEntry %}
+{% block title %}{{ title }}{% endblock %}
 {% block content %}
-<h1{% if review %} tabindex="-1" autofocus{% endif %}>{{ t.reviewAssignment if review else t.reassignEntry }}</h1>
+<h1{% if review %} tabindex="-1" autofocus{% endif %}>{{ t.reviewAssignment if review else title }}</h1>
+{% if completed %}<p role="status" tabindex="-1" autofocus>{{ t.contributionsReassigned }} · {{ completed }}</p>{% endif %}
 <article>
-  {% if entry %}
+  {% if contributors %}
+  <h2><bdi>{{ item.name }}</bdi></h2>
+  {% if not contributors.length %}<p role="status">{{ t.noContributors }}</p>{% endif %}
+  {% elif bulk and review %}
+  <h2><bdi>{{ item.name }}</bdi> · {{ t.entries }} ({{ entries.length }})</h2>
+  <dl>
+    <dt>{{ t.historicalOwner if contributor.historical else t.currentOwner }}</dt>
+    <dd><bdi>{{ contributor.name }}</bdi></dd>
+    <dt>{{ t.recipient }}</dt>
+    <dd><bdi>{{ account }}</bdi></dd>
+  </dl>
+  <ul>
+    {% for work in entries %}
+    <li>{{ t.entry }} #{{ work.entry_reference }} · {{ t.revision }} {{ work.revision }} · <bdi>{{ work.terms | join(" · ") or work.sign or work.signtext }}</bdi></li>
+    {% endfor %}
+  </ul>
+  {% elif entry %}
   <h2><bdi>{{ item.name }}</bdi> · {{ t.entry }} #{{ entry.entry_reference }}</h2>
   <p><bdi>{{ entry.terms | join(" · ") }}</bdi></p>
   <p dir="ltr">{{ entry.sign or entry.signtext }}</p>
@@ -20,21 +38,32 @@
     <dd><bdi>{{ account }}</bdi></dd>
     {% endif %}
   </dl>
-  <p>{{ t.ownershipHelp }}</p>
   {% endif %}
+  {% if item %}<p>{{ t.ownershipHelp }}</p>{% endif %}
   <form method="post" action="{{ path }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    {% if not entry %}
+    {% if not item %}
     <button name="action" value="confirm">{{ t.confirm }}</button>
     {% elif review %}
+    {% if bulk %}<input type="hidden" name="contributor" value="{{ contributor.key }}">{% endif %}
     <input type="hidden" name="account" value="{{ account }}">
     <input type="hidden" name="review" value="{{ review }}">
     <button name="action" value="reassign">{{ t.confirmAssignment }}</button>
-    {% else %}
+    {% elif entry or contributors.length %}
+    {% if bulk %}
+    <label class="full">{{ t.contributor }}
+      <select name="contributor" required{% if not invalid and not completed %} autofocus{% endif %}>
+        <option value="">{{ t.chooseContributor }}</option>
+        {% for person in contributors %}
+        <option value="{{ person.key }}"{% if person.key == contributor %} selected{% endif %}>{{ t.historicalOwner if person.historical else t.currentOwner }} · {{ person.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endif %}
     <p class="full" id="help">{{ t.accountHelp }}</p>
     {% if invalid %}<p class="full" role="alert" id="error">{{ t.invalidRecipient }}</p>{% endif %}
     <label class="full">{{ t.recipient }}
-      <input name="account" dir="ltr" required value="{{ account or '' }}" autofocus
+      <input name="account" dir="ltr" required value="{{ account or '' }}"{% if not bulk or invalid %} autofocus{% endif %}
         aria-describedby="help{% if invalid %} error{% endif %}"{% if invalid %} aria-invalid="true"{% endif %}>
     </label>
     <button name="action" value="review">{{ t.reviewAssignment }}</button>

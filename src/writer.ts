@@ -6,7 +6,7 @@ import nunjucks from 'nunjucks';
 import type { Pool } from 'pg';
 import { reassignment } from './reassignment.js';
 import { AdminError, type Withdraw } from './administration.js';
-import { markReassigned, type Challenge } from './auth.js';
+import { markReassigned, showReassigned, type Challenge } from './auth.js';
 import { languages, locales, timestampFor, uiContext } from './catalogs/v1/index.js';
 import { entryTopic, isUuid, topicLimit } from './collections.js';
 import { preflightCollection, writeCollection } from './write-auth.js';
@@ -46,7 +46,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
     },
   });
   const root = '/:locale/collections/:cid/entries';
-  routes.all(['/:locale/drafts', root + '/new', root + '/:eid/edit', root + '/:eid/delete', root + '/:eid/reassign'], (req, res, next) => {
+  routes.all(['/:locale/drafts', '/:locale/collections/:cid/reassign', root + '/new', root + '/:eid/edit', root + '/:eid/delete', root + '/:eid/reassign'], (req, res, next) => {
     const locale = locales.find(tag => tag === req.params.locale);
     if (!locale || !['GET', 'HEAD', 'POST'].includes(req.method)) return next('route');
     res.locals.locale = locale;
@@ -61,16 +61,17 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
     const cid = req.params.cid as string | undefined;
     const eid = (req.params.eid as string | undefined) ?? null;
     const assigning = req.path.endsWith('/reassign');
+    const bulk = assigning && !eid;
     const deleting = req.path.endsWith('/delete');
-    const path = !cid ? links.drafts : !eid ? links.newEntry(cid)
-      : assigning ? links.reassign(cid, eid) : deleting ? links.delete(cid, eid) : links.edit(cid, eid);
+    const path = !cid ? links.drafts : assigning ? links.reassign(cid, eid ?? undefined)
+      : !eid ? links.newEntry(cid) : deleting ? links.delete(cid, eid) : links.edit(cid, eid);
     const post = req.method === 'POST';
     const csrf = sessions.csrfToken(req);
     let held = false;
     let comparison: 'compare' | 'reconcile' | undefined;
     const fail = (status: number) => {
       const messages: Record<number, string> = {
-        401: t.writerLogin, 403: t.forbidden, 404: t.missing, 409: assigning ? t.assignmentConflict : t.draftConflict,
+        401: t.writerLogin, 403: t.forbidden, 404: t.missing, 409: bulk ? t.contributionConflict : assigning ? t.assignmentConflict : t.draftConflict,
         413: t.formTooLarge, 422: assigning ? t.invalidRecipient : comparison ? t.chooseFields : t.invalidEntry,
       };
       const recovery = assigning && [409, 422, 503].includes(status) && path;
@@ -79,8 +80,8 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
       res.status(status).send(templates.render('error.njk', {
         ...context, message: messages[status] ?? t.unavailable, signIn: status === 401 && signInLink(path),
         comparisonRetry: comparison && [422, 503].includes(status) && comparisonRetry(req.body),
-        recovery, recoveryLabel: t.reassignEntry,
-        assignmentRetry: retryAccount && { account: retryAccount, csrf },
+        recovery, recoveryLabel: bulk ? t.reassignContributions : t.reassignEntry,
+        assignmentRetry: retryAccount && { account: retryAccount, csrf, contributor: bulk && req.body.contributor },
         held, retry: !assigning && !deleting && (status === 409 || (held && [403, 503].includes(status)) ||
           (comparison && [422, 503].includes(status))) && path,
       }));
@@ -158,14 +159,15 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
       const target = { owner, cid, eid, ownerRevision: submission?.binding.owner_revision };
       const collection = links.collection(cid);
       const cancel = eid ? links.entry(cid, eid) : collection;
-      if (assigning && eid) {
+      if (assigning) {
         const result = await reassignment(db, sessions, actor, target, req.body);
-        if ('changed' in result) {
-          markReassigned(res, actor.sessionId, eid);
-          return res.redirect(303, cancel);
+        if (typeof result === 'number') {
+          markReassigned(res, actor.sessionId, eid ?? path, result);
+          return res.redirect(303, eid ? cancel : path);
         }
         return res.status('invalid' in result && result.invalid ? 422 : 200).send(templates.render('reassign.njk', {
-          ...context, ...result, path, csrf, cancel, switches,
+          ...context, ...result, path, csrf, cancel, switches, bulk,
+          completed: bulk && !post && result.item && showReassigned(res, actor.sessionId, path),
         }));
       }
       if (deleting) {

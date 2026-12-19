@@ -130,6 +130,7 @@ export class Sessions extends SessionStore {
       }
       await confirm(false);
       const result = await change(db, {
+        authentication: digest(JSON.stringify([live.recent_auth_time, live.access_token])).toString('base64url'),
         mode: 'oidc', grants, canCreateAndRecover: covers(grants, 'admin'), issuer: this.login.issuer,
       }, () => confirm(false));
       await confirm(true);
