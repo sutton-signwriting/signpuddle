@@ -14,9 +14,6 @@
   <h2>{{ t.entries }} ({{ entryCount }})</h2>
   {% if languages.length or unavailableLanguage %}
   <form class="filters" method="get" action="{{ filterAction }}">
-    {% for key, value in termFields %}
-    <input type="hidden" name="{{ key }}" value="{{ value }}">
-    {% endfor %}
     <label>{{ t.spoken }}
       <select name="spoken">
         {% if not preferred %}<option disabled selected>{{ t.all }}</option>{% endif %}
@@ -26,6 +23,9 @@
         {% endfor %}
       </select>
     </label>
+    {% for key, value in termFields %}
+    <input type="hidden" name="{{ key }}" value="{{ value }}">
+    {% endfor %}
     <button>{{ t.showTerms }}</button>
   </form>
   {% endif %}
