@@ -459,7 +459,7 @@ async function attachment(t) {
   const store = new DiskMedia(root);
   const storage = { pool: db, store, additional: async () => {} };
   app.use(mediaRoutes(db, store, { origin }, sessions));
-  app.use(administration(db, { origin }, sessions, undefined, storage));
+  app.use(administration(db, { origin, issuer: 'https://synthetic.test' }, sessions, undefined, storage));
   app.use(writing(db, { origin }, sessions, undefined, storage));
   const post = (path, fields) => fetch(origin + '/en/collections/' + cid + path, {
     method: 'POST', headers: { origin }, redirect: 'manual',
