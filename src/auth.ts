@@ -171,16 +171,13 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     const state = oidc.randomState();
     // Register before contacting Login. A slow push must never replace the
     // browser binding of a later attempt, even if its response arrives last.
-    if (reader && login.isNexus && intent === 'sign-in') {
+    const readerBound = !!reader && login.isNexus && intent === 'sign-in';
+    if (readerBound) {
       await db.query('DELETE FROM login_windows WHERE expires_at <= clock_timestamp()');
-      if (channel) {
-        await db.query(`INSERT INTO login_windows (reader_digest, state_digest, channel, expires_at)
-          VALUES ($1,$2,$3,clock_timestamp()+interval '10 minutes')
-          ON CONFLICT (reader_digest) DO UPDATE SET state_digest=excluded.state_digest,
-            channel=excluded.channel, expires_at=excluded.expires_at`, [digest(reader), digest(state), channel]);
-      } else {
-        await db.query('DELETE FROM login_windows WHERE reader_digest=$1', [digest(reader)]);
-      }
+      await db.query(`INSERT INTO login_windows (reader_digest, state_digest, channel, expires_at)
+        VALUES ($1,$2,$3,clock_timestamp()+interval '10 minutes')
+        ON CONFLICT (reader_digest) DO UPDATE SET state_digest=excluded.state_digest,
+          channel=excluded.channel, expires_at=excluded.expires_at`, [digest(reader), digest(state), channel]);
     }
     const config = await login.configuration();
     const binding = oidc.randomState();
@@ -203,12 +200,13 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     await db.query('DELETE FROM auth_transactions WHERE expires_at <= clock_timestamp()');
     await db.query(`INSERT INTO auth_transactions
       (state_digest, browser_digest, issuer, client_id, redirect_uri, intent, nonce, verifier, return_path,
-        session_id, initiator_digest, save_expires_at, expires_at)
+        session_id, initiator_digest, save_expires_at, expires_at, reader_bound)
       SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, CASE WHEN $12 THEN started + $14::interval END,
-        started + interval '10 minutes'
+        started + interval '10 minutes', $15
       FROM (SELECT greatest(clock_timestamp(), $13::timestamptz) AS started) attempt`,
-      [digest(state), channel && reader ? windowBinding(reader, channel) : digest(binding), login.issuer, login.clientId, login.callback, intent, nonce, verifier, target.path, sessionId,
-        initiator?.binding, save, started, saveWindow]);
+      [digest(state), channel && reader ? windowBinding(reader, channel) : digest(binding),
+        login.issuer, login.clientId, login.callback, intent, nonce, verifier, target.path, sessionId,
+        initiator?.binding, save, started, saveWindow, readerBound]);
     if (!channel) res.cookie(bindingName, binding, { ...cookie, maxAge: 600_000 });
     res.redirect(303, url.href);
   }
@@ -223,13 +221,13 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     const state = url.searchParams.get('state');
     if ((!binding && !windowDigest) || !state) return failure(res, 400);
     const { rows: [transaction] } = await db.query<{
-      browser_digest: Buffer; expires_at: Date; save_expires_at: Date | null; nonce: string; verifier: string; return_path: string;
+      reader_bound: boolean; browser_digest: Buffer; expires_at: Date; save_expires_at: Date | null; nonce: string; verifier: string; return_path: string;
       intent: Intent; session_id: string | null; initiator_digest: Buffer | null;
     }>(`
       DELETE FROM auth_transactions
       WHERE state_digest=$1 AND browser_digest IN ($2,$6) AND issuer=$3 AND client_id=$4 AND redirect_uri=$5
         AND expires_at > clock_timestamp()
-      RETURNING browser_digest, expires_at, save_expires_at, nonce, verifier, return_path, intent, session_id, initiator_digest
+      RETURNING reader_bound, browser_digest, expires_at, save_expires_at, nonce, verifier, return_path, intent, session_id, initiator_digest
     `, [digest(state), binding ? digest(binding) : null, login.issuer, login.clientId, login.callback, windowDigest]);
     if (!transaction || (transaction.intent === 'sign-in' && Date.now() >= transaction.expires_at.getTime())) return failure(res, 400);
     const channel = windowDigest?.equals(transaction.browser_digest) ? marker : undefined;
@@ -264,7 +262,7 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
       if (!params.get('error') || params.has('code')) return failure(res, 400);
       if (!transaction.session_id) {
         if (params.get('error') !== 'access_denied') return failure(res, 400);
-        if (channel && !(await db.query('DELETE FROM login_windows WHERE state_digest=$1', [digest(state)])).rowCount) {
+        if (transaction.reader_bound && !(await db.query('DELETE FROM login_windows WHERE state_digest=$1', [digest(state)])).rowCount) {
           return failure(res, 403);
         }
         return resume(resolveDestination(target, res.locals.locale));
@@ -288,7 +286,7 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
       ? { entry: target.entry.eid, path: signedInDestination(target, res.locals.locale), expires: transaction.save_expires_at }
       : undefined;
     const session = await sessions.open(req, authorization, transaction.expires_at, initiator?.sessionId, pending,
-      channel ? digest(state) : undefined);
+      transaction.reader_bound ? digest(state) : undefined);
     if (!session) return failure(res, 403);
     res.cookie(sessionName, session.value, { ...cookie, maxAge: session.maxAge });
     return resume(pending?.path ?? signedInDestination(target, session.locale));

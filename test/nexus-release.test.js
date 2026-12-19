@@ -147,6 +147,14 @@ async function restore(t, { root, container, sql, url, web }, cid) {
   const path = await sql('-d', 'signpuddle_test_restore', '-Atc',
     "SELECT '/public/' || c.id || '/' || media_generation || '/' || m.id || '.png' FROM media m JOIN entries e ON m.entry_id=e.id JOIN collections c ON c.id=e.collection_id");
   assert.ok((await readFile(root + path)).equals(await readFile(destination + path)));
+
+  // Backups taken before migration 026 have no active window table.
+  await sql('-c', 'ALTER DATABASE signpuddle_test_restore RENAME TO restored_current');
+  await sql('-c', 'CREATE DATABASE signpuddle_test_restore OWNER signpuddle_test_owner');
+  await docker('exec', container, 'pg_dump', '-U', 'signpuddle_test_owner', '-Fc', '-T', 'login_windows',
+    '-f', '/tmp/earlier.dump', 'signpuddle_test');
+  await docker('exec', container, 'sh', '/tmp/restore', 'staging', '/tmp/earlier.dump');
+  assert.equal(await sessions('signpuddle_test_restore'), '0');
 }
 
 test('offline release check binds the proposed Login client and rejects premature claim delivery', () => {

@@ -1200,3 +1200,32 @@ test('dismissal requires the reader, origin and current attempt', async () => {
   assert.ok(sessionCookie(result));
   await saves(0);
 });
+
+test('only the latest Entry attempt can finish when windows compete with ordinary sign-in', async t => {
+  const browser = await interactiveReader(t);
+  for (const popupFirst of [true, false]) {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true });
+    context.setDefaultTimeout(5000);
+    const reader = await context.newPage();
+    const ordinary = await context.newPage();
+    await ordinary.addInitScript(() => { window.open = () => null; });
+    await reader.goto(englishEntry);
+    await ordinary.goto(englishEntry);
+    async function begin(enhanced) {
+      const page = enhanced ? reader : ordinary;
+      const login = await openLogin(page, enhanced, () => page.getByRole('link', { name: 'Sign in to save' }).click());
+      await login.getByRole('button', { name: 'Continue' }).click();
+      return login;
+    }
+    const before = await sessionState();
+    const older = await begin(popupFirst);
+    const latest = await begin(!popupFirst);
+    await older.getByRole('button', { name: 'Allow' }).click();
+    assert.deepEqual(await sessionState(), before);
+    await older.getByRole('heading', { name: /Unable to complete/ }).waitFor();
+    await returnFromLogin(popupFirst ? ordinary : reader, latest, 'Allow', englishEntry);
+    await (popupFirst ? ordinary : reader).getByRole('button', { name: 'Save to account' }).waitFor();
+    await saves(0);
+    await context.close();
+  }
+});
