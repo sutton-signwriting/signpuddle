@@ -30,14 +30,16 @@
 {% if job.status == 'failed' %}
 <p class="settings-feedback" role="alert" tabindex="-1" autofocus>
   {% if job.digest %}
-    {{ t.importUnchanged }} {{ t.reselectFile if job.error_field else t.staleImport }}
+    {{ t.importUnchanged }}
+    {% if job.error_field %}{{ t.importFields[job.error_field] }} · {{ t.reselectFile }}
+    {% else %}{{ t.staleImport }}{% endif %}
   {% elif job.error_field %}
     {{ t.invalidImport }}
     {% if job.error_row %}{{ t.importRow }} {{ job.error_row }} · {% endif %}{{ job.error_field }}
     {% set label = t.importFields[job.error_field] or t[job.error_field] %}
     {% if label %}({{ label }}){% endif %}
   {% else %}{{ t.conflict }}{% endif %}
-  {% if key %}{{ t.reselectFile }}{% endif %}
+  {% if not job.digest %}{{ t.reselectFile }}{% endif %}
 </p>
 {% endif %}
 {% if job.status == 'succeeded' %}

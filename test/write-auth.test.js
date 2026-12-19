@@ -182,18 +182,24 @@ test('privileged and Site Grant writes reject a caller transaction before author
   }
 });
 
-async function preview() {
+async function preview(age = '0 hours') {
   const row = JSON.stringify({ sign: 'L520x520S10000490x490', terms: ['Iris'] });
   const digest = createHash('sha256').update(row + '\n').digest('hex');
   const { rows: [job] } = await db.query(`INSERT INTO jobs
     (id,collection_id,actor_id,session_id,request_key,mode,encoding,format,input_digest,
-     status,digest,revision,policy_revision,total)
+     status,digest,revision,policy_revision,total,updated_at)
     VALUES (gen_random_uuid(),$1,$2,$3,gen_random_uuid(),'create','FSW','json','input',
-      'preview',$4,1,1,1) RETURNING *`, [cid, actor.id, actor.sessionId, digest]);
+      'preview',$4,1,1,1,now()-$5::interval) RETURNING *`, [cid, actor.id, actor.sessionId, digest, age]);
   await db.query('INSERT INTO import_rows VALUES ($1,1,$2)', [job.id, row]);
   const form = { action: 'approve', review: importReview(actor, job, sessions.authority.authorizationRevision), digest: job.digest, revision: '1', policy_revision: '1' };
   return { job, approve: () => approveImport(sessions, actor, job, form, previous) };
 }
+
+test('a matching review cannot queue a preview past its retention deadline', async () => {
+  const { job, approve } = await preview('25 hours');
+  await assert.rejects(approve(), { status: 409 });
+  assert.deepEqual((await db.query('SELECT * FROM jobs')).rows, [job]);
+});
 
 test('expired confirmation at approval recheck leaves the reviewed preview untouched', async () => {
   const { job, approve } = await preview();

@@ -259,6 +259,7 @@ test('identical previews require approval at the reviewed job only', async () =>
   const second = (await upload()).headers.get('location');
   await work();
   await work();
+  await owner.query('UPDATE jobs SET updated_at=now()');
   const form = controls(await page(first));
   assert.equal(form.digest, controls(await page(second)).digest);
   assert.equal((await post(second, new URLSearchParams(form))).status, 409);
@@ -524,6 +525,33 @@ test('a stale approval form cannot queue a preview after Collection content, pol
   }
 });
 
+async function finishChallenge(challenge) {
+  const redirect = await fetch(challenge.headers.get('location'), { redirect: 'manual' });
+  return fetch(redirect.headers.get('location'), { redirect: 'manual', headers: {
+    cookie: cookie + '; ' + challenge.headers.get('set-cookie').split(';')[0],
+  } });
+}
+
+test('access expiry on submission returns to review without replaying approval', async () => {
+  const job = (await upload()).headers.get('location');
+  await work();
+  const form = controls(await page(job));
+  await owner.query("UPDATE partner_sessions SET access_expires_at=now()-interval '1 minute'");
+  const challenge = await post(job, new URLSearchParams(form));
+  assert.equal(challenge.status, 303);
+  assert.equal(new URL(challenge.headers.get('location')).searchParams.get('prompt'), 'none');
+  const end = await finishChallenge(challenge);
+  const review = end.headers.get('location');
+  assert.equal(review, job + '?continued=1');
+  assert.equal((await post(job, new URLSearchParams(form))).status, 409);
+  await work();
+  assert.doesNotMatch(await page(collection), /Orchid/);
+  const current = controls(await page(review));
+  assert.equal((await post(job, new URLSearchParams(current))).status, 303);
+  await work();
+  assert.match(await page(job), /Import complete/);
+});
+
 test('recent authentication expires after approval and requires a fresh confirmation', async () => {
   const job = await approved();
   await owner.query("UPDATE partner_sessions SET recent_auth_time=now()-interval '16 minutes'");
@@ -533,10 +561,7 @@ test('recent authentication expires after approval and requires a fresh confirma
   const old = controls(await page(job));
   const challenge = await approve(job, { returnTo: path });
   assert.equal(new URL(challenge.headers.get('location')).searchParams.get('max_age'), '900');
-  const redirect = await fetch(challenge.headers.get('location'), { redirect: 'manual' });
-  const end = await fetch(redirect.headers.get('location'), { redirect: 'manual', headers: {
-    cookie: cookie + '; ' + challenge.headers.get('set-cookie').split(';')[0],
-  } });
+  const end = await finishChallenge(challenge);
   assert.equal(end.headers.get('location'), job);
   const replay = await post(job, new URLSearchParams(old));
   assert.equal(replay.status, 409);
@@ -551,19 +576,24 @@ test('recent authentication expires after approval and requires a fresh confirma
   assert.match(await page(job), /Import complete/);
 });
 
-test('renewal between approval and application pauses the job for another review', async () => {
-  const job = await approved();
-  await owner.query('UPDATE partner_sessions SET authorization_revision=authorization_revision+1');
-  await work();
-  const paused = await page(job);
-  assert.match(paused, /approve to continue/);
-  assert.match(paused, /Orchid/);
-  assert.doesNotMatch(await page(collection), /Orchid/);
-  assert.equal((await owner.query("SELECT FROM audit_events WHERE action='entry-import'")).rowCount, 0);
-  assert.equal((await approve(job)).status, 303);
-  await work();
-  assert.match(await page(job), /Import complete/);
-});
+for (const [reason, change] of [
+  ['a job queued before approval binding', 'UPDATE jobs SET approval_marker=NULL'],
+  ['authorization renewal after approval', 'UPDATE partner_sessions SET authorization_revision=authorization_revision+1'],
+]) {
+  test(reason + ' pauses application for another review', async () => {
+    const job = await approved();
+    await owner.query(change);
+    await work();
+    const paused = await page(job);
+    assert.match(paused, /approve to continue/);
+    assert.match(paused, /Orchid/);
+    assert.doesNotMatch(await page(collection), /Orchid/);
+    assert.equal((await owner.query("SELECT FROM audit_events WHERE action='entry-import'")).rowCount, 0);
+    assert.equal((await approve(job)).status, 303);
+    await work();
+    assert.match(await page(job), /Entries applied 1/);
+  });
+}
 
 test('revoking Collection admin after approval prevents application and status access', async () => {
   const job = await approved();
@@ -611,7 +641,11 @@ test('a stale Collection and a changed staged batch both roll back without parti
   await approve(job);
   await owner.query("UPDATE import_rows SET payload=replace(payload,'Iris','Daisy') WHERE ordinal=2");
   await work();
-  assert.match(await page(job), /Import failed/);
+  const failure = await page(job);
+  assert.match(failure, /Import failed/);
+  assert.match(failure, /Checksum/);
+  assert.match(failure, /No Entries changed/);
+  assert.ok(controls(failure).key);
   assert.doesNotMatch(await page(collection), /Orchid|Daisy|Iris/);
   assert.equal((await owner.query("SELECT FROM audit_events WHERE action='entry-import'")).rowCount, 0);
   assert.equal((await owner.query('SELECT FROM entry_revisions')).rowCount, 0);
@@ -731,6 +765,7 @@ test('expired previews lose their approval controls and cannot be replayed', asy
   await owner.query("UPDATE jobs SET updated_at=now()-interval '2 days'");
   const beforeCleanup = await page(job);
   assert.match(beforeCleanup, /Expired/);
+  assert.ok(controls(beforeCleanup).key);
   assert.doesNotMatch(beforeCleanup, /Orchid|Approve/);
   assert.equal((await post(job, new URLSearchParams(form))).status, 409);
   await work();
@@ -985,25 +1020,32 @@ const uploadLabels = {
   },
 };
 
+const importSizes = [[390, 844], [768, 1024], [1440, 900]];
+
+async function importBrowser(t, javaScriptEnabled) {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const screen = await browser.newPage({
+    javaScriptEnabled, ignoreHTTPSErrors: true, hasTouch: true,
+    extraHTTPHeaders: { 'x-forwarded-for': '198.51.100.' + visitor },
+  });
+  screen.setDefaultTimeout(5000);
+  cookie = await signIn(origin);
+  await screen.context().addCookies([{ name: '__Host-signpuddle', value: cookie.split('=')[1], url: origin, secure: true }]);
+  await owner.query('UPDATE collections SET name=$1 WHERE id=$2', ['Jardim'.repeat(30), cid]);
+  const fits = () => screen.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+  const focused = locator => locator.evaluate(node => node === document.activeElement);
+  return { screen, fits, focused };
+}
+
 for (const javaScriptEnabled of [false, true]) {
   test('localized private upload and review ' + (javaScriptEnabled ? 'with' : 'without') + ' JavaScript', async t => {
-    const browser = await chromium.launch();
-    t.after(() => browser.close());
-    const screen = await browser.newPage({
-      javaScriptEnabled, ignoreHTTPSErrors: true, hasTouch: true,
-      extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.' + visitor },
-    });
-    screen.setDefaultTimeout(5000);
-    const browserCookie = await signIn(origin);
-    await screen.context().addCookies([{ name: '__Host-signpuddle', value: browserCookie.split('=')[1], url: origin, secure: true }]);
-    await owner.query('UPDATE collections SET name=$1 WHERE id=$2', ['Jardim'.repeat(30), cid]);
+    const { screen, fits, focused } = await importBrowser(t, javaScriptEnabled);
     const id = '10000000-0000-4000-8000-000000000001';
     const entries = [{ id, sign: '𝠂𝤚𝤚񀀁𝣼𝣼', terms: ['Orquídea'], text: 'وصف'.repeat(100) }];
     const bytes = Buffer.from(JSON.stringify({ version: 1, collection: cid, encoding: 'SWU', entries }));
-    const fits = () => screen.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
-    const focused = locator => locator.evaluate(node => node === document.activeElement);
     const file = screen.getByLabel(/UTF-8/);
-    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+    for (const [width, height] of importSizes) {
       await screen.setViewportSize({ width, height });
       for (const [locale, labels] of Object.entries(uploadLabels)) {
         const url = origin + path.replace('/en/', '/' + locale + '/');
@@ -1083,23 +1125,18 @@ const approvalLabels = {
 
 for (const javaScriptEnabled of [false, true]) {
   test('localized approval and recovery ' + (javaScriptEnabled ? 'with' : 'without') + ' JavaScript', async t => {
-    const browser = await chromium.launch();
-    t.after(() => browser.close());
-    const screen = await browser.newPage({
-      javaScriptEnabled, ignoreHTTPSErrors: true, hasTouch: true,
-      extraHTTPHeaders: { 'x-forwarded-for': '198.51.100.' + visitor },
-    });
-    screen.setDefaultTimeout(5000);
-    await screen.context().addCookies([{ name: '__Host-signpuddle', value: cookie.split('=')[1], url: origin, secure: true }]);
-    await owner.query('UPDATE collections SET name=$1 WHERE id=$2', ['Jardim'.repeat(30), cid]);
+    const { screen, fits, focused } = await importBrowser(t, javaScriptEnabled);
     const main = screen.getByRole('main');
-    const focused = locator => locator.evaluate(node => node === document.activeElement);
-    const fits = () => screen.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
     const heading = main.getByRole('heading', { level: 2 });
-    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+    for (const [width, height] of importSizes) {
       await screen.setViewportSize({ width, height });
       for (const [locale, labels] of Object.entries(approvalLabels)) {
-        const job = (await upload()).headers.get('location');
+        const ack = width === 1440 ? await upload(JSON.stringify({
+          version: 1, encoding: 'SWU', collection: cid,
+          entries: [{ id: '10000000-0000-4000-8000-000000000001', sign: '𝠂𝤚𝤚񀀁𝣼𝣼', terms: ['Orchid'] }],
+        }), { mode: 'update', encoding: 'SWU' }) : await upload();
+        assert.equal(ack.status, 202);
+        const job = ack.headers.get('location');
         await work();
         const url = origin + job.replace('/en/', '/' + locale + '/');
         const status = main.getByRole('link', { name: uploadLabels[locale].status });
@@ -1108,6 +1145,7 @@ for (const javaScriptEnabled of [false, true]) {
         assert.equal(await screen.evaluate(() => document.dir), locale === 'ar' ? 'rtl' : 'ltr');
         assert.ok(await focused(heading));
         assert.ok((await main.innerText()).includes('Orchid'));
+        if (width === 1440) await screen.keyboard.press('Tab'); // Update previews link to the Entry.
         await screen.keyboard.press('Tab');
         assert.ok(await focused(approveButton));
         if (width === 1440) {
@@ -1118,12 +1156,25 @@ for (const javaScriptEnabled of [false, true]) {
           assert.ok((await heading.innerText()).includes(labels.stale));
           assert.ok(await focused(heading));
           assert.equal(await approveButton.count(), 0);
+          const choices = uploadLabels[locale];
+          assert.equal(await main.getByLabel(choices.mode).inputValue(), 'update');
+          assert.equal(await main.getByLabel(choices.encoding).inputValue(), 'SWU');
+          assert.equal(await main.getByLabel(choices.format).inputValue(), 'json');
           assert.doesNotMatch(await main.innerText(), /Orchid/);
           assert.ok(await fits());
           continue;
         }
+        if (width === 390) {
+          await owner.query('UPDATE partner_sessions SET recent_auth_time=NULL');
+          const callback = screen.waitForResponse(response => response.url().startsWith(origin + '/auth/callback'));
+          await approveButton.press('Enter');
+          assert.equal((await callback).status(), 303);
+          assert.equal(screen.url(), url);
+          assert.equal(await heading.innerText(), uploadLabels[locale].review);
+          assert.ok(await focused(heading));
+        }
         await approveButton.press('Enter');
-        assert.equal(await heading.innerText(), labels.queued);
+        await main.getByRole('heading', { name: labels.queued, exact: true }).waitFor();
         assert.ok(await focused(heading));
         if (width === 390) {
           await owner.query('UPDATE partner_sessions SET authorization_revision=authorization_revision+1');
@@ -1132,28 +1183,32 @@ for (const javaScriptEnabled of [false, true]) {
         }
         await work();
         await status.press('Enter');
+        await approveButton.or(main.getByRole('button', { name: labels.retry })).waitFor();
         assert.ok(await focused(heading));
         assert.ok(await fits());
         if (width === 390) {
           assert.ok((await heading.innerText()).includes(labels.paused));
           await approveButton.tap();
-          await main.getByRole('heading', { name: labels.queued, exact: true }).waitFor();
         } else {
           const retry = main.getByRole('button', { name: labels.retry });
           await screen.keyboard.press('Tab');
           assert.ok(await focused(retry));
           await retry.press('Enter');
         }
-        assert.equal(await heading.innerText(), labels.queued);
+        await main.getByRole('heading', { name: labels.queued, exact: true }).waitFor();
         await work();
         await status.press('Enter');
         assert.equal(screen.url(), url);
-        assert.equal(await heading.innerText(), labels.complete);
+        await main.getByRole('heading', { name: labels.complete, exact: true }).waitFor();
         assert.ok(await focused(heading));
         const receipt = await main.getByRole('status').innerText();
         assert.ok(receipt.includes(labels.applied) && receipt.includes(job.split('/').at(-1)));
         assert.ok(await fits());
         assert.equal(await main.getByRole('button').count(), 0);
+        await main.getByRole('link', { name: /Jardim/ }).click();
+        await screen.goBack();
+        assert.equal(screen.url(), url);
+        assert.equal(await main.getByRole('status').innerText(), receipt);
       }
     }
     assert.equal((await owner.query("SELECT FROM terms WHERE term='Orchid'")).rowCount, 6);

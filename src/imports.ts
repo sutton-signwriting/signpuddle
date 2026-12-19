@@ -66,7 +66,7 @@ export function imports(db: Pool, login: { origin: string; issuer?: string }, se
       }
       const activity = id ? 'poll' : req.query.continued === '1' ? 'background' : undefined;
       const actor = await sessions.use(req, write ? undefined : activity);
-      if (actor && !actor.id && !write && req.query.continued !== '1') {
+      if (actor && !actor.id && (write ? id : req.query.continued !== '1')) {
         return challenge(res, path, 'continue', actor.sessionId);
       }
       if (!actor?.id || !csrf) return fail(id ? 404 : 401);
@@ -108,8 +108,10 @@ export function imports(db: Pool, login: { origin: string; issuer?: string }, se
         return res.redirect(303, path);
       }
       await recheckSession();
-      if (job.unavailable) return render({ job: { ...job, status: job.unavailable } });
-      if (job.status === 'failed' && !job.digest) return render({ job, key: randomUUID(), choices: job });
+      const status = job.unavailable ?? job.status;
+      if (status === 'staleImport' || status === 'expired' || status === 'failed') {
+        return render({ job: { ...job, status }, key: randomUUID(), choices: job });
+      }
       render({
         job, review: importReview(actor, job, actor.authorizationRevision),
         samples: job.samples?.map(payload => JSON.parse(payload)),
