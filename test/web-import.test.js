@@ -162,7 +162,9 @@ async function approve(job, changes = {}) {
 
 test('only the approved digest and revision publish, once, through word and sign search', async () => {
   const form = controls(await page(path));
-  const job = (await upload(input, form)).headers.get('location');
+  const forged = json([{ sign, terms: ['Orchid'], usr: 'Secret', owner_id: cid,
+    entry_owners: [{ username: 'Secret', provenance: 'reviewed' }] }]);
+  const job = (await upload(forged, form)).headers.get('location');
   await work();
   assert.equal((await approve(job, { digest: '0'.repeat(64) })).status, 409);
   assert.equal((await approve(job, { revision: '999' })).status, 409);
@@ -173,7 +175,7 @@ test('only the approved digest and revision publish, once, through word and sign
   assert.doesNotMatch(await page(collection), /Orchid/);
   await Promise.all([work(), work()]);
   assert.match(await page(job), /Import complete/);
-  assert.equal((await upload(input, form)).headers.get('location'), job);
+  assert.equal((await upload(forged, form)).headers.get('location'), job);
   assert.equal((await approve(job, approval)).status, 303);
   await work();
   const results = await page(collection + '/search?q=orchid');
@@ -185,6 +187,8 @@ test('only the approved digest and revision publish, once, through word and sign
   assert.match(await page(collection + '/search?type=sign&q=' + sign), /Orchid/);
   assert.doesNotMatch(await page(collection + '?list=mine'), /Orchid/);
   assert.equal((await owner.query('SELECT owner_id FROM entries WHERE id=$1', [created.entry_id])).rows[0].owner_id, null);
+  assert.equal((await owner.query('SELECT FROM legacy_entry_owners')).rowCount, 0);
+  assert.doesNotMatch(split, /Secret/);
 });
 
 test('validation rolls back at the first batch boundary after heartbeat loss', async t => {
@@ -533,7 +537,7 @@ test('a CSV update keeps the Entry identity and replaces its terms and search pr
     VALUES ('https://author.invalid', 'author') RETURNING id`);
   await owner.query("UPDATE entries SET topic='Garden plants', owner_id=$2 WHERE id=$1", [eid, author.id]);
   const csv = 'version,encoding,id,legacy_sid,sign,signtext,terms,text,source,detail,attribution,created_at,updated_at,media\n' +
-    `1,FSW,${eid},23,R520x520S10011490x490,,"[""Lily"",""Lírio""]","line 1\nline 2",,,,,,[]\n`;
+    `1,FSW,${eid},23,R520x520S10011490x490,,"[""Lily"",""Lírio""]","line 1\nline 2",,,Uploaded author,,,[]\n`;
   const job = (await upload(csv, { format: 'csv', mode: 'update' })).headers.get('location');
   await work();
   assert.match(await page(job), /Updates 1/);
@@ -542,6 +546,8 @@ test('a CSV update keeps the Entry identity and replaces its terms and search pr
   assert.match(await page(job), /Import complete/);
   const entry = await page(collection + '/entries/' + eid);
   assert.match(entry, /Garden plants/);
+  assert.match(entry, /Uploaded author/);
+  assert.equal((await owner.query('SELECT FROM legacy_entry_owners')).rowCount, 0);
   assert.equal((await owner.query('SELECT owner_id FROM entries WHERE id=$1', [eid])).rows[0].owner_id, author.id);
   assert.match(entry, /Original credit.*Demo author/s);
   assert.deepEqual(entry.match(/Revision [0-9]+/g), ['Revision 2']);

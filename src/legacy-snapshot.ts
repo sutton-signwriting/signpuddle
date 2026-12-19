@@ -63,7 +63,9 @@ export function openSnapshot(file: string) {
   const source = new DatabaseSync(pathToFileURL(file).href + '?immutable=1', { readOnly: true });
   source.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON');
   const tables = source.prepare('PRAGMA main.table_list').all();
-  for (const table of ['collections', 'entries', 'terms', 'puddleuser', 'attachments', 'messages']) {
+  const required = ['collections', 'entries', 'terms', 'puddleuser', 'attachments', 'messages'];
+  if (tables.some(t => t.name === 'entry_owners')) required.push('entry_owners');
+  for (const table of required) {
     if (!tables.some(t => t.schema === 'main' && t.type === 'table' && t.name === table) ||
         source.prepare(`PRAGMA main.table_xinfo(${table})`).all().some(column => column.hidden !== 0)) {
       source.close();
@@ -127,4 +129,11 @@ export function readGrants(source: DatabaseSync, selection: number | undefined) 
   const rows = read(source, 'puddleuser', 'puddle user security',
     selection ? 'WHERE puddle COLLATE BINARY=?' : '', selection ? 'sgn' + selection : undefined);
   return group(rows, 'puddle');
+}
+
+// Older six-table snapshots carry public credit only.
+export function readOwners(source: DatabaseSync, selection: number | undefined) {
+  if (!source.prepare("SELECT 1 FROM main.sqlite_schema WHERE name='entry_owners'").get()) return new Map<unknown, Row[]>();
+  return group(read(source, 'entry_owners', 'source sgn sid username provenance checkpoint',
+    selection ? "WHERE typeof(sgn)='integer' AND sgn=?" : '', selection), 'sgn');
 }

@@ -58,7 +58,7 @@ Signed-in readers can use **Save to account** on an Entry or preview.
 **Saved** follows the account across sessions and devices. Only readable
 Entries appear. Removing an account save leaves visit bookmarks unchanged.
 Use `list=mine` to filter by current Entry ownership. For OIDC and local
-installations, migrate through 029 and grant the web role SELECT on
+installations, migrate through 030 and grant the web role SELECT on
 `active_entry_owners` and SELECT, INSERT and DELETE on `saved_entries`.
 
 Search a Collection at `/:locale/collections/:cid/search` with `q` and an
@@ -136,7 +136,7 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 029 and grant the web role the following additional permissions.
+migrations through 030 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
@@ -336,7 +336,7 @@ for the web service and the account CLI. Nexus always requires OIDC.
 An unconfigured development server still supports anonymous browsing.
 A Login outage never switches authentication modes.
 
-Build and migrate through 029. Migration 007 generates a permanent issuer
+Build and migrate through 030. Migration 007 generates a permanent issuer
 for this database. Preserve it on restore and initialize a fresh database
 for each independent installation. In addition to the public views in
 Local development, grant the following permissions to the web role
@@ -406,7 +406,7 @@ no account sync, legacy claim binding or Activity Telemetry.
 
 ## Writing Entries
 
-For either authentication mode migrate through 029 and grant the web role
+For either authentication mode migrate through 030 and grant the web role
 these additional permissions. Anonymous-only installations still need just
 the public views listed above.
 
@@ -466,7 +466,7 @@ installations, which cannot supply Site Grants.
 
 ## Web import
 
-Migrate through 029 and add these permissions to the authenticated role
+Migrate through 030 and add these permissions to the authenticated role
 used by the web service and worker, alongside the Entry and session grants.
 
 ```sql
@@ -526,7 +526,7 @@ beyond the initial lease and session closure after renewal on synthetic data.
 
 ## Collection exports
 
-Migrate through 029. Every authenticated writer needs the queue grants
+Migrate through 030. Every authenticated writer needs the queue grants
 because the Collection trigger runs inside the writing transaction.
 Apply the [offline grants](db/import-grants.sql) to the migration role.
 For the authenticated web and worker role, also apply the Web import,
@@ -589,7 +589,7 @@ ranges. No private SignMaker feed is published.
 
 ## Offline legacy migration
 
-Build the release, migrate through 029 and grant the web role SELECT on
+Build the release, migrate through 030 and grant the web role SELECT on
 `legacy_ui`. Provision a separate database login `signpuddle_import` with
 CONNECT and apply `db/import-grants.sql` as owner. Run from the release root
 on Node 22.13+ or newer LTS with FFmpeg and util-linux. Load the operator
@@ -597,7 +597,7 @@ on Node 22.13+ or newer LTS with FFmpeg and util-linux. Load the operator
 PostgreSQL statement and parameter logging disabled for this operation.
 Use invented data only in development, staging, tests and ticket evidence.
 
-To prepare the six-table export from a frozen, read-only `sp20/data` tree,
+To prepare the export from a frozen, read-only `sp20/data` tree,
 run the converter after `npm run build`. Use a dedicated private output
 directory outside the source tree. The command replaces the SQLite file
 and prints JSON counts.
@@ -633,11 +633,19 @@ By default `puddleuser` is empty. Only for authorized migrations,
 `--include-users` reads selected username grants from `$DATA/security.db`
 without copying email or password columns. Entry attribution retains `usr`.
 
+Only add `--trust-usr` when the operator has verified that the original
+Entry `usr` attributes in the selected frozen SPML identify historical
+owners. This option writes a separate private `entry_owners` table from
+those attributes. It does not require `--include-users`. Omit it for
+unverified or mixed sources. Public attribution and original credit alone
+never establish ownership. Keep the export and its directory private.
+
 Use an approved, frozen UTF-8 SQLite export in its own read-only directory
 outside the checkout and separate from the media store. Finish and close the
 export with no pending journal or WAL. Keep temporary space private. Never
 point the importer at a live database, credential store or backup tree.
-This release accepts six ordinary SQLite tables, including empty ones.
+Supply six ordinary SQLite tables, including empty ones, and optionally
+`entry_owners` for reviewed historical ownership.
 It opens the snapshot immutable and read-only. It has no PHP or XML parser.
 
 | Table | Columns in the approved export |
@@ -648,6 +656,7 @@ It opens the snapshot immutable and read-only. It has no PHP or XML parser.
 | attachments | sgn, sid, attachment, filename, mime |
 | puddleuser | puddle, user, security |
 | messages | ui, locale, key, message, reviewed |
+| entry_owners (optional) | source, sgn, sid, username, provenance, checkpoint |
 
 - Use positive 32-bit integers for sgn, sid, ordinal and ui. Scope sid to
   sgn and ordinal to the Entry. Supply UTC timestamps ending in Z with
@@ -656,6 +665,16 @@ It opens the snapshot immutable and read-only. It has no PHP or XML parser.
   least one of sign and signtext. Use the Collection form's approved kinds,
   icons and geography. Uncertain integer access defaults become 0/0 and
   set `collections.policy_review`.
+- Each owner reference requires source `sp20`, the exact numeric pair,
+  and an exact nonblank username of at most 256 UTF-16 code units.
+  Use `spml-usr` for the one verified original and `reviewed` for separately
+  verified references to the same owner. For each reference, `checkpoint`
+  is the lowercase hex SHA-256 of UTF-8
+  `JSON.stringify(["sp20", sgn, sid, provenance, username])`. This detects
+  inconsistent records. Trust comes from approval of the offline snapshot.
+  Identical names count once. Conflicting originals or any invalid reference
+  leave the entire Entry without new evidence. Review the protected source
+  and prepare a corrected export. Never reconstruct names from attribution.
 - Each attachment has a stable text key within the Entry. Place the actual
   file beside the snapshot under `media/sgn<N>/<sid>/<filename>`. Supply
   a single filename and the MIME declared by the export. Symlinks, path
@@ -702,6 +721,15 @@ by kind. Accepted counts describe validated changes before rollback.
 pending grants, `verified` counts matching stored originals, and
 `policyReview` counts closed policies requiring review. Quarantine lists
 safe references by kind, one-based processing order and reason.
+The `owners` totals count Entries by new evidence (`accepted`), matching
+evidence (`skipped`), existing ownership (`transferred`) and missing,
+ambiguous or inconsistent references (`review`, including orphan groups).
+Review alone does not prevent content import. Migration 030 keeps the
+references in `legacy_entry_owners` and pins the set to the Entry checkpoint
+in `migration_items.owner_digest`. Reapply a reviewed snapshot to supply
+evidence for an unchanged older import. Conflicting evidence on replay
+requires investigation. The importer never assigns a principal or grants
+access from an owner reference.
 Keep the original snapshot immutable and correct a separate export.
 Before cutover run full reconciliation and check missing, conflicts,
 rejections, pending totals, verified checksums and policy reviews.
@@ -758,7 +786,7 @@ end-to-end staging proof for all three claim paths under ticket 24.
 
 ## Legacy bookmarks on signbank.org
 
-Migrate through 029, rerun `db/import-grants.sql` and grant the web role
+Migrate through 030, rerun `db/import-grants.sql` and grant the web role
 `SELECT ON legacy_entry_keys`. Replay the complete snapshot with `--apply`
 and reconcile it before enabling redirects. The importer reserves source
 numbers even for quarantined rows so bare Entry links stay unambiguous.
@@ -1321,7 +1349,7 @@ against production or modify legacy backups.
 3. Use [offline migration](#offline-legacy-migration) with the current
    `db/import-grants.sql`, the instance service account for file ownership,
    and a dedicated import login in protected configuration. Confirm the
-   database, storage and final six-table snapshot before applying. Stop at
+   database, storage and final snapshot before applying. Stop at
    every error or unexpected count. Compare the plan to the source inventory.
 
 ```sh

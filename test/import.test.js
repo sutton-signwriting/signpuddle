@@ -1,6 +1,7 @@
 import { legacySnapshot } from '../support/legacy.js';
 import { sample } from '../support/media.js';
 import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, readdir, symlink, writeFile, readFile } from 'node:fs/promises';
@@ -294,6 +295,7 @@ test('sp20 snapshot round-trips through dry run, apply and reconciliation', asyn
     <entry id="1"><term>search</term><text>Search</text></entry></spml>`);
   await exec(process.execPath, ['dist/src/signpuddle-snapshot.js', '--sp20-data', data, '--out', file, '--all']);
   const plan = await run('--dry-run');
+  assert.equal(plan.owners.review, 1);
   assert.equal(plan.entries.accepted, 1);
   assert.equal(plan.catalogs.accepted, 1);
   assert.equal(plan.attachments.accepted, 1);
@@ -308,4 +310,155 @@ test('sp20 snapshot round-trips through dry run, apply and reconciliation', asyn
   assert.equal(report.entries.skipped, 1);
   assert.equal(report.verified, 1);
   assert.equal(report.catalogs.skipped, 1);
+});
+
+test('only approved original usr survives conversion as exact scoped ownership evidence', async t => {
+  const { dir, file, run } = await snapshot(t);
+  const data = join(dir, 'data');
+  await mkdir(join(data, 'spml'), { recursive: true });
+  const files = new Map([[41, ' Secret Café '], [42, 'secret Cafe\u0301']]);
+  for (const [sgn, usr] of files) {
+    await writeFile(join(data, 'spml', 'sgn' + sgn + '.spml'), `<spml type="sgn" puddle="${sgn}">
+      <entry id="9" usr="${usr}"><term>M520x520S10000490x490</term></entry>
+      <entry id="10" usr=" "><term>M520x520S10000490x490</term></entry></spml>`);
+  }
+  const convert = async (...options) => {
+    const { stdout, stderr } = await exec(process.execPath, ['dist/signpuddle-snapshot.js',
+      '--sp20-data', data, '--out', file, '--all', ...options]);
+    assert.doesNotMatch(stdout + stderr, /secret|caf/i);
+    return JSON.parse(stdout);
+  };
+  assert.equal((await convert()).entry_owners, undefined);
+  for (let pass = 0; pass < 2; pass++) {
+    assert.equal((await convert('--trust-usr')).entry_owners, 2);
+    const db = new DatabaseSync(file, { readOnly: true });
+    const rows = db.prepare('SELECT * FROM entry_owners ORDER BY sgn').all();
+    db.close();
+    assert.deepEqual(rows.map(row => ({ ...row })), [...files].map(([sgn, username]) => ({
+      source: 'sp20', sgn, sid: 9, username, provenance: 'spml-usr',
+      checkpoint: createHash('sha256').update(JSON.stringify(['sp20', sgn, 9, 'spml-usr', username])).digest('hex'),
+    })));
+    const original = await readFile(file);
+    const expected = { accepted: pass ? 0 : 2, skipped: pass ? 2 : 0, review: 2, transferred: 0 };
+    assert.deepEqual((await run('--dry-run')).owners, expected);
+    if (!pass) assert.equal((await owner.query('SELECT * FROM entries')).rowCount, 0);
+    assert.deepEqual((await run('--apply')).owners, expected);
+    assert.deepEqual((await run('--reconcile')).owners, { accepted: 0, skipped: 2, review: 2, transferred: 0 });
+    assert.deepEqual(await readFile(file), original);
+  }
+  const { rows } = await owner.query(`SELECT o.source, o.sgn, o.sid, o.username, o.provenance, e.attribution,
+      e.original_credit, e.owner_id, e.revision, m.outcome
+    FROM legacy_entry_owners o JOIN entries e ON e.id=o.entry_id AND e.legacy_sid=o.sid
+    JOIN collections c ON c.id=e.collection_id AND c.legacy_sgn=o.sgn
+    JOIN migration_items m ON m.source=o.source AND m.collection_id=c.id AND m.entity='entries'
+      AND m.source_key=o.source_key AND m.revision=e.revision AND m.owner_digest IS NOT NULL ORDER BY o.sgn`);
+  assert.deepEqual(rows, [...files].map(([sgn, username]) => ({ source: 'sp20', sgn, sid: 9,
+    username, provenance: 'spml-usr', attribution: username, original_credit: username, owner_id: null,
+    revision: 1, outcome: 'accepted' })));
+  for (const table of ['principals', 'pending_grants', 'collection_grants', 'claim_bindings']) {
+    assert.equal((await owner.query('SELECT * FROM ' + table)).rowCount, 0);
+  }
+});
+
+function ownerExport(source) {
+  source.exec('CREATE TABLE entry_owners(source,sgn,sid,username,provenance,checkpoint)');
+  const add = source.prepare("INSERT INTO entry_owners VALUES ('sp20',?,9,?,?,?)");
+  return (sgn, username, provenance = 'reviewed') => add.run(BigInt(sgn), username, provenance,
+    createHash('sha256').update(JSON.stringify(['sp20', sgn, 9, provenance, username])).digest('hex'));
+}
+
+test('approved aliases backfill once without publishing evidence or changing credit, even after transfer', async t => {
+  const { source, run } = await snapshot(t, 141);
+  await run('--apply');
+  const { rows: [entry] } = await owner.query('SELECT id,collection_id FROM entries');
+  const add = ownerExport(source);
+  const names = ['Secret', 'secret', ' Secret ', 'Secret Café', 'Secret Cafe\u0301'];
+  for (const name of names) add(141, name);
+  add(141, 'Secret');
+  add(141, 'Secret', 'spml-usr');
+  assert.equal((await run('--reconcile', 141, 2)).missing, 1);
+  assert.equal((await run('--apply')).owners.accepted, 1);
+  assert.equal((await run('--resume')).owners.skipped, 1);
+  const stored = async () => (await owner.query('SELECT username FROM legacy_entry_owners')).rows.map(r => r.username).sort();
+  assert.deepEqual(await stored(), names.sort());
+  assert.deepEqual((await owner.query('SELECT revision,attribution,original_credit,owner_id FROM entries')).rows,
+    [{ revision: 1, attribution: 'Imaginary author', original_credit: 'Imaginary author', owner_id: null }]);
+  await grantVisits(owner);
+  await owner.query('GRANT SELECT ON public_collections, public_entries, public_terms TO health_probe');
+  const page = await fetch(origin + '/en/collections/' + entry.collection_id + '/entries/' + entry.id);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /Imaginary author/);
+  assert.doesNotMatch(html, /secret|spml-usr|reviewed/i);
+  source.exec("UPDATE entries SET attribution='New display credit'");
+  await run('--apply');
+  assert.equal((await run('--reconcile')).owners.skipped, 1);
+  const { rows: [recipient] } = await owner.query("INSERT INTO principals(issuer,subject) VALUES ('local','recipient') RETURNING id");
+  await owner.query('UPDATE entries SET owner_id=$1', [recipient.id]);
+  assert.equal((await run('--resume')).owners.transferred, 1);
+  add(141, 'Secret replacement');
+  assert.equal((await run('--apply', 141, 2)).conflicts, 1);
+  assert.deepEqual(await stored(), names);
+  assert.deepEqual((await owner.query('SELECT id,owner_id,revision,attribution,original_credit FROM entries')).rows,
+    [{ id: entry.id, owner_id: recipient.id, revision: 2, attribution: 'New display credit', original_credit: 'Imaginary author' }]);
+});
+
+test('missing, inconsistent or ambiguous evidence leaves the whole Entry unowned for review', async t => {
+  const { source, run } = await snapshot(t, 151, 152, 153, 154, 155, 156, 157);
+  const add = ownerExport(source);
+  for (let n = 151; n <= 157; n++) add(n, 'Secret original', 'spml-usr');
+  add(151, 'Secret other', 'spml-usr');
+  add(152, 'Secret other');
+  source.exec(`UPDATE entry_owners SET provenance=NULL WHERE sgn=152 AND username='Secret other';
+    UPDATE entry_owners SET source='other' WHERE sgn=153;
+    UPDATE entry_owners SET username=username||char(0)||'extra' WHERE sgn=154;
+    UPDATE entry_owners SET username=CAST(x'80' AS TEXT) WHERE sgn=155;
+    UPDATE entry_owners SET checkpoint=(SELECT checkpoint FROM entry_owners WHERE sgn=153) WHERE sgn=156;
+    UPDATE entry_owners SET checkpoint=NULL WHERE sgn=157;
+    INSERT INTO entry_owners SELECT source,158,sid,username,provenance,checkpoint FROM entry_owners WHERE sgn=157`);
+  assert.equal((await run('--dry-run', 152)).owners.review, 1);
+  assert.equal((await run('--apply')).owners.review, 8);
+  assert.equal((await owner.query('SELECT * FROM legacy_entry_owners')).rowCount, 0);
+  assert.equal((await owner.query(`SELECT * FROM entries WHERE owner_id IS NULL
+    AND attribution='Imaginary author' AND original_credit=attribution`)).rowCount, 7);
+  source.exec('ALTER TABLE entry_owners RENAME TO unchecked; CREATE VIEW entry_owners AS SELECT * FROM unchecked');
+  await run('--apply', undefined, 1);
+});
+
+test('local edits, invalid checkpoints and drifted owner sets cannot be blessed by replay', async t => {
+  const { source, run } = await snapshot(t, 161, 162, 163, 164);
+  await run('--apply');
+  const add = ownerExport(source);
+  for (let n = 161; n <= 164; n++) add(n, 'Secret original');
+  await owner.query(`UPDATE entries SET attribution='Local', revision=revision+1
+      WHERE collection_id=(SELECT id FROM collections WHERE legacy_sgn=161);
+    UPDATE migration_items SET outcome='partial' WHERE entity='entries'
+      AND collection_id=(SELECT id FROM collections WHERE legacy_sgn=162);
+    INSERT INTO principals(issuer,subject) VALUES ('local','earlier');
+    UPDATE entries SET owner_id=(SELECT id FROM principals WHERE subject='earlier')
+      WHERE collection_id=(SELECT id FROM collections WHERE legacy_sgn=164)`);
+  assert.equal((await run('--apply', 161, 2)).conflicts, 1);
+  assert.equal((await run('--resume', 162, 2)).conflicts, 1);
+  await run('--apply', 163);
+  await owner.query("UPDATE legacy_entry_owners SET username='Secret drift'");
+  assert.equal((await run('--reconcile', 163, 2)).conflicts, 1);
+  source.exec("UPDATE entries SET text='Changed' WHERE sgn=163");
+  assert.equal((await run('--apply', 163, 2)).conflicts, 1);
+  assert.equal((await run('--apply', 164)).owners.transferred, 1);
+  assert.deepEqual((await owner.query('SELECT sgn,username FROM legacy_entry_owners')).rows,
+    [{ sgn: 163, username: 'Secret drift' }]);
+  assert.equal((await owner.query("SELECT FROM entries WHERE attribution='Local' AND original_credit='Imaginary author'")).rowCount, 1);
+  assert.equal((await owner.query("SELECT FROM entries WHERE text='Changed'")).rowCount, 0);
+});
+
+test('duplicate usr attributes cannot silently choose a historical owner', async t => {
+  const { dir, file } = await snapshot(t);
+  const data = join(dir, 'data');
+  await mkdir(join(data, 'spml'), { recursive: true });
+  await writeFile(join(data, 'spml', 'sgn4.spml'), `<spml type="sgn" puddle="4">
+    <entry id="9" usr="Secret one" usr="Secret two"><term>M520x520S10000490x490</term></entry></spml>`);
+  const result = await exec(process.execPath, ['dist/signpuddle-snapshot.js',
+    '--sp20-data', data, '--out', file, '--all', '--trust-usr']).catch(e => e);
+  assert.equal(result.code, 1);
+  assert.doesNotMatch(result.stdout + result.stderr, /Secret/);
 });

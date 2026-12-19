@@ -1,3 +1,4 @@
+import { planOwners } from './legacy-owners.js';
 import { publishedContent, recordPublication } from './entry-history.js';
 import { importCatalogs } from './legacy-catalogs.js';
 import type { DatabaseSync } from 'node:sqlite';
@@ -5,7 +6,7 @@ import { checkStorage, publishMedia, withdrawal } from './media-publication.js';
 import { Attachments, type Storage } from './legacy-media.js';
 import type { PoolClient, Pool } from 'pg';
 import { AdminError } from './administration.js';
-import { collection, entry, group, positive, readCollection, readGrants, type Row } from './legacy-snapshot.js';
+import { collection, entry, group, positive, readCollection, readGrants, readOwners, type Row } from './legacy-snapshot.js';
 import { Report, Replay, type Mode, type Run } from './legacy-report.js';
 
 async function importGrants(replay: Replay, cid: string, grants: Row[]) {
@@ -48,11 +49,14 @@ async function importGrants(replay: Replay, cid: string, grants: Row[]) {
   return changed;
 }
 
-async function importEntries(replay: Replay, cid: string, sgn: number, rows: ReturnType<typeof readCollection>, storage: Storage) {
+async function importEntries(replay: Replay, cid: string, sgn: number, rows: ReturnType<typeof readCollection>,
+  owners: Map<unknown, Row[]>, storage: Storage) {
   const { db, report, mode } = replay.run;
   const existing = new Map();
   if (cid) {
-    const { rows } = await db.query(`SELECT e.id,legacy_sid,revision,deleted_at,
+    const { rows } = await db.query(`SELECT e.id,legacy_sid,revision,deleted_at,owner_id,
+      ARRAY(SELECT json_build_object('username',username,'provenance',provenance,
+        'sgn',sgn,'sid',sid,'key',encode(source_key,'hex')) FROM legacy_entry_owners WHERE entry_id=e.id) AS owners,
       json_build_object('data',json_build_object('sign',sign,'signtext',signtext,'text',e.text,'source',source,
         'detail',detail,'attribution',attribution,
         'created_at',to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
@@ -67,6 +71,7 @@ async function importEntries(replay: Replay, cid: string, sgn: number, rows: Ret
   }
   let changed = false;
   const bySid = group(rows.entries, 'sid');
+  for (const sid of owners.keys()) if (bySid.get(sid)?.length !== 1) report.owners.review++;
   for (const sid of existing.keys()) if (!bySid.has(sid)) replay.absent('entries', sid);
   for (const entity of ['terms', 'attachments'] as const) {
     for (const [sid, children] of rows[entity]) {
@@ -91,17 +96,26 @@ async function importEntries(replay: Replay, cid: string, sgn: number, rows: Ret
           report.invalid('attachments', 'invalid', files.length);
           report.invalid('terms', 'invalid', terms.length);
         }
+        if (!duplicate && owners.has(row.sid)) report.owners.review++;
         replay.seen('entries', row.sid);
         report.invalid('entries', duplicate ? 'duplicate' : 'invalid');
         continue;
       }
       report.terms.source += terms.length;
       report.attachments.source += files.length;
-      const { save: store, result } = replay.decide('entries', row.sid, { data, attachments },
+      const { save: store, result, previous: checkpoint } = replay.decide('entries', row.sid, { data, attachments },
         before && { revision: before.revision, current: before.current, blocked: !!before.deleted_at });
       report.terms[result] += terms.length;
       report.attachments[result] += files.length;
-      if (!store) continue;
+      const saveOwners = planOwners(replay.run, sgn, Number(row.sid), owners.get(row.sid) ?? [],
+        before, checkpoint?.owner_digest, result === 'rejected');
+      if (!store) {
+        if (saveOwners) {
+          await saveOwners(cid, before.id);
+          changed = true;
+        }
+        continue;
+      }
       changed = true;
       const previous = before && await publishedContent(db, before.id);
       const args = [cid, row.sid, data.sign, data.signtext, data.text, data.source, data.detail, data.attribution,
@@ -118,6 +132,7 @@ async function importEntries(replay: Replay, cid: string, sgn: number, rows: Ret
       const mediaChanged = await media.save(saved.id);
       await recordPublication(db, saved, previous, { imported: true, mediaChanged });
       await store(cid, saved.revision);
+      await saveOwners?.(cid, saved.id);
     } finally {
       await media.discard();
     }
@@ -125,7 +140,7 @@ async function importEntries(replay: Replay, cid: string, sgn: number, rows: Ret
   return changed;
 }
 
-async function importCollection(run: Run, sgn: number, grants: Row[], storage: Storage) {
+async function importCollection(run: Run, sgn: number, grants: Row[], references: Row[], storage: Storage) {
   const { db, source, mode, report } = run;
   const apply = mode === 'apply';
   const rows = readCollection(source, sgn);
@@ -143,6 +158,7 @@ async function importCollection(run: Run, sgn: number, grants: Row[], storage: S
     await checkStorage(db, storage.target);
   }
   function rejectChildren() {
+    report.owners.review += group(references, 'sid').size;
     report.invalid('entries', 'parent', rows.entries.length);
     report.invalid('grants', 'parent', grants.length);
     for (const terms of rows.terms.values()) report.invalid('terms', 'parent', terms.length);
@@ -191,7 +207,7 @@ async function importCollection(run: Run, sgn: number, grants: Row[], storage: S
     cid = item.id;
     await save(cid, item.policy_revision);
   }
-  let changed = await importEntries(replay, cid, sgn, rows, storage) || !!save;
+  let changed = await importEntries(replay, cid, sgn, rows, group(references, 'sid'), storage) || !!save;
   if (await importGrants(replay, cid, grants)) changed = true;
   report.missing += replay.missing;
   const complete = report.rejected === start && !replay.missing;
@@ -222,6 +238,7 @@ export async function migrate(pool: Pool, db: PoolClient, source: DatabaseSync, 
   const report = new Report();
   const run = { db, report, mode, source };
   const grants = readGrants(source, selection);
+  const owners = readOwners(source, selection);
   const numbers = new Set<number>();
   if (selection) numbers.add(selection);
   else {
@@ -236,13 +253,15 @@ export async function migrate(pool: Pool, db: PoolClient, source: DatabaseSync, 
   }
   for (const sgn of numbers) {
     const tag = 'sgn' + sgn;
-    const cid = await importCollection(run, sgn, grants.get(tag) ?? [], storage);
+    const cid = await importCollection(run, sgn, grants.get(tag) ?? [], owners.get(sgn) ?? [], storage);
+    owners.delete(sgn);
     if (cid) await publishMedia(pool, storage.target!, cid);
     grants.delete(tag);
     const { rows: [total] } = await db.query(`SELECT count(*)::integer AS n FROM pending_grants g
       JOIN collections c ON c.id=g.collection_id WHERE c.legacy_sgn=$1 AND g.source='sp20' AND disposition='pending'`, [sgn]);
     report.pending += total.n;
   }
+  for (const rows of owners.values()) report.owners.review += group(rows, 'sid').size;
   for (const rows of grants.values()) report.invalid('grants', 'orphan', rows.length);
   if (!selection && mode === 'reconcile') {
     const { rows } = await db.query(`SELECT legacy_sgn FROM collections c WHERE EXISTS

@@ -18,15 +18,23 @@ export function id(value: string) {
 // Retain just the root metadata and the current Entry. In particular, never
 // accumulate embedded renderings or interpret their markup as SPML fields.
 export async function parseSpml(file: string, type: 'sgn' | 'ui', number: number | undefined,
-  visit: (record: RecordData, root: RecordData) => void) {
-  const parser = sax.parser(true);
+  visit: (record: RecordData, root: RecordData) => void, trustUsr = false) {
+  // sax normally drops repeated attributes silently. Namespace mode delivers
+  // every attribute, so an ambiguous identity can stop a trusted conversion.
+  const parser = sax.parser(true, { xmlns: trustUsr });
+  let attributes: Attributes;
+  parser.onopentagstart = () => { attributes = Object.create(null); };
+  parser.onattribute = ({ name, value }) => {
+    if (Object.hasOwn(attributes, name)) throw Error('Duplicate SPML attribute');
+    attributes[name] = value;
+  };
   parser.onerror = () => { throw Error(`Invalid SPML at line ${parser.line + 1}`); };
   let depth = 0;
   let root: RecordData | undefined;
   let current: RecordData | undefined;
   let field: { name: string; text: string; attributes: Attributes } | undefined;
   parser.onopentag = tag => {
-    const { name, attributes } = tag as sax.Tag;
+    const { name } = tag;
     depth++;
     if (depth === 1) {
       if (root || name !== 'spml' || (attributes.type && attributes.type !== type) ||

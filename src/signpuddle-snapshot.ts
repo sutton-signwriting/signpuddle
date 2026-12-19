@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { locales, messages } from './catalogs/v1/index.js';
 import { collection, entry, readGrants } from './legacy-snapshot.js';
+import { historicalName, ownerCheckpoint } from './legacy-owners.js';
 import { formats } from './media-storage.js';
 import { validPlace } from './policy.js';
 import { AdminError } from './administration.js';
@@ -55,7 +56,9 @@ function fsw(value: string) {
   if (/^(?:[BLMR]\d{3}x\d{3}|A?S[0-9a-f]{5})/.test(candidate)) return candidate;
 }
 
-function writeEntries(db: DatabaseSync, sgn: number, skip: Skip) {
+function writeEntries(db: DatabaseSync, sgn: number, skip: Skip, trustUsr: boolean) {
+  const owner = trustUsr && db.prepare("INSERT INTO entry_owners VALUES ('sp20',?,?,?,'spml-usr',?)");
+  const seen = new Set<number>();
   const insert = db.prepare('INSERT INTO entries VALUES (?,?,?,?,?,?,?,?,?,?)');
   const term = db.prepare('INSERT INTO terms VALUES (?,?,?,?,?)');
   return ({ attributes, fields, terms }: RecordData) => {
@@ -63,6 +66,11 @@ function writeEntries(db: DatabaseSync, sgn: number, skip: Skip) {
     let sid;
     try { sid = id(attributes.id); }
     catch { return reject('invalid_id'); }
+    if (owner) {
+      // A skipped duplicate must not make the surviving Entry look unambiguous.
+      if (seen.has(sid)) throw Error('Duplicate Entry ID in trusted source');
+      seen.add(sid);
+    }
     let sign = null;
     let signtext = fields.get('signtext') ?? null;
     let text = fields.get('text') ?? null;
@@ -100,18 +108,21 @@ function writeEntries(db: DatabaseSync, sgn: number, skip: Skip) {
       throw error;
     }
     insert.run(sgn, sid, sign, signtext, text, row.source, detail, row.attribution, created, updated);
+    if (owner && historicalName(attributes.usr)) {
+      owner.run(sgn, sid, attributes.usr, ownerCheckpoint(sgn, sid, 'spml-usr', attributes.usr));
+    }
     for (const item of spoken) term.run(sgn, sid, item.ordinal, item.term, item.language);
   };
 }
 
-async function writeCollections(db: DatabaseSync, spml: string, files: string[], selection: number[], skip: Skip) {
+async function writeCollections(db: DatabaseSync, spml: string, files: string[], selection: number[], skip: Skip, trustUsr: boolean) {
   const catalog = new Map<number, RecordData>();
   if (files.includes('sgn.spml')) {
     await parseSpml(join(spml, 'sgn.spml'), 'sgn', undefined, record => catalog.set(id(record.attributes.id), record));
   }
   const insert = db.prepare('INSERT INTO collections VALUES (?,?,?,?,?,?,?,?,?,?)');
   for (const sgn of selection) {
-    const root = await parseSpml(join(spml, `sgn${sgn}.spml`), 'sgn', sgn, writeEntries(db, sgn, skip));
+    const root = await parseSpml(join(spml, `sgn${sgn}.spml`), 'sgn', sgn, writeEntries(db, sgn, skip, trustUsr), trustUsr);
     const info = catalog.get(sgn);
     const attrs = { ...info?.attributes, ...root.attributes };
     const name = info?.terms[0]?.term || root.terms[0]?.term || 'sgn' + sgn;
@@ -224,7 +235,7 @@ async function run() {
   const { values } = parseArgs({ options: {
     'sp20-data': { type: 'string' }, out: { type: 'string' }, sgn: { type: 'string' },
     all: { type: 'boolean' }, ui: { type: 'string' }, 'attachments-dir': { type: 'string' },
-    'include-users': { type: 'boolean' }, strict: { type: 'boolean' }, report: { type: 'string' },
+    'include-users': { type: 'boolean' }, 'trust-usr': { type: 'boolean' }, strict: { type: 'boolean' }, report: { type: 'string' },
   } });
   if (!values['sp20-data'] || !values.out || !!values.all === (values.sgn !== undefined)) {
     throw Error('Expected --sp20-data, --out and either --sgn or --all');
@@ -273,12 +284,17 @@ async function run() {
     const counts: Record<string, number> = {};
     try {
       db.exec('BEGIN;' + schema);
-      await writeCollections(db, spml, files, selection, skip);
+      const trustUsr = !!values['trust-usr'];
+      if (trustUsr) db.exec(`CREATE TABLE entry_owners(source TEXT, sgn INTEGER, sid INTEGER,
+        username TEXT, provenance TEXT, checkpoint TEXT)`);
+      await writeCollections(db, spml, files, selection, skip, trustUsr);
       await writeMessages(db, spml, select('ui'));
       if (values['include-users']) await writeGrants(db, data, selection);
       await writeMedia(db, data, selection, roots);
       db.exec('COMMIT');
-      for (const table of ['collections', 'entries', 'terms', 'attachments', 'messages', 'puddleuser']) {
+      const tables = ['collections', 'entries', 'terms', 'attachments', 'messages', 'puddleuser'];
+      if (trustUsr) tables.push('entry_owners');
+      for (const table of tables) {
         counts[table] = Number(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n);
       }
     } finally { db.close(); }

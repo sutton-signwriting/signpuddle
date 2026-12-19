@@ -21,6 +21,7 @@ export type Run = { db: PoolClient; source: DatabaseSync; mode: Mode; report: Re
 export class Report {
   collections = counts();
   entries = counts();
+  owners = { accepted: 0, skipped: 0, review: 0, transferred: 0 };
   grants = counts();
   terms = counts();
   attachments = counts();
@@ -60,7 +61,7 @@ export class Report {
   }
 }
 
-type Checkpoint = { outcome: string; source_key: Buffer; digest: Buffer; revision: number };
+type Checkpoint = { entity: string; outcome: string; owner_digest: Buffer | null; source_key: Buffer; digest: Buffer; revision: number };
 
 export class Replay {
   private previous = new Map<string, Checkpoint>();
@@ -68,7 +69,7 @@ export class Replay {
 
   async load(cid: string) {
     const { rows } = await this.run.db.query<Checkpoint>(`
-      SELECT outcome,source_key,digest,revision FROM migration_items WHERE collection_id=$1 AND source='sp20'`, [cid]);
+      SELECT entity,outcome,source_key,digest,revision,owner_digest FROM migration_items WHERE collection_id=$1 AND source='sp20'`, [cid]);
     for (const item of rows) this.previous.set(item.source_key.toString('hex'), item);
   }
 
@@ -92,18 +93,20 @@ export class Replay {
     this.previous.delete(key.toString('hex'));
     const { db, report, mode } = this.run;
     // Level zero is checkpointed without creating a pending grant.
-    const zero = previous?.outcome === 'zero' && !target;
-    const conflict = !zero && (!!target?.blocked || previous?.revision !== target?.revision ||
+    const zero = entity === 'grants' && previous?.outcome === 'zero' && !target;
+    const invalidCheckpoint = previous && (previous.entity !== entity ||
+      (entity === 'entries' && previous.outcome !== 'accepted'));
+    const conflict = invalidCheckpoint || !zero && (!!target?.blocked || previous?.revision !== target?.revision ||
       (target?.published !== undefined && target.published !== (previous?.outcome !== 'partial')) ||
       (!!previous && !previous.digest.equals(digest(target?.current))));
     const result = report.classify(entity, mode, conflict, !!previous?.digest.equals(hash));
-    if (result !== 'accepted' || mode !== 'apply') return { result };
+    if (result !== 'accepted' || mode !== 'apply') return { result, previous };
     const save = async (cid: string, version: number) => {
       await db.query(`INSERT INTO migration_items(collection_id,entity,source_key,digest,revision,outcome)
         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (source,collection_id,entity,source_key)
         DO UPDATE SET digest=excluded.digest,revision=excluded.revision,outcome=excluded.outcome`,
       [cid, entity, key, hash, version, entity === 'grants' && data === 0 ? 'zero' : 'accepted']);
     };
-    return { result, save };
+    return { result, save, previous };
   }
 }
