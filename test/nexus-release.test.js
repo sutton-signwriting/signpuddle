@@ -44,6 +44,8 @@ test('owner migrations and runtime grants can be replayed without granting DDL o
   }
   await denied(web.query('SELECT data FROM import_inputs'));
   await denied(activity.query('SELECT * FROM partner_sessions'));
+  await denied(activity.query('SELECT * FROM login_windows'));
+  await denied(worker.query('SELECT * FROM login_windows'));
   await denied(web.query('SELECT * FROM activity_reports'));
   await denied(worker.query('SELECT * FROM drafts'));
   await denied(worker.query('INSERT INTO activity_events DEFAULT VALUES'));
@@ -115,7 +117,8 @@ test('Chromium rehearsal survives restart and key overlap, exchanges Entries and
   assert.deepEqual(reports.map(row => [row.geographicCode, row.count]), [['BR', 1], ['BR-SP', 1]]);
 });
 
-async function restore(t, { root, container, sql, url }, cid) {
+async function restore(t, { root, container, sql, url, web }, cid) {
+  await web.query(`INSERT INTO login_windows VALUES ('reader', 'state', gen_random_uuid(), now() + interval '10 minutes')`);
   const destination = await mkdtemp('/tmp/puddle-restore-');
   t.after(() => rm(destination, { recursive: true }));
   await docker('exec', container, 'pg_dump', '-U', 'signpuddle_test_owner', '-Fc', '-f', '/tmp/test.dump', 'signpuddle_test');
@@ -130,6 +133,9 @@ async function restore(t, { root, container, sql, url }, cid) {
   const visits = db => sql('-d', db, '-Atc', 'SELECT count(*) FROM visit_bookmarks');
   assert.equal(await visits('signpuddle_test'), '1');
   assert.equal(await visits('signpuddle_test_restore'), '0');
+  const windows = db => sql('-d', db, '-Atc', 'SELECT count(*) FROM login_windows');
+  assert.equal(await windows('signpuddle_test'), '1');
+  assert.equal(await windows('signpuddle_test_restore'), '0');
   await sql('-d', 'signpuddle_test_restore', '-c', 'GRANT CONNECT ON DATABASE signpuddle_test_restore TO signpuddle_test_web');
   await rm(destination + '/public', { recursive: true });
   await rm(destination + '/exports/live', { recursive: true });

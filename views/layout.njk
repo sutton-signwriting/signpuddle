@@ -23,8 +23,8 @@
   <nav aria-label="{{ t.account }}">
     {% if canContinue %}<a href="{{ links.session }}">{{ t.continueSession }}</a>{% endif %}
     {% if signedIn %}<a href="{{ links.drafts }}">{{ t.drafts }}</a>
-    <a href="{{ links.session }}">{{ t.session }}</a>{% endif %}
-    {% if signIn %}<a href="{{ signIn }}">{{ t.signIn }}</a>{% endif %}
+    <a{% if loginFocus == "read" %} autofocus{% endif %} href="{{ links.session }}">{{ t.session }}</a>{% endif %}
+    {% if signIn %}<a{% if loginFocus == "read" %} autofocus{% endif %} href="{{ signIn }}">{{ t.signIn }}</a>{% endif %}
   </nav>
   {% endif %}
   {% endblock %}

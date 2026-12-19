@@ -21,6 +21,7 @@ psql -X -w -v ON_ERROR_STOP=1 <<'SQL'
 BEGIN;
 REVOKE CONNECT ON DATABASE :"DBNAME" FROM PUBLIC;
 DELETE FROM auth_transactions;
+DELETE FROM login_windows;
 DELETE FROM visit_bookmarks;
 DELETE FROM partner_sessions;
 DELETE FROM local_sessions;

@@ -373,7 +373,7 @@ test('localized readers keep visit bookmarks through cancellation and return sig
         assert.equal((await page.context().cookies(site)).some(c => c.name === '__Host-signpuddle'), signedIn);
         if (signedIn) await page.getByRole('link', { name: session, exact: true }).waitFor();
         else await page.getByRole('button', { name: remove }).waitFor();
-        if (javaScriptEnabled) assert.equal(await page.locator(':focus').innerText(), signedIn ? session : signIn);
+        assert.equal(await page.locator(':focus').innerText(), signedIn ? session : signIn);
         await saves(0);
       }
       assert.equal(authorizations.length, 3);
@@ -685,9 +685,9 @@ test('localized returned saves keep visit bookmarks and focus through both cance
             WHERE state_digest=sha256(convert_to($1, 'UTF8'))`, [pushed.state]);
         }
         await returnFromLogin(page, login, outcome === 'allow' ? 'Allow' : 'Cancel', url);
-        if (javaScriptEnabled && outcome !== 'allow') {
+        if (outcome !== 'allow') {
           await checkFocus(link);
-          await page.waitForFunction(expected => scrollY === expected, y);
+          if (javaScriptEnabled) await page.waitForFunction(expected => scrollY === expected, y);
         }
         assert.equal(await page.locator('html').getAttribute('lang'), locale);
         assert.equal(await page.locator('html').getAttribute('dir'), locale === 'ar' ? 'rtl' : 'ltr');
@@ -900,10 +900,13 @@ test('a closed reader leaves a safe localized return link after the window finis
     context.waitForEvent('page'), page.getByRole('link', { name: 'Entrar para salvar' }).click(),
   ]);
   await popup.getByRole('button', { name: 'Continue' }).click();
+  await popup.clock.install();
   await page.close();
   await popup.getByRole('button', { name: 'Allow' }).click();
   const back = popup.getByRole('link', { name: 'Voltar à entrada' });
   await back.waitFor();
+  await popup.clock.fastForward(2000);
+  assert.ok(!popup.isClosed());
   assert.equal(await back.evaluate(el => el.href), url);
   await back.click();
   await popup.getByRole('button', { name: 'Salvar na conta' }).waitFor();
@@ -1004,7 +1007,11 @@ test('a dismissed window cannot sign in, and closing and retrying isolate comple
   assert.deepEqual(await first.login.evaluate(() => window.messages), ['finished']);
   assert.ok(requests.every(request => [site, issuer].includes(new URL(request.url()).origin)));
   for (const request of requests.filter(request => request.method() === 'POST')) {
-    assert.equal(new URL(request.url()).origin, issuer);
+    if (request.url() === site + '/auth/dismiss-window') {
+      assert.equal(request.postData(), null);
+    } else {
+      assert.equal(new URL(request.url()).origin, issuer);
+    }
   }
   await saves(0);
 });
@@ -1055,7 +1062,7 @@ test('window sign-in rejects missing, substituted and ambiguous browser markers 
     [split, 'invalid', '__Host-signpuddle-window=invalid'], ['/en/', channel, marker],
   ]) {
     const response = await fetch(origin + '/auth/sign-in?returnTo=' + encodeURIComponent(destination) + '&window=' + value,
-      { headers: { cookie }, redirect: 'manual' });
+      { headers: { cookie: '__Host-signpuddle-reader=' + randomBytes(32).toString('base64url') + '; ' + cookie }, redirect: 'manual' });
     assert.equal(response.status, 400);
     assert.equal(location(response), null);
     assert.equal(response.headers.get('set-cookie'), null);
@@ -1070,6 +1077,16 @@ test('the reader rebuilds a Saved frequency destination for the returning accoun
   const report = site + entry + '?from=search&type=symbol&q=100&list=saved&frequency=base&returnPage=1';
   const selection = '&returnSelected=10000000-0000-4000-8000-000000000099&returnHit=sign-1';
   const focus = '&focus=spatial.S100&hit=sign-1';
+  const read = await browser.newPage({ ignoreHTTPSErrors: true });
+  read.setDefaultTimeout(5000);
+  await read.goto(report + selection + '&focus=spatial.S100');
+  await read.getByRole('link', { name: 'تسجيل الدخول', exact: true }).focus();
+  await read.evaluate(() => scrollTo(0, 80));
+  const reading = await openLogin(read, true, () => read.keyboard.press('Enter'));
+  await reading.getByRole('button', { name: 'Continue' }).click();
+  await returnFromLogin(read, reading, 'Allow', report + '&focus=spatial.S100');
+  assert.equal(await read.locator(':focus').innerText(), 'جلستي');
+  await read.waitForFunction(() => scrollY === 80);
   await page.goto(report + selection + focus);
   const login = await openLogin(page, true, () => page.getByRole('link', { name: 'تسجيل الدخول', exact: true }).click());
   await login.getByRole('button', { name: 'Continue' }).click();
@@ -1093,5 +1110,93 @@ test('the window return route only redirects to a validated localized Entry', as
   assert.equal(location(allowed), split);
   assert.match(allowed.headers.get('cache-control'), /no-store/);
   assert.equal(sessionCookie(allowed), undefined);
+  await saves(0);
+});
+
+function pauseLogin(t, step) {
+  const hold = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  provider.response[step] = () => {
+    delete provider.response[step];
+    started.resolve();
+    return hold.promise;
+  };
+  t.after(() => { delete provider.response[step]; hold.resolve(); });
+  return { reached: started.promise, release: hold.resolve };
+}
+
+test('a delayed push cannot overwrite the binding of a retry', async t => {
+  const browser = await interactiveReader(t);
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  page.setDefaultTimeout(5000);
+  await page.goto(englishEntry);
+  const push = pauseLogin(t, 'onPush');
+  const [old] = await Promise.all([
+    page.context().waitForEvent('page', { timeout: 5000 }), page.getByRole('link', { name: 'Sign in to save' }).click(),
+    push.reached,
+  ]);
+  await page.getByRole('button', { name: 'Keep reading' }).click();
+  const latest = await openLogin(page, true, () => page.getByRole('link', { name: 'Sign in', exact: true }).click());
+  await latest.getByRole('button', { name: 'Continue' }).click();
+  push.release();
+  await old.getByRole('button', { name: 'Continue' }).waitFor({ timeout: 5000 });
+  await returnFromLogin(page, latest, 'Allow', englishEntry);
+  await page.getByRole('link', { name: 'My session' }).waitFor();
+  assert.equal(await page.getByText('Save this Entry to your account?').count(), 0);
+  await saves(0);
+});
+
+test('Keep reading during UserInfo prevents session creation and preserves the next attempt', async t => {
+  const browser = await interactiveReader(t);
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  page.setDefaultTimeout(5000);
+  await page.goto(englishEntry);
+  const start = () => page.getByRole('link', { name: 'Sign in to save' }).click();
+  const first = await openLogin(page, true, start);
+  await first.getByRole('button', { name: 'Continue' }).click();
+  const before = await sessionState();
+  const userInfo = pauseLogin(t, 'onUserInfo');
+  const submitting = first.getByRole('button', { name: 'Allow' }).click();
+  await userInfo.reached;
+  const [dismissal] = await Promise.all([
+    page.waitForResponse(site + '/auth/dismiss-window'),
+    page.getByRole('button', { name: 'Keep reading' }).click(),
+  ]);
+  assert.equal(dismissal.status(), 204);
+  userInfo.release();
+  await submitting;
+  assert.deepEqual(await sessionState(), before);
+  assert.ok(!(await page.context().cookies(site)).some(c => c.name === '__Host-signpuddle'));
+  const retry = await openLogin(page, true, start);
+  await retry.getByRole('button', { name: 'Continue' }).click();
+  await returnFromLogin(page, retry, 'Allow', englishEntry);
+  await page.getByRole('button', { name: 'Save to account' }).waitFor();
+  await saves(0);
+});
+
+test('dismissal requires the reader, origin and current attempt', async () => {
+  const origin = await partner();
+  const channel = '07dfb096-12b0-44a6-9d0f-12c7a66f4c91';
+  const cookie = '__Host-signpuddle-reader=' + randomBytes(32).toString('base64url') + '; __Host-signpuddle-window=' + channel;
+  const signIn = await fetch(origin + '/auth/sign-in?returnTo=' + encodeURIComponent(split) + '&window=' + channel,
+    { headers: { cookie }, redirect: 'manual' });
+  assert.equal(signIn.status, 303);
+  const dismiss = headers => fetch(origin + '/auth/dismiss-window', { method: 'POST', headers, redirect: 'manual' });
+  for (const headers of [
+    { origin: issuer, cookie, 'X-Login-Window': channel },
+    { origin: site, 'X-Login-Window': channel },
+    { origin: site, cookie },
+  ]) {
+    const denied = await dismiss(headers);
+    assert.equal(denied.status, 403);
+    assert.doesNotMatch(await denied.text(), /Flower|07dfb096/);
+  }
+  const stale = await dismiss({ origin: site, cookie, 'X-Login-Window': '0e08352c-7955-47fc-adb5-aefbe29e4630' });
+  assert.equal(stale.status, 204);
+  const approved = await fetch(location(signIn), { redirect: 'manual' });
+  const callback = new URL(location(approved));
+  const result = await fetch(origin + callback.pathname + callback.search, { headers: { cookie }, redirect: 'manual' });
+  assert.equal(result.status, 200);
+  assert.ok(sessionCookie(result));
   await saves(0);
 });

@@ -87,12 +87,13 @@ export async function login(listen, host, client = 'synthetic') {
   ] }));
   const pushes = [];
   const requests = new Map();
-  app.post('/push', express.urlencoded({ extended: false }), (req, res) => {
+  app.post('/push', express.urlencoded({ extended: false }), async (req, res) => {
     if (response.pushUnavailable) return res.sendStatus(503);
     if (req.headers.authorization !== basic || req.body.client_id !== client) return res.sendStatus(401);
     if (!/^(?:read|save):[1-9][0-9]{0,15}$/.test(req.body.signpuddle)) return res.sendStatus(400);
     const request_uri = 'urn:ietf:params:oauth:request_uri:' + randomUUID();
     pushes.push(req.body);
+    await response.onPush?.();
     requests.set(request_uri, req.body);
     res.status(201).json({ request_uri, expires_in: 60 });
   });
@@ -227,6 +228,7 @@ export async function grantWebAccess(owner) {
   await grantCollectionAccess(owner);
   await owner.query(`
     GRANT SELECT, INSERT, DELETE ON auth_transactions TO health_probe;
+    GRANT SELECT, INSERT, DELETE, UPDATE (state_digest, channel, expires_at) ON login_windows TO health_probe;
     GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON partner_ended_sessions TO health_probe;
     GRANT SELECT, INSERT, UPDATE (closing_at, grant_cache) ON partner_session_status TO health_probe;
     GRANT SELECT, INSERT, UPDATE (locale) ON principals TO health_probe;

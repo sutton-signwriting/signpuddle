@@ -135,10 +135,11 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 025 and grant the web role the following additional permissions.
+migrations through 026 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
+GRANT SELECT, INSERT, DELETE, UPDATE (state_digest, channel, expires_at) ON login_windows TO signpuddle;
 GRANT SELECT (id, entry_reference) ON entries TO signpuddle;
 GRANT SELECT, INSERT, UPDATE (locale) ON principals TO signpuddle;
 GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, first_activity, refresh_ciphertext,
@@ -178,6 +179,12 @@ Login must advertise a same-origin pushed authorization request endpoint.
 SignPuddle sends Login the read or save action and decimal Entry number.
 Reading state stays on SignPuddle. A failed push stops sign-in. Independent
 OIDC registrations keep ordinary sign-in without Entry context.
+
+On those three sites, the Entry stays open while Login runs in a separate
+window. **Keep reading** dismisses the attempt. **Use this tab** starts
+again in the reader. If the window is blocked or JavaScript or BroadcastChannel
+is unavailable, the link opens in this tab. Only the active window can
+complete sign-in. If the reader has closed, follow **Return to Entry**.
 
 **Sign in to save** returns to the Entry for a separate **Save to account**
 confirmation. This choice expires after five minutes. **Start again** opens

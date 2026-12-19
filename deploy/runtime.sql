@@ -22,6 +22,7 @@ GRANT SELECT ON public_collections, public_entries, public_terms, public_signs, 
 GRANT SELECT, INSERT, DELETE, UPDATE (entries) ON visit_bookmarks TO :"web";
 GRANT SELECT, INSERT, DELETE ON saved_entries TO :"web";
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO :"web";
+GRANT SELECT, INSERT, DELETE, UPDATE (state_digest, channel, expires_at) ON login_windows TO :"web";
 GRANT INSERT, UPDATE (locale) ON principals TO :"web";
 GRANT INSERT, DELETE, UPDATE (recent_auth_time, additional_sids, last_activity, first_activity,
   refresh_ciphertext, access_token, access_expires_at,

@@ -1,5 +1,6 @@
+import { active, finished, mark, unmark } from './login-window.js';
+
 const dialog = document.getElementById('login-window');
-const marker = '__Host-signpuddle-window=';
 const position = 'signpuddle-reading-position';
 const readLink = 'header a[href^="/auth/sign-in?"]';
 const saveLink = '.entry a[href^="/auth/sign-in?"]';
@@ -8,7 +9,7 @@ function restorePosition() {
   const saved = JSON.parse(sessionStorage.getItem(position));
   sessionStorage.removeItem(position);
   // A matched position or a pending save has its own server-selected focus.
-  if (saved?.path !== location.pathname + location.search || document.querySelector('.entry [autofocus]:not([popover] *)')) return;
+  if (saved?.entry !== location.pathname || document.querySelector('.entry [autofocus]:not(a, [popover] *)')) return;
   const control = document.querySelector(saved.save ? saveLink : readLink) ?? document.querySelector('header a[href^="/auth/session"]');
   control?.focus({ preventScroll: true });
   window.addEventListener('pageshow', () => requestAnimationFrame(() => scrollTo(0, saved.y)), { once: true });
@@ -24,18 +25,15 @@ function start(event) {
   const y = scrollY;
   function remember() {
     try {
-      sessionStorage.setItem(position, JSON.stringify({ path, y, save: url.searchParams.has('task') }));
+      sessionStorage.setItem(position, JSON.stringify({ entry: path.split('?')[0], y, save: url.searchParams.has('task') }));
     } catch { /* Storage is optional. */ }
   }
 
   let channel, popup, timer;
-  function marked() {
-    return document.cookie.split('; ').includes(marker + channel.name);
-  }
   function dismiss() {
     clearInterval(timer);
     channel?.close();
-    if (channel && marked()) document.cookie = marker + '; Max-Age=0; Secure; Path=/';
+    if (channel) unmark(channel);
     dialog.close();
   }
 
@@ -50,20 +48,26 @@ function start(event) {
     if (!popup) return fallback();
     popup.opener = null;
     if (popup.opener !== null) return fallback();
-    document.cookie = marker + channel.name + '; Max-Age=600; Secure; SameSite=Lax; Path=/';
-    if (!marked()) return fallback();
+    if (!mark(channel)) return fallback();
 
     const sameTab = dialog.querySelector('a');
     sameTab.href = link.href;
     sameTab.onclick = () => { dismiss(); remember(); };
-    dialog.querySelector('button').onclick = dismiss;
-    dialog.oncancel = dismiss;
+    function abandon() {
+      // A callback already in exchange must also lose its server-side reservation.
+      fetch('/auth/dismiss-window', {
+        method: 'POST', headers: { 'X-Login-Window': channel.name }, keepalive: true,
+      }).catch(() => {});
+      dismiss();
+    }
+    dialog.querySelector('button').onclick = abandon;
+    dialog.oncancel = abandon;
     dialog.showModal();
     timer = setInterval(() => {
-      if (!marked()) dismiss();
+      if (!active(channel)) dismiss();
     }, 300);
     channel.onmessage = message => {
-      if (message.data !== 'finished' || !marked()) return;
+      if (message.data !== finished || !active(channel)) return;
       dismiss();
       remember();
       // Revalidate the original Entry against the browser's current session.

@@ -15,6 +15,31 @@ import { languages, locales, uiContext, type Locale } from './catalogs/v1/index.
 export const cookie = { secure: true, httpOnly: true, sameSite: 'lax', path: '/' } as const;
 const bindingName = '__Host-signpuddle-login';
 const windowName = '__Host-signpuddle-window';
+const readerName = '__Host-signpuddle-reader';
+const focusName = '__Host-signpuddle-focus';
+
+function browserSecret(value?: string) {
+  return value && /^[\w-]{43}$/.test(value) ? value : undefined;
+}
+
+function windowBinding(reader: string, channel: string) {
+  return digest(reader + '.' + channel);
+}
+
+function focusMarker(path: string, task: 'read' | 'save') {
+  return digest(task + ':' + path).toString('base64url');
+}
+
+export function prepareReader(res: Response, path: string, visitor: boolean) {
+  const cookies = parseCookie(res.req.headers.cookie ?? '');
+  if (visitor && !browserSecret(cookies[readerName])) res.cookie(readerName, oidc.randomState(), cookie);
+  const focus = cookies[focusName];
+  if (!focus) return;
+  res.clearCookie(focusName, cookie);
+  if (focus === focusMarker(path, 'read')) return 'read';
+  if (visitor && focus === focusMarker(path, 'save')) return 'save';
+}
+
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
 function sessionSignIn(locale?: Locale) {
@@ -100,6 +125,13 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     if (req.query.task !== undefined && req.query.task !== 'save') return failure(res, 400);
     await start(res, req.query.returnTo, 'sign-in', undefined, req.query.task === 'save');
   });
+  routes.post('/auth/dismiss-window', async (req, res) => {
+    const reader = browserSecret(parseCookie(req.headers.cookie ?? '')[readerName]);
+    const channel = req.get('X-Login-Window');
+    if (!login.isNexus || req.get('origin') !== login.origin || !reader || !channel || !isUuid(channel)) return failure(res, 403);
+    await db.query('DELETE FROM login_windows WHERE reader_digest=$1 AND channel=$2', [digest(reader), channel]);
+    res.status(204).end();
+  });
   routes.get('/auth/entry-return', async (req, res) => {
     const target = destination(req.query.returnTo);
     if (!login.isNexus || !target?.entry || !target.locale || Object.keys(req.query).length !== 1) return failure(res, 400);
@@ -123,9 +155,11 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
   async function start(res: Response, path: unknown, intent: Intent, sessionId?: string, save = false) {
     const target = destination(path, intent);
     if (!target || (save && (!login.isNexus || !target.entry))) return failure(res, 400);
+    const cookies = parseCookie(res.req.headers.cookie ?? '');
+    const reader = browserSecret(cookies[readerName]);
     const channel = intent === 'sign-in' ? res.req.query.window : undefined;
-    if (channel !== undefined && (!login.isNexus || !target.entry || typeof channel !== 'string' ||
-        !isUuid(channel) || channel !== parseCookie(res.req.headers.cookie ?? '')[windowName])) return failure(res, 400);
+    if (channel !== undefined && (!login.isNexus || !target.entry || !reader || typeof channel !== 'string' ||
+        !isUuid(channel) || channel !== cookies[windowName])) return failure(res, 400);
     res.locals.locale = target.locale ?? res.locals.locale;
     const initiator = intent === 'sign-in' ? await sessions.signInInitiator(res.req, target.path, save) : undefined;
     let reference;
@@ -134,11 +168,22 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
       if (!reference) return failure(res, 404);
     }
     const started = new Date(Date.now());
-    const config = await login.configuration();
     const state = oidc.randomState();
-    // Bind the optional channel into the same single-use digest as the
-    // HttpOnly random secret. The reader can withdraw only its window marker.
-    const binding = oidc.randomState() + (channel ? '.' + channel : '');
+    // Register before contacting Login. A slow push must never replace the
+    // browser binding of a later attempt, even if its response arrives last.
+    if (reader && login.isNexus && intent === 'sign-in') {
+      await db.query('DELETE FROM login_windows WHERE expires_at <= clock_timestamp()');
+      if (channel) {
+        await db.query(`INSERT INTO login_windows (reader_digest, state_digest, channel, expires_at)
+          VALUES ($1,$2,$3,clock_timestamp()+interval '10 minutes')
+          ON CONFLICT (reader_digest) DO UPDATE SET state_digest=excluded.state_digest,
+            channel=excluded.channel, expires_at=excluded.expires_at`, [digest(reader), digest(state), channel]);
+      } else {
+        await db.query('DELETE FROM login_windows WHERE reader_digest=$1', [digest(reader)]);
+      }
+    }
+    const config = await login.configuration();
+    const binding = oidc.randomState();
     const nonce = oidc.randomNonce();
     const verifier = oidc.randomPKCECodeVerifier();
     const scope = 'openid profile remember_session' + (login.allowRenewal ? ' offline_access' : '');
@@ -162,30 +207,33 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
       SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, CASE WHEN $12 THEN started + $14::interval END,
         started + interval '10 minutes'
       FROM (SELECT greatest(clock_timestamp(), $13::timestamptz) AS started) attempt`,
-      [digest(state), digest(binding), login.issuer, login.clientId, login.callback, intent, nonce, verifier, target.path, sessionId,
+      [digest(state), channel && reader ? windowBinding(reader, channel) : digest(binding), login.issuer, login.clientId, login.callback, intent, nonce, verifier, target.path, sessionId,
         initiator?.binding, save, started, saveWindow]);
-    res.cookie(bindingName, binding, { ...cookie, maxAge: 600_000 }).redirect(303, url.href);
+    if (!channel) res.cookie(bindingName, binding, { ...cookie, maxAge: 600_000 });
+    res.redirect(303, url.href);
   }
   routes.get('/auth/callback', async (req, res) => {
     const cookies = parseCookie(req.headers.cookie ?? '');
-    const binding = cookies[bindingName];
+    const binding = browserSecret(cookies[bindingName]);
+    const reader = browserSecret(cookies[readerName]);
+    const marker = cookies[windowName];
+    const windowDigest = reader && marker && isUuid(marker) ? windowBinding(reader, marker) : undefined;
     const url = new URL(login.callback);
     url.search = new URL(req.originalUrl, login.origin).search;
     const state = url.searchParams.get('state');
-    if (!binding || !state) return failure(res, 400);
+    if ((!binding && !windowDigest) || !state) return failure(res, 400);
     const { rows: [transaction] } = await db.query<{
-      expires_at: Date; save_expires_at: Date | null; nonce: string; verifier: string; return_path: string;
+      browser_digest: Buffer; expires_at: Date; save_expires_at: Date | null; nonce: string; verifier: string; return_path: string;
       intent: Intent; session_id: string | null; initiator_digest: Buffer | null;
     }>(`
       DELETE FROM auth_transactions
-      WHERE state_digest=$1 AND browser_digest=$2 AND issuer=$3 AND client_id=$4 AND redirect_uri=$5
+      WHERE state_digest=$1 AND browser_digest IN ($2,$6) AND issuer=$3 AND client_id=$4 AND redirect_uri=$5
         AND expires_at > clock_timestamp()
-      RETURNING expires_at, save_expires_at, nonce, verifier, return_path, intent, session_id, initiator_digest
-    `, [digest(state), digest(binding), login.issuer, login.clientId, login.callback]);
+      RETURNING browser_digest, expires_at, save_expires_at, nonce, verifier, return_path, intent, session_id, initiator_digest
+    `, [digest(state), binding ? digest(binding) : null, login.issuer, login.clientId, login.callback, windowDigest]);
     if (!transaction || (transaction.intent === 'sign-in' && Date.now() >= transaction.expires_at.getTime())) return failure(res, 400);
-    res.clearCookie(bindingName, cookie);
-    const channel = binding.split('.')[1];
-    if (channel && cookies[windowName] !== channel) return failure(res, 400);
+    const channel = windowDigest?.equals(transaction.browser_digest) ? marker : undefined;
+    if (!channel) res.clearCookie(bindingName, cookie);
     const target = destination(transaction.return_path, transaction.intent);
     if (!target) return failure(res, 400);
     res.locals.locale = target.locale ?? res.locals.locale;
@@ -201,6 +249,11 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
       if (channel) {
         return res.send(templates.render('login-return.njk', { ...uiContext(res.locals.locale), channel, path }));
       }
+      // Ordinary navigation has no reader script to restore the initiating
+      // control. Keep matched positions and save feedback ahead of this hint.
+      if (login.isNexus && target?.entry && !target.entry.hit && (!transaction.save_expires_at || params.has('error'))) {
+        res.cookie(focusName, focusMarker(path, transaction.save_expires_at ? 'save' : 'read'), { ...cookie, maxAge: 60_000 });
+      }
       // Silent returns must remain background activity, including issuer errors.
       const markers = new URLSearchParams();
       if (transaction.intent === 'continue') markers.set('continued', '1');
@@ -211,6 +264,9 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
       if (!params.get('error') || params.has('code')) return failure(res, 400);
       if (!transaction.session_id) {
         if (params.get('error') !== 'access_denied') return failure(res, 400);
+        if (channel && !(await db.query('DELETE FROM login_windows WHERE state_digest=$1', [digest(state)])).rowCount) {
+          return failure(res, 403);
+        }
         return resume(resolveDestination(target, res.locals.locale));
       }
       if (!await sessions.isCurrent(req, transaction.session_id)) return failure(res, 403);
@@ -231,7 +287,8 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     const pending = transaction.save_expires_at && target.entry
       ? { entry: target.entry.eid, path: signedInDestination(target, res.locals.locale), expires: transaction.save_expires_at }
       : undefined;
-    const session = await sessions.open(req, authorization, transaction.expires_at, initiator?.sessionId, pending);
+    const session = await sessions.open(req, authorization, transaction.expires_at, initiator?.sessionId, pending,
+      channel ? digest(state) : undefined);
     if (!session) return failure(res, 403);
     res.cookie(sessionName, session.value, { ...cookie, maxAge: session.maxAge });
     return resume(pending?.path ?? signedInDestination(target, session.locale));

@@ -14,7 +14,7 @@ import {
   tools, toolPage, toolLink, signText, browseLanguage, browsePage, supportedLocale, localized, switchLocale,
   layouts, afterRemoval, splitContext, splitPath, missingPageQuery, signInLink, searchPage, searchForm, newEntryForm, pageContext,
 } from './browse-paths.js';
-import type { Challenge } from './auth.js';
+import { prepareReader, type Challenge } from './auth.js';
 import { AuthorizationRequired, SessionEnded, type SessionStore } from './session-store.js';
 import { render, renderDisplay, renderEntryImage } from './render.js';
 import { findEntry, notation, preview } from './entries.js';
@@ -324,12 +324,13 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
           return { term, tag, label: tag && names.of(tag) };
         });
         const bookmark = await forms(destination, [entry]);
+        const loginFocus = registration?.isNexus && prepareReader(res, destination, !!offerSignIn);
         const unselected = split && !bookmark?.saved.has(entry.id) && afterRemoval(split.back, entry.id);
         const { drafts, result: previewResult } = notation(entry, req.method === 'POST' ? req.body ?? {} : undefined);
         res.status(previewResult?.invalid ? 422 : 200).send(await entryPage(entry, previewResult, {
           csrf: sessions?.csrfToken(req), media: media && await attachments(db, cid, eid, principal?.id),
           termLanguages: [...new Set(terms.map(item => item.label).filter(Boolean))],
-          ...context, drafts, terms, cid, levels, signIn, root, entryUrl, bookmark,
+          ...context, drafts, terms, cid, levels, signIn, root, entryUrl, bookmark, loginFocus,
           signInToSave: registration?.isNexus && offerSignIn && signInLink(destination, 'save'),
           destination: entryUrl(eid), switches: switches(),
           back: unselected ? localized(locale, unselected) : split && localized(locale, split.back) + '#' + (split.hit ?? 'card') + '-' + entry.id, hit: split?.hit,

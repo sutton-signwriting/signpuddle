@@ -158,7 +158,8 @@ export class Sessions extends SessionStore {
     return { actor, sessionId, binding: digest(JSON.stringify(save ? [value, sessionId, path, 'save'] : [value, sessionId, path])) };
   }
 
-  async open(req: Request, authorization: Authorization, expires: Date, sessionId?: string, pending?: PendingSave) {
+  async open(req: Request, authorization: Authorization, expires: Date, sessionId?: string, pending?: PendingSave,
+    windowState?: Buffer) {
     const { sub, sid, authTime, accessToken, expiresAt, remembered, absolute } = authorization;
     const locale = preferredLocale(authorization.locale);
     const id = randomUUID();
@@ -169,6 +170,9 @@ export class Sessions extends SessionStore {
       if (!await this.lockAndCheckSid(db, authorization)) return;
       // Logout or another sign-in can win while the issuer is answering UserInfo.
       if (sessionId && (!previous || (await this.liveSnapshot(previous, db))?.row.id !== sessionId)) return;
+      // Dismissal or a competing window may have won during exchange.
+      if (windowState && !(await db.query(`DELETE FROM login_windows
+        WHERE state_digest=$1 AND expires_at > clock_timestamp()`, [windowState])).rowCount) return;
       const result = await db.query(`
         WITH principal AS (
           INSERT INTO principals (issuer, subject, locale) VALUES ($1, $2, $3)

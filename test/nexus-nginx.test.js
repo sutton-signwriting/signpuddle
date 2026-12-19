@@ -35,7 +35,7 @@ async function exerciseOrigin(t, frozen, access) {
   config += `server {
     listen 127.0.0.1:3200;
     listen 127.0.0.1:3201;
-    return 200 "$server_port|$host|$http_x_forwarded_host|$http_x_forwarded_for|$http_x_forwarded_proto|$http_forwarded|$http_x_real_ip|$http_cf_access_client_id|$http_cf_access_client_secret|$http_cf_access_jwt_assertion|$http_cookie|$http_origin";
+    return 200 "$server_port|$host|$http_x_forwarded_host|$http_x_forwarded_for|$http_x_forwarded_proto|$http_forwarded|$http_x_real_ip|$http_cf_access_client_id|$http_cf_access_client_secret|$http_cf_access_jwt_assertion|$http_cookie|$http_x_login_window|$http_origin";
   }`;
   await writeFile(root + '/server.conf', config);
   const id = await docker('run', '-d', '-p', '127.0.0.1::3281', '-p', '127.0.0.1::3280',
@@ -53,7 +53,8 @@ async function exerciseOrigin(t, frozen, access) {
       'cf-connecting-ip': '192.0.2.33', 'cf-access-client-id': 'id', 'cf-access-client-secret': 'secret',
       'x-forwarded-host': 'wrong.test', 'x-forwarded-proto': 'http', 'x-forwarded-for': '192.0.2.1',
       forwarded: 'for=wrong', 'x-real-ip': 'wrong', origin: 'https://' + host,
-      cookie: 'CF_Authorization=gate; __Host-signpuddle=abc; __Host-signpuddle-login=xyz; __Host-signpuddle-visit=visit',
+      'x-login-window': 'attempt',
+      cookie: 'CF_Authorization=gate; __Host-signpuddle=abc; __Host-signpuddle-login=xyz; __Host-signpuddle-visit=visit; __Host-signpuddle-reader=reader; __Host-signpuddle-window=attempt; __Host-signpuddle-focus=focus',
     };
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
       const response = await send('/en/collections/new', {
@@ -79,7 +80,7 @@ async function exerciseOrigin(t, frozen, access) {
       if (path.startsWith('/oidc')) assert.equal(response.status, 404);
       else if (path.includes(uuid)) assert.equal(response.body, stage ? 'staging' : 'production');
       else assert.equal(response.body, (stage ? '3201' : '3200') +
-        '|' + host + '|' + host + '|192.0.2.33|https||||||__Host-signpuddle=abc; __Host-signpuddle-login=xyz; __Host-signpuddle-visit=visit|https://' + host);
+        '|' + host + '|' + host + '|192.0.2.33|https||||||__Host-signpuddle=abc; __Host-signpuddle-login=xyz; __Host-signpuddle-visit=visit; __Host-signpuddle-reader=reader; __Host-signpuddle-window=attempt; __Host-signpuddle-focus=focus|attempt|https://' + host);
     }
   }
 }
@@ -119,8 +120,8 @@ test('paired nginx keeps apex reading links anonymous and isolates the www servi
   await docker('exec', id, 'nginx', '-t');
   const base = 'http://127.0.0.1:' + port;
   const apex = (path, method) => request(base, 'signpuddle.org', path, method, {
-    cookie: '__Host-signpuddle=abc; __Host-signpuddle-login=xyz; __Host-signpuddle-visit=visit', authorization: 'Bearer private',
-    'cf-access-client-secret': 'private', 'x-forwarded-host': 'wrong.test',
+    cookie: '__Host-signpuddle=abc; __Host-signpuddle-login=xyz; __Host-signpuddle-visit=visit; __Host-signpuddle-reader=reader; __Host-signpuddle-window=attempt; __Host-signpuddle-focus=focus', authorization: 'Bearer private',
+    'cf-access-client-secret': 'private', 'x-forwarded-host': 'wrong.test', 'x-login-window': 'attempt',
   });
   const collection = '/pt-BR/collections/00000000-0000-4000-8000-000000000001';
   const entry = collection + '/entries/10000000-0000-4000-8000-000000000001';
@@ -132,6 +133,7 @@ test('paired nginx keeps apex reading links anonymous and isolates the www servi
       assert.equal(response.headers.get('set-cookie'), null);
       assert.equal(response.headers.get('cache-control'), 'no-store');
       assert.equal(seen.at(-1).cookie, undefined);
+      assert.equal(seen.at(-1)['x-login-window'], undefined);
       assert.equal(seen.at(-1).authorization, undefined);
       assert.equal(seen.at(-1)['cf-access-client-secret'], undefined);
     }
@@ -167,7 +169,8 @@ test('paired nginx keeps apex reading links anonymous and isolates the www servi
   assert.equal(first.status, 200);
   const visit = first.headers.get('set-cookie').split(';')[0];
   assert.match(visit, /^__Host-signpuddle-visit=/);
-  const next = await request(base, 'www.signpuddle.org', entry, 'GET', { cookie: visit });
+  const reader = first.headers.get('set-cookie').match(/__Host-signpuddle-reader=[\w-]{43}/)[0];
+  const next = await request(base, 'www.signpuddle.org', entry, 'GET', { cookie: visit + '; ' + reader });
   assert.equal(next.status, 200);
   assert.equal(next.headers.get('set-cookie'), null);
   assert.equal(seen.at(-1).host, 'www.signpuddle.org');
