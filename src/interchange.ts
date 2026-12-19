@@ -10,6 +10,7 @@ import { parse } from 'csv-parse';
 const maxRecord = 128 * 1024;
 const columns = ['version', 'encoding', 'id', 'legacy_sid', 'sign', 'signtext', 'terms', 'text', 'source', 'detail',
   'attribution', 'created_at', 'updated_at', 'media'] as const;
+const entryFields = new Set<string>(columns.slice(2));
 const formula = /^[=+\-@'\t\r\n]/;
 export const csvHeader = columns.join(',') + '\r\n';
 
@@ -51,7 +52,7 @@ function object(value: unknown): value is RecordData {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-async function* jsonRecords(input: Input, encoding: string) {
+async function* jsonRecords(input: Input, encoding: string, target?: string) {
   const tokens = parser.asStream({ streamValues: false, maxDepth: 8, maxPackedLength: maxRecord });
   const document = new Assembler();
   let size = 0, row = 0;
@@ -77,7 +78,13 @@ async function* jsonRecords(input: Input, encoding: string) {
   const header = document.current;
   if (!object(header) || header.version !== 1) throw new RowError(0, 'version');
   if (header.encoding !== encoding) throw new RowError(0, 'encoding');
-  if (!header.collection || !(typeof header.collection === 'string' || object(header.collection))) throw new RowError(0, 'collection');
+  if (Object.keys(header).some(key => !['version', 'encoding', 'collection', 'entries'].includes(key))) {
+    throw new RowError(0, 'json');
+  }
+  // A source label is informational. A supplied UUID must agree with the route.
+  const source = header.collection;
+  if (typeof source !== 'string' || !source.trim() ||
+      (target && isUuid(source.trim()) && source.trim().toLowerCase() !== target)) throw new RowError(0, 'collection');
   if (!Array.isArray(header.entries)) throw new RowError(0, 'entries');
 }
 
@@ -113,7 +120,9 @@ function validString(value: unknown, max: number): value is string {
 }
 
 function entry(row: unknown, n: number, options: Options, seen: Set<string>) {
-  if (!object(row)) throw new RowError(n, 'entry');
+  if (!object(row) || (options.format === 'json' && Object.keys(row).some(key => !entryFields.has(key)))) {
+    throw new RowError(n, 'entry');
+  }
   const scalar = (key: keyof typeof limits) => {
     const value = row[key] ?? '';
     if (!validString(value, limits[key])) throw new RowError(n, key);
@@ -150,10 +159,10 @@ function entry(row: unknown, n: number, options: Options, seen: Set<string>) {
 
 export type ImportEntry = ReturnType<typeof entry>;
 
-export async function* interchange(input: Input, options: Options) {
+export async function* interchange(input: Input, options: Options, target?: string) {
   let n = 0;
   try {
-    const records = options.format === 'csv' ? csvRecords(input, options.encoding) : jsonRecords(input, options.encoding);
+    const records = options.format === 'csv' ? csvRecords(input, options.encoding) : jsonRecords(input, options.encoding, target);
     const seen = new Set<string>();
     for await (const row of records) {
       if (++n > 50000) throw new RowError(n, 'entries');

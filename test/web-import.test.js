@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { before, beforeEach, test } from 'node:test';
 import express from 'express';
+import { chromium } from 'playwright';
 import { Client, Pool } from 'pg';
 import { createApp } from '../dist/app.js';
 import { grantWebAccess, httpsFixture, login } from '../support/login.js';
@@ -79,6 +80,8 @@ test('admin submits once and receives a private status link even with the worker
   assert.equal(ack.status, 202);
   const job = ack.headers.get('location');
   assert.ok(job.startsWith(path + '/'));
+  assert.equal(ack.headers.get('cache-control'), 'private, no-store');
+  assert.equal(retry.headers.get('cache-control'), 'private, no-store');
   assert.ok((await ack.text()).includes('href="' + job + '"'));
   assert.equal(retry.status, 202);
   assert.equal(retry.headers.get('location'), job);
@@ -118,6 +121,20 @@ test('older create and update receipts sharing a key each replay only their own 
   assert.deepEqual(await stored(), before);
 });
 
+test('the upload form recovers safe choices and requires an explicit operation', async () => {
+  const body = new FormData();
+  for (const [key, value] of Object.entries(controls(await page(path)))) body.set(key, value);
+  body.set('format', 'json');
+  body.set('encoding', 'SWU');
+  body.set('file', new Blob([input]), 'private.json');
+  const response = await post(path, body);
+  await assertUploadRejected(response, 422);
+  const html = await response.text();
+  assert.match(html, /Check the file/);
+  assert.doesNotMatch(html, /private.json|Orchid/);
+  assert.ok(controls(html).key);
+});
+
 test('oversize files and missing encoding never enqueue a job', async () => {
   const form = controls(await page(path));
   assert.equal((await upload(input, { ...form, csrf: 'wrong' })).status, 403);
@@ -148,6 +165,83 @@ test('worker stages an immutable preview and reports only safe row errors', asyn
   assert.doesNotMatch(error, /private invalid sign|Approve/);
 });
 
+test('validation progress precedes the five-Entry sample and cannot publish changes', async t => {
+  const batch = json(Array.from({ length: 201 }, (_, i) => ({ sign, terms: ['Orchid-' + (i + 1)] })));
+  const job = (await upload(batch)).headers.get('location');
+  await owner.query(`
+    CREATE FUNCTION hold_last_row() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN PERFORM pg_advisory_xact_lock(21); RETURN NEW; END $$;
+    CREATE TRIGGER hold_last_row BEFORE INSERT ON import_rows FOR EACH ROW
+      WHEN (NEW.ordinal=201) EXECUTE FUNCTION hold_last_row();
+    SELECT pg_advisory_lock(21)`);
+  t.after(() => owner.query('DROP FUNCTION hold_last_row() CASCADE'));
+  const running = work();
+  try {
+    for (let attempt = 0; ; attempt++) {
+      const progress = await page(job);
+      assert.doesNotMatch(progress, /Approve|Orchid/);
+      if (progress.includes('Rows checked 200')) break;
+      assert.ok(attempt < 100, 'Expected a validation heartbeat');
+      await delay(100);
+    }
+  } finally {
+    await owner.query('SELECT pg_advisory_unlock(21)');
+    await running;
+  }
+  const preview = await page(job);
+  assert.match(preview, /Insertions 201 · Updates 0/);
+  assert.match(preview, /Collection revision 1 · Policy revision 1/);
+  assert.deepEqual(preview.match(/Orchid-\d+/g), ['Orchid-1', 'Orchid-2', 'Orchid-3', 'Orchid-4', 'Orchid-5']);
+  assert.equal((await owner.query('SELECT FROM entries WHERE collection_id=$1', [cid])).rowCount, 1);
+  assert.equal((await owner.query('SELECT FROM entry_revisions')).rowCount, 0);
+});
+
+test('CSV reports localized encoding and update ID errors without disclosing input', async () => {
+  const csv = 'version,encoding,id,legacy_sid,sign,signtext,terms,text,source,detail,attribution,created_at,updated_at,media\n' +
+    `1,FSW,private-id,,${sign},,[],Secret,,,,,,[]\n`;
+  for (const [encoding, issue] of [['SWU', 'encoding (Codificação)'], ['FSW', 'id (ID da entrada)']]) {
+    const job = (await upload(csv, { format: 'csv', mode: 'update', encoding })).headers.get('location');
+    await work();
+    const error = await page(job.replace('/en/', '/pt-BR/'));
+    assert.ok(error.replace(/\s+/g, ' ').includes('Linha 1 · ' + issue));
+    assert.doesNotMatch(error, /private-id|Secret|Aprovar/);
+  }
+  assert.equal((await owner.query('SELECT FROM import_rows')).rowCount, 0);
+  assert.match(await page(collection), /Flower/);
+});
+
+test('the worker refuses ownership claims before an import can reach approval', async () => {
+  const forged = json([{ sign, terms: ['Orchid'], usr: 'Secret', owner_id: cid,
+    entry_owners: [{ username: 'Secret', provenance: 'reviewed' }] }]);
+  const job = (await upload(forged)).headers.get('location');
+  await work();
+  const failure = await page(job);
+  assert.match(failure, /Import failed/);
+  assert.doesNotMatch(failure, /Secret|Orchid|Approve/);
+  assert.equal((await owner.query('SELECT FROM import_rows')).rowCount, 0);
+});
+
+test('policy and foreign targets cannot override the upload route or leave staged rows', async () => {
+  const other = '00000000-0000-4000-8000-000000000002';
+  const row = { sign, terms: ['Secret'] };
+  for (const extra of [{ owner_id: cid }, { public_level: 1 }, { collection_id: other }]) {
+    await assertUploadRejected(await upload(input, extra), 422);
+  }
+  for (const header of [{ policy: { public_level: 1 } }, { collection: other }, { collection: { id: other } }]) {
+    // Metadata may follow an entire staged batch.
+    const bytes = JSON.stringify({ entries: Array(201).fill(row), version: 1, encoding: 'FSW', collection: cid, ...header });
+    const job = (await upload(bytes)).headers.get('location');
+    await work();
+    const failure = await page(job);
+    assert.match(failure, /Import failed/);
+    assert.doesNotMatch(failure, /Secret|Approve/);
+    assert.equal((await owner.query('SELECT FROM import_rows')).rowCount, 0);
+  }
+  assert.deepEqual((await owner.query('SELECT public_level, policy_revision, content_revision FROM collections WHERE id=$1', [cid])).rows,
+    [{ public_level: 0, policy_revision: 1, content_revision: 1 }]);
+  assert.doesNotMatch(await page(collection), /Secret/);
+});
+
 test('update mode validates each ID against the target Collection before approval', async () => {
   const foreign = '20000000-0000-4000-8000-000000000001';
   await owner.query('INSERT INTO entries (id,collection_id,sign) SELECT $1,id,$2 FROM collections WHERE legacy_sgn=43', [foreign, sign]);
@@ -162,9 +256,7 @@ async function approve(job, changes = {}) {
 
 test('only the approved digest and revision publish, once, through word and sign search', async () => {
   const form = controls(await page(path));
-  const forged = json([{ sign, terms: ['Orchid'], usr: 'Secret', owner_id: cid,
-    entry_owners: [{ username: 'Secret', provenance: 'reviewed' }] }]);
-  const job = (await upload(forged, form)).headers.get('location');
+  const job = (await upload(input, form)).headers.get('location');
   await work();
   assert.equal((await approve(job, { digest: '0'.repeat(64) })).status, 409);
   assert.equal((await approve(job, { revision: '999' })).status, 409);
@@ -175,7 +267,7 @@ test('only the approved digest and revision publish, once, through word and sign
   assert.doesNotMatch(await page(collection), /Orchid/);
   await Promise.all([work(), work()]);
   assert.match(await page(job), /Import complete/);
-  assert.equal((await upload(forged, form)).headers.get('location'), job);
+  assert.equal((await upload(input, form)).headers.get('location'), job);
   assert.equal((await approve(job, approval)).status, 303);
   await work();
   const results = await page(collection + '/search?q=orchid');
@@ -188,7 +280,6 @@ test('only the approved digest and revision publish, once, through word and sign
   assert.doesNotMatch(await page(collection + '?list=mine'), /Orchid/);
   assert.equal((await owner.query('SELECT owner_id FROM entries WHERE id=$1', [created.entry_id])).rows[0].owner_id, null);
   assert.equal((await owner.query('SELECT FROM legacy_entry_owners')).rowCount, 0);
-  assert.doesNotMatch(split, /Secret/);
 });
 
 test('validation rolls back at the first batch boundary after heartbeat loss', async t => {
@@ -580,6 +671,20 @@ test('the full 50 MB file limit is accepted and malformed UTF-8 fails privately 
   assert.match(await page(ack.headers.get('location')), /Import failed/);
 });
 
+for (const [reason, change] of [
+  ['Collection Grant', 'DELETE FROM collection_grants'],
+  ['session', "UPDATE partner_sessions SET last_activity=now()-interval '3 hours'"],
+]) {
+  test('a blocked preview read cannot outlive the uploader’s ' + reason, async () => {
+    const job = (await upload()).headers.get('location');
+    await work();
+    const denied = await changeWhileBlocked('jobs', 'ACCESS EXCLUSIVE', () => get(job), change);
+    assert.equal(denied.status, 404);
+    assert.doesNotMatch(await denied.text(), /Orchid|Jardim|Approve/);
+    assert.deepEqual((await owner.query('SELECT status FROM jobs')).rows, [{ status: 'preview' }]);
+  });
+}
+
 test('even another admin cannot see or approve the owner’s preview', async t => {
   const job = (await upload()).headers.get('location');
   await work();
@@ -592,8 +697,11 @@ test('even another admin cannot see or approve the owner’s preview', async t =
     INSERT INTO collection_grants (collection_id,principal_id,level,grantor_id,origin)
     SELECT $2,id,5,id,'fixture' FROM other
   ) UPDATE partner_sessions SET principal_id=(SELECT id FROM other)`, [provider.issuer, cid]);
-  assert.equal((await get(job)).status, 404);
-  assert.equal((await post(job, new URLSearchParams(form))).status, 404);
+  for (const denied of [await get(job), await post(job, new URLSearchParams(form))]) {
+    assert.equal(denied.status, 404);
+    assert.doesNotMatch(await denied.text(), /Orchid|Jardim|Approve/);
+  }
+  assert.deepEqual((await owner.query('SELECT status FROM jobs')).rows, [{ status: 'preview' }]);
 });
 
 test('oversized approval forms and throttled uploads receive private, localized errors', async () => {
@@ -616,16 +724,19 @@ test('temporary failure to read an input is retried, never blamed on the uploade
   assert.match(await page(job), /Queued/);
 });
 
-async function duringUpload(change) {
-  // Pause the first chunk after the route has read the administrator's policy.
-  await owner.query('BEGIN; LOCK TABLE import_inputs IN SHARE MODE');
-  const pending = upload();
+function duringUpload(change) {
+  return changeWhileBlocked('import_inputs', 'SHARE', upload, change);
+}
+
+async function changeWhileBlocked(table, lock, request, change) {
+  await owner.query(`BEGIN; LOCK TABLE ${table} IN ${lock} MODE`);
+  const pending = request();
   try {
     for (let attempt = 0; ; attempt++) {
       const waiting = await owner.query(`SELECT FROM pg_locks
-        WHERE relation='import_inputs'::regclass AND NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`);
+        WHERE relation=$1::regclass AND NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`, [table]);
       if (waiting.rowCount) break;
-      assert.ok(attempt < 200, 'Expected a private chunk waiting to be inserted');
+      assert.ok(attempt < 200, 'Expected a request waiting on ' + table);
       await delay(10);
     }
     await owner.query('SELECT id FROM partner_sessions FOR UPDATE NOWAIT');
@@ -728,3 +839,81 @@ test('sign-in links identify the imports list and valid jobs without reflecting 
   assert.equal(invalid.status, 404);
   assert.doesNotMatch(await invalid.text(), /returnTo=/);
 });
+
+for (const javaScriptEnabled of [false, true]) {
+  test('localized private upload and review ' + (javaScriptEnabled ? 'with' : 'without') + ' JavaScript', async t => {
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const screen = await browser.newPage({
+      javaScriptEnabled, ignoreHTTPSErrors: true, hasTouch: true,
+      extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.' + visitor },
+    });
+    screen.setDefaultTimeout(5000);
+    const browserCookie = await signIn(origin);
+    await screen.context().addCookies([{ name: '__Host-signpuddle', value: browserCookie.split('=')[1], url: origin, secure: true }]);
+    await owner.query('UPDATE collections SET name=$1 WHERE id=$2', ['Jardim'.repeat(30), cid]);
+    const id = '10000000-0000-4000-8000-000000000001';
+    const entries = [{ id, sign: '𝠂𝤚𝤚񀀁𝣼𝣼', terms: ['Orquídea'], text: 'وصف'.repeat(100) }];
+    const bytes = Buffer.from(JSON.stringify({ version: 1, collection: cid, encoding: 'SWU', entries }));
+    const fits = () => screen.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+    const focused = locator => locator.evaluate(node => node === document.activeElement);
+    const file = screen.getByLabel(/UTF-8/);
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      await screen.setViewportSize({ width, height });
+      for (const [locale, mode, encoding, format, submit, invalid, received, status, review, count] of [
+        ['en', 'Operation', 'Encoding', 'File format', 'Preview', 'Check the file', 'Upload received',
+          'Check import status', 'Review import', 'Updates 1'],
+        ['pt-BR', 'Operação', 'Codificação', 'Formato do arquivo', 'Pré-visualizar', 'Confira o arquivo', 'Arquivo recebido',
+          'Verificar importação', 'Revisar importação', 'Atualizações 1'],
+        ['ar', 'العملية', 'الترميز', 'صيغة الملف', 'معاينة', 'تحقق من الملف', 'تم استلام الملف',
+          'تحقق من حالة الاستيراد', 'مراجعة الاستيراد', 'التحديثات 1'],
+      ]) {
+        const url = origin + path.replace('/en/', '/' + locale + '/');
+        assert.equal((await screen.goto(url)).status(), 200);
+        assert.equal(await screen.evaluate(() => document.dir), locale === 'ar' ? 'rtl' : 'ltr');
+        const options = [[mode, 'update'], [encoding, 'SWU'], [format, 'json']];
+        for (const [label, value] of options) await screen.getByLabel(label).selectOption(value);
+        const button = screen.getByRole('button', { name: submit });
+        assert.ok(await button.evaluate(node => node.getBoundingClientRect().height >= 44));
+        assert.ok(await fits());
+        const selectFile = buffer => file.setInputFiles({ name: 'batch.json', mimeType: 'application/json', buffer });
+        await selectFile(Buffer.alloc(0));
+        if (width === 390) await button.tap();
+        else await button.press('Enter');
+        const alert = screen.getByRole('alert');
+        assert.ok((await alert.innerText()).includes(invalid));
+        assert.ok(await focused(alert));
+        for (const [label, value] of options) assert.equal(await screen.getByLabel(label).inputValue(), value);
+        await selectFile(bytes);
+        await file.focus();
+        await screen.keyboard.press('Tab');
+        assert.ok(await focused(button));
+        await screen.keyboard.press('Enter');
+        const receipt = screen.getByRole('status');
+        assert.ok((await receipt.innerText()).includes(received));
+        assert.ok(await fits());
+        const link = screen.getByRole('link', { name: status });
+        assert.ok(await focused(link));
+        await work();
+        await link.press('Enter');
+        const heading = screen.getByRole('heading', { name: review });
+        assert.ok(await focused(heading));
+        const sample = await screen.getByRole('main').innerText();
+        assert.ok(sample.includes(count) && sample.includes('Orquídea') && sample.includes(sign));
+        assert.ok(await fits());
+        const job = screen.url();
+        const language = locale === 'ar' ? 'English' : 'العربية';
+        await screen.getByRole('link', { name: language, exact: true }).click();
+        assert.ok(screen.url().endsWith(job.slice(job.indexOf('/collections/'))));
+        assert.equal(await screen.getByText('Orquídea', { exact: true }).count(), 1);
+        await screen.goBack();
+        assert.equal(screen.url(), job);
+        assert.ok(await heading.isVisible());
+      }
+    }
+    await screen.goto(origin + collection + '/entries/' + id);
+    const published = await screen.getByRole('main').innerText();
+    assert.match(published, /Flower/);
+    assert.doesNotMatch(published, /Orquídea/);
+  });
+}

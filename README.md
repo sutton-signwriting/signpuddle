@@ -557,9 +557,11 @@ version,encoding,id,legacy_sid,sign,signtext,terms,text,source,detail,attributio
 Quote cells and double embedded quotes. Use JSON arrays for terms and media,
 empty cells for absent scalars and ISO UTC timestamps ending in Z. Prefix a
 leading apostrophe, formula character (`=`, `+`, `-`, `@`), tab or line break
-with one apostrophe. Only CSV removes this protective prefix. The worker
-ignores supplied permissions, Collection identity, legacy keys, ownership,
-dates and attachment descriptors. Attribution is display text. Entry limits
+with one apostrophe. Only CSV removes this protective prefix. Use only the
+v1 fields. The worker rejects extra fields, including ownership and permission
+claims. JSON `collection` is a source label or the target Collection UUID.
+A different UUID fails validation. Legacy keys, dates and attachment descriptors
+are informational. Attribution is display text. Entry limits
 match the writer, including 100 terms of up to 256 characters each and 4,096
 characters for their escaped lines. Keep CSV records and compact JSON Entries within
 128 KiB of UTF-8 and JSON nesting within eight levels.

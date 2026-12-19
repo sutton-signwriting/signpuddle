@@ -1,13 +1,13 @@
-import { pageContext, signInLink } from './browse-paths.js';
+import { pageContext, signInLink, switchLocale } from './browse-paths.js';
 import { randomUUID } from 'node:crypto';
 import { Router, urlencoded } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import nunjucks from 'nunjucks';
 import type { Pool } from 'pg';
 import { AdminError, loadPolicy } from './administration.js';
-import { locales, uiContext } from './catalogs/v1/index.js';
+import { languages, locales, uiContext } from './catalogs/v1/index.js';
 import { isUuid } from './collections.js';
-import { enqueue } from './import-upload.js';
+import { enqueue, UploadError } from './import-upload.js';
 import { levels } from './policy.js';
 import { approveImport } from './import-approval.js';
 import type { Challenge } from './auth.js';
@@ -71,21 +71,39 @@ export function imports(db: Pool, login: { origin: string; issuer?: string }, se
       sessionId = actor.sessionId;
       const item = await loadPolicy(db, cid, actor.id);
       if (item?.level !== levels.admin) return fail(!id && item?.level ? 403 : 404);
-      const view = { ...context, item, csrf, path };
-      if (write && !id) {
-        const location = links.imports(cid, await enqueue(db, sessions, req, item, actor, csrf));
-        return res.status(202).location(location).send(templates.render('imports.njk', { ...view, location }));
+      const render = (fields: object, destination = path) => res.send(templates.render('imports.njk', {
+        ...context, item, csrf, path, ...fields,
+        switches: locales.map(tag => ({ tag, name: languages[tag], href: switchLocale({ locale, path: destination }, tag) })),
+      }));
+      if (!id) {
+        if (!write) return render({ key: randomUUID() });
+        try {
+          const location = links.imports(cid, await enqueue(db, sessions, req, item, actor, csrf));
+          res.status(202).location(location);
+          return render({ location }, location);
+        } catch (error) {
+          if (!(error instanceof UploadError)) throw error;
+          res.status(error.status);
+          return render({ key: randomUUID(), choices: error.choices,
+            feedback: error.status === 413 ? t.formTooLarge : t.invalidImport });
+        }
       }
-      if (!id) return res.send(templates.render('imports.njk', { ...view, key: randomUUID() }));
-      const { rows: [job] } = await db.query(`SELECT * FROM jobs WHERE id=$1 AND collection_id=$2
-        AND actor_id=$3 AND kind='import'`, [id, cid, actor.id]);
+      // Read the receipt, current grant and bounded sample in one snapshot.
+      const { rows: [job] } = await db.query(`
+        SELECT j.*, CASE WHEN NOT $5 AND j.digest IS NOT NULL AND j.status IN ('preview','paused','retryable')
+          THEN ARRAY(SELECT payload FROM import_rows WHERE job_id=j.id ORDER BY ordinal LIMIT 5)
+        END AS samples
+        FROM jobs j JOIN collection_access($3) a ON a.id=j.collection_id AND a.level=$4
+        WHERE j.id=$1 AND j.collection_id=$2 AND j.actor_id=$3 AND j.kind='import'`,
+      [id, cid, actor.id, levels.admin, write]);
       if (!job) return fail(404);
       if (write) {
         await approveImport(sessions, actor, job, req.body, item);
         return res.redirect(303, path);
       }
-      const { rows } = await db.query('SELECT payload FROM import_rows WHERE job_id=$1 ORDER BY ordinal LIMIT 5', [job.id]);
-      res.send(templates.render('imports.njk', { ...view, job, samples: rows.map(row => JSON.parse(row.payload)) }));
+      const current = await sessions.use(req, 'poll');
+      if (current?.id !== actor.id || current.sessionId !== actor.sessionId) return fail(404);
+      render({ job, samples: job.samples?.map((payload: string) => JSON.parse(payload)) });
     } catch (error) {
       if (error instanceof AuthorizationRequired && !id) return fail(401);
       if (error instanceof SessionEnded) return fail(401);

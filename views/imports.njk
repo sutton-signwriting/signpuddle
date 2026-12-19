@@ -2,13 +2,26 @@
 {% block title %}{{ t.imports }}{% endblock %}
 {% block content %}
 <h1>{{ t.imports }}</h1>
-<p><a href="{{ links.collection(item.id) }}"><bdi>{{ item.name }}</bdi></a></p>
+<nav>
+  <a href="{{ links.collection(item.id) }}"><bdi>{{ item.name }}</bdi></a>
+  <a href="{{ links.admin(item.id) }}">{{ t.settings }}</a>
+</nav>
 {% if location %}
-<p><a href="{{ location }}">{{ t.jobStatus }}</a></p>
+<div role="status">
+  <strong>{{ t.importReceived }}</strong>
+  <p>{{ t.privateImport }}</p>
+  <a href="{{ location }}" autofocus>{{ t.jobStatus }}</a>
+</div>
+<a href="{{ path }}">{{ t.imports }}</a>
 {% elif job %}
-<h2>{{ t.previewJob if job.status == 'preview' else t[job.status] }}</h2>
+<h2 tabindex="-1"{% if job.status != 'failed' %} autofocus{% endif %}>{{ t.previewJob if job.status == 'preview' else t[job.status] }}</h2>
+<p>{{ t.importCreate if job.mode == 'create' else t.importUpdate }} · <bdi>{{ job.format | upper }} · {{ job.encoding }}</bdi></p>
+{% if not job.digest and job.status == 'running' %}<p role="status">{{ t.checkedRows }} {{ job.progress }}</p>{% endif %}
+{% if job.status in ['queued', 'running', 'preview'] and (not job.digest or job.status == 'preview') %}
+<p>{{ t.privateImport }}</p>
+{% endif %}
 {% if job.status == 'failed' %}
-<p role="alert" tabindex="-1" autofocus>
+<p class="settings-feedback" role="alert" tabindex="-1" autofocus>
   {% if job.error_field %}
     {{ t.invalidImport }}
     {% if job.error_row %}{{ t.importRow }} {{ job.error_row }} · {% endif %}{{ job.error_field }}
@@ -20,21 +33,23 @@
 {% if job.total %}
 <p>{{ t.insertions }} {{ job.total if job.mode == 'create' else 0 }} · {{ t.updates }} {{ job.total if job.mode == 'update' else 0 }}</p>
 {% endif %}
-{% if job.status == 'running' %}<p>{{ t.importRow }} {{ job.progress }}</p>{% endif %}
+{% if job.status == 'running' and job.digest %}<p>{{ t.importRow }} {{ job.progress }}</p>{% endif %}
 {% if job.status == 'preview' or job.status == 'paused' or job.status == 'retryable' %}
 {% if job.digest %}
 <h3>{{ t.importSample }}</h3>
-<ol>{% for row in samples %}
+<ol class="import-sample">{% for row in samples %}
   <li>
-    {% if row.id %}<a href="{{ links.entry(item.id, row.id) }}">{{ row.id }}</a>{% endif %}
-    <bdi>{{ row.terms | join(', ') }}</bdi> <code>{{ row.sign }} {{ row.signtext }}</code>
+    {% if row.id %}<a dir="ltr" href="{{ links.entry(item.id, row.id) }}">{{ row.id }}</a>{% endif %}
+    <strong><bdi>{{ row.terms | join(', ') }}</bdi></strong>
+    {% if row.sign %}<p>{{ t.sign }} · <code dir="ltr">{{ row.sign }}</code></p>{% endif %}
+    {% if row.signtext %}<p>{{ t.signtext }} · <code dir="ltr">{{ row.signtext }}</code></p>{% endif %}
     <dl>{% for field in ['text','source','detail','attribution'] %}
       {% if row[field] %}<dt>{{ t[field] }}</dt><dd><bdi>{{ row[field] }}</bdi></dd>{% endif %}
     {% endfor %}</dl>
   </li>
 {% endfor %}</ol>
-<p>{{ t.importRevision }} {{ job.revision }}</p>
-<p>SHA-256 <code>{{ job.digest }}</code></p>
+<p>{{ t.importRevision }} {{ job.revision }} · {{ t.policyRevision }} {{ job.policy_revision }}</p>
+<p>SHA-256 <code dir="ltr">{{ job.digest }}</code></p>
 {% endif %}
 <form method="post" action="{{ path }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -47,18 +62,21 @@
   {% else %}<button name="action" value="approve">{{ t.approve }}</button>{% endif %}
 </form>
 {% endif %}
-<p><a href="{{ links.imports(item.id) }}">{{ t.imports }}</a> · <a href="{{ path }}">{{ t.jobStatus }}</a></p>
+<nav><a href="{{ path }}">{{ t.jobStatus }}</a><a href="{{ links.imports(item.id) }}">{{ t.imports }}</a></nav>
 {% else %}
-<form method="post" action="{{ path }}" enctype="multipart/form-data">
+<p>{{ t.privateImport }}</p>
+<p>{{ t.importHelp }}</p>
+{% if feedback %}<p class="settings-feedback" role="alert" tabindex="-1" autofocus>{{ feedback }} {{ t.reselectFile }}</p>{% endif %}
+<form class="filters import-upload" method="post" action="{{ path }}" enctype="multipart/form-data">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="key" value="{{ key }}">
   <label>{{ t.importMode }}<select name="mode">
     <option value="create">{{ t.importCreate }}</option>
-    <option value="update">{{ t.importUpdate }}</option>
+    <option value="update"{% if choices.mode == "update" %} selected{% endif %}>{{ t.importUpdate }}</option>
   </select></label>
-  <label>{{ t.encoding }}<select name="encoding"><option>FSW</option><option>SWU</option></select></label>
-  <label>{{ t.importFormat }}<select name="format"><option value="csv">CSV</option><option value="json">JSON</option></select></label>
-  <label>UTF-8 (50 MB)<input type="file" name="file" accept=".csv,.json" required></label>
+  <label>{{ t.encoding }}<select name="encoding"><option>FSW</option><option{% if choices.encoding == "SWU" %} selected{% endif %}>SWU</option></select></label>
+  <label>{{ t.importFormat }}<select name="format"><option value="csv">CSV</option><option value="json"{% if choices.format == "json" %} selected{% endif %}>JSON</option></select></label>
+  <label class="full">UTF-8 (50 MB)<input type="file" name="file" accept=".csv,.json" required></label>
   <button>{{ t.preview }}</button>
 </form>
 {% endif %}

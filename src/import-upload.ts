@@ -8,13 +8,19 @@ import type { Actor, SessionStore } from './session-store.js';
 import { transaction } from './transaction.js';
 import { writeCollection } from './write-auth.js';
 
+export class UploadError extends AdminError {
+  constructor(status: number, readonly choices: Record<string, string>) { super(status); }
+}
+
 export function enqueue(db: Pool, sessions: SessionStore, req: Request,
   previous: CollectionPolicySnapshot, actor: Actor, csrf: string) {
   return transaction(db, async client => {
     const id = randomUUID();
+    let choices = {};
     const input = await multipart(req, ['csrf', 'key', 'mode', 'encoding', 'format'], async (fields, file) => {
-      const { key, mode = 'create', encoding, format } = Object.fromEntries(fields);
+      const { key, mode, encoding, format } = Object.fromEntries(fields);
       if (fields.get('csrf') !== csrf) throw new AdminError(403);
+      choices = { mode, encoding, format };
       if (!key || !isUuid(key) || !['create','update'].includes(mode) ||
           !['FSW','SWU'].includes(encoding) || !['csv','json'].includes(format)) throw new AdminError(422);
       const hash = createHash('sha256');
@@ -29,6 +35,11 @@ export function enqueue(db: Pool, sessions: SessionStore, req: Request,
       }
       if (!size) throw new AdminError(422);
       return { key, mode, encoding, format, digest: hash.digest('hex') };
+    }).catch(error => {
+      if (error instanceof AdminError && (error.status === 413 || error.status === 422)) {
+        throw new UploadError(error.status, choices);
+      }
+      throw error;
     });
     const { key, mode, encoding, format, digest } = input;
     return writeCollection(sessions, actor, {

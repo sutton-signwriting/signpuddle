@@ -22,8 +22,11 @@ const decode = (entries, options = {}, header = {}) => {
 
 test('only labeled SWU sign fields convert, and web create drops identity and attachment metadata', async () => {
   const entries = [{ sign: swu, terms: [swu], source: swu, id: '10000000-0000-4000-8000-000000000001',
-    legacy_sid: 42, owner: 'spoof', level: 5, media: [{ path: '/ignored' }], created_at: '2020-01-01T00:00:00Z' }];
+    legacy_sid: 42, media: [{ path: '/ignored' }], created_at: '2020-01-01T00:00:00Z' }];
   assert.deepEqual(await decode(entries), [{ sign, signtext: '', terms: [swu], text: '', source: swu, detail: '', attribution: '' }]);
+  for (const claim of [{ owner: 'spoof' }, { level: 5 }]) {
+    await assert.rejects(decode([{ ...entries[0], ...claim }]), { field: 'entry', row: 1 });
+  }
   await assert.rejects(decode(entries, { encoding: 'FSW' }), { field: 'sign', row: 1 });
   await assert.rejects(decode(entries, {}, { version: 2 }), { field: 'version' });
   await assert.rejects(decode(entries, {}, { encoding: 'FSW' }), { field: 'encoding' });
@@ -49,9 +52,9 @@ test('updates require distinct Entry IDs', async () => {
 });
 
 test('the JSON Entry size bound counts UTF-8 bytes independently of metadata order', async () => {
-  const entry = { sign: swu, terms: [], ignored: '🌿'.repeat(34000) };
+  const entry = { sign: swu, terms: [], media: [{ filename: '🌿'.repeat(34000) }] };
   await assert.rejects(decode([entry]), { field: 'entry', row: 1 });
-  const ok = { ...entry, ignored: 'A'.repeat(131000) };
+  const ok = { ...entry, media: [{ filename: 'A'.repeat(130950) }] };
   const data = JSON.stringify({ version: 1, collection: 'B'.repeat(500), encoding: 'SWU', entries: [ok] });
   const options = { format: 'json', encoding: 'SWU', mode: 'create' };
   assert.equal((await Array.fromAsync(interchange([Buffer.from(data)], options))).length, 1);

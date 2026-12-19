@@ -67,7 +67,7 @@ async function validate(db: PoolClient, job: Job, signal: AbortSignal) {
   const { rows: [item] } = await db.query('SELECT content_revision, policy_revision FROM collections WHERE id=$1', [job.collection_id]);
   const hash = createHash('sha256');
   const batch: ImportEntry[] = [];
-  for await (const row of interchange(chunks(db, job), job)) {
+  for await (const row of interchange(chunks(db, job), job, job.collection_id)) {
     signal.throwIfAborted();
     hash.update(JSON.stringify(row) + '\n');
     batch.push(row);

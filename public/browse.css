@@ -544,3 +544,12 @@ main:has(> .access-title) { max-width: 34rem; margin: clamp(1rem, 6vh, 4rem) aut
 @media (max-width: 40rem) {
   .collection-setup label { flex-basis: 100%; }
 }
+
+.import-upload { margin-top: 1rem; }
+.import-upload label:first-of-type { flex-basis: 19rem; }
+.import-sample { padding-inline-start: 1.6rem; }
+.import-sample li { border-inline-start: 3px solid var(--accent); padding: 1rem; background: #f3f2fd; margin-bottom: 1rem; }
+.import-sample a { display: block; min-height: 44px; }
+.import-sample dl { margin: 0; }
+.import-sample dt { margin-top: .5rem; }
+.import-sample dd { margin: 0; }
