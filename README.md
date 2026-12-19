@@ -162,7 +162,11 @@ A granted `remember_session` changes those limits to seven days and
 deadline. **My session** offers **Confirm recent sign-in** for a 15-minute
 confirmation and **Sign out**. When access expires without renewal,
 **Continue session** tries silent authorization with Login. If Login
-requires interaction, choose **Sign in**.
+requires interaction, choose **Sign in**. The session controls keep the
+selected interface language through confirmation and sign-out. On the
+two Nexus sites, **My account** and **Linked identities** open at the
+configured Login issuer. Local installations use their own password
+forms and omit these links.
 
 ### Collection administration
 

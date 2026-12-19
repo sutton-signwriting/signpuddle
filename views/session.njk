@@ -1,26 +1,38 @@
 {% extends "layout.njk" %}
 {% block title %}{{ t.session }}{% endblock %}
+{% block account %}{% endblock %}
 {% block content %}
-  <h1>{{ t.session }}</h1>
-  {% if id %}<p>{{ t.account }} <bdi>{{ id }}</bdi></p>
-  {% else %}<p tabindex="-1" autofocus>{{ t.signInRequired }}</p>{% endif %}
-  {% if claimOrigin %}<p><a href="{{ claimOrigin }}/{{ locale }}/connect-signpuddle">{{ t.connectSignPuddle }}</a></p>{% endif %}
-  {% if csrf %}
+  <h1 class="access-title">{{ t.session }}</h1>
   {% if id %}
-  {% if recent %}<p>{{ t.confirmed }}</p>{% endif %}
-  <form action="/auth/step-up" method="post">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <button>{{ t.confirm }}</button>
-  </form>
-  {% elif canAuthorize %}
-  <form action="/auth/continue" method="post">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <button>{{ t.continueSession }}</button>
-  </form>
+    <p class="account-id">{{ t.account }} <bdi>{{ id }}</bdi></p>
   {% endif %}
-  <form action="/auth/sign-out" method="post">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <button>{{ t.signOut }}</button>
-  </form>
+  {% if failed %}
+    <p role="alert" tabindex="-1" autofocus>{{ t.continuationFailed if continued else t.authFailed }}</p>
+  {% elif recent or (continued and id) %}
+    <p role="status" tabindex="-1" autofocus>{{ t.confirmed if recent else t.signedIn }}</p>
+  {% elif not id %}
+    <p role="status" tabindex="-1" autofocus>{{ t.continuationHelp if canAuthorize else t.signInRequired }}</p>
+  {% endif %}
+  <div class="session-actions">
+    {% if csrf and (id or canAuthorize) %}
+    <form action="/auth/{% if id %}step-up{% else %}continue{% endif %}{{ localeQuery }}" method="post">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button>{{ t.confirm if id else t.continueSession }}</button>
+    </form>
+    {% endif %}
+    {% if signIn %}<a href="{{ signIn }}">{{ t.signIn }}</a>{% endif %}
+    {% if csrf %}
+    <form action="/auth/sign-out{{ localeQuery }}" method="post">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="sign-out">{{ t.signOut }}</button>
+    </form>
+    {% endif %}
+  </div>
+  {% if accountOrigin %}
+  <nav aria-label="Login">
+    <strong>Login</strong>
+    <a href="{{ accountOrigin }}/{{ locale }}/account">{{ t.myAccount }}</a>
+    <a href="{{ accountOrigin }}/{{ locale }}/connect-signpuddle">{{ t.linkedIdentities }}</a>
+  </nav>
   {% endif %}
 {% endblock %}

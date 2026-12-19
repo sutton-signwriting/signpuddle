@@ -104,7 +104,7 @@ test('local sign-in and logout use protected browser sessions without Login', as
   const session = await get('/auth/session', cookie);
   assert.equal(session.status, 200);
   const html = await session.text();
-  assert.doesNotMatch(html, /connect-signpuddle/);
+  assert.doesNotMatch(html, /connect-signpuddle|\/account"/);
   const csrf = token(html);
   assert.equal((await post('/auth/sign-out', cookie, { csrf }, 'https://other.test')).status, 403);
   const logout = await post('/auth/sign-out', cookie, { csrf });
@@ -132,7 +132,8 @@ test('reset closes every session and preserves identity, disable prevents furthe
   for (const cookie of [first, second]) assert.equal((await get('/auth/session', cookie)).status, 401);
   const wrong = await signIn('writer');
   assert.equal(wrong.status, 401);
-  const message = await wrong.text();
+  const rejection = html => html.replace(/name="(csrf|username)" value="[^"]*"/g, 'name="$1"');
+  const message = rejection(await wrong.text());
   const cookie = cookieFor(await signIn('writer', next));
   assert.equal((await session(cookie)).id, id);
   assert.equal(cli(['disable', 'Writer'], '', webUrl), 1);
@@ -141,7 +142,7 @@ test('reset closes every session and preserves identity, disable prevents furthe
   for (const name of ['writer', 'absent']) {
     const denied = await signIn(name, next);
     assert.equal(denied.status, 401);
-    assert.equal(await denied.text(), message);
+    assert.equal(rejection(await denied.text()), message);
   }
 });
 
@@ -198,7 +199,9 @@ test('sign-in validates browser binding, origin and local destinations, and shar
   assert.equal((await post(path, cookie, { ...data, csrf: 'bad' })).status, 403);
   assert.equal((await post(path, cookie, { ...data, returnTo: '//other.test' })).status, 400);
   for (let i = 0; i < 6; i++) assert.equal((await post(path, cookie, data)).status, 401);
-  assert.equal((await post('/auth/step-up', cookie, data)).status, 429);
+  const limited = await post('/auth/step-up?locale=pt-BR', cookie, data);
+  assert.equal(limited.status, 429);
+  assert.match(await limited.text(), /Demasiados pedidos/);
 });
 
 test('password confirmation is session-bound, lasts 15 minutes and preserves both default deadlines', async t => {
@@ -399,6 +402,8 @@ test('a local writer can resume a private draft after logout and confirm deletio
   const challenge = await post(returnTo, cookie, { csrf, action: 'confirm' });
   assert.match(await challenge.text(), /name="password"/);
   assert.equal((await post('/auth/step-up', cookie, { csrf, password, returnTo })).headers.get('location'), returnTo);
+  assert.equal((await get(returnTo, cookie)).status, 200);
+  assert.match(await (await get(entry, cookie)).text(), /Local draft/);
   const removed = await post(returnTo, cookie, { csrf, action: 'delete', confirm: 'yes', revision: '1' });
   assert.equal(removed.headers.get('location'), collection);
   assert.equal((await get(entry, cookie)).status, 404);
@@ -484,7 +489,7 @@ test('local sign-in carries a filtered page through the ordinary form without Ja
   await page.locator('form button').click();
   assert.equal(page.url(), origin + path);
   assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
-  assert.ok(await page.locator('a[href="/auth/session"]').isVisible());
+  assert.ok(await page.locator('a[href="/auth/session?locale=ar"]').isVisible());
 });
 
 test('local sign-in checks route-specific keys both before and after form submission', async () => {
@@ -602,4 +607,97 @@ test('ordinary local sign-in restores drafts and refuses administration pages on
   const result = await post(path, cookie, { ...form, returnTo: drafts });
   assert.equal(result.headers.get('location'), drafts);
   assert.match(await (await get(drafts, cookieFor(result))).text(), /lang="ar" dir="rtl"/);
+});
+
+test('a failed local sign-in keeps a safe username and tool source for correction, never the password', async () => {
+  const path = '/auth/sign-in';
+  const source = '/pt-BR/collections/00000000-0000-4000-8000-000000000001/tools/signtext?entry=10000000-0000-4000-8000-000000000001';
+  const start = await get(path + '?returnTo=' + encodeURIComponent(source));
+  const binding = start.headers.get('set-cookie').split(';')[0];
+  const username = 'A & B';
+  assert.equal(cli(['create', username], password), 0);
+  const data = { username, returnTo: source, password: 'wrong synthetic password', csrf: token(await start.text()) };
+  const denied = await post(path, binding, data);
+  assert.equal(denied.status, 401);
+  assert.equal(denied.headers.get('set-cookie'), null);
+  const html = await denied.text();
+  assert.match(html, /Verifique o nome de usuário e a senha/);
+  assert.ok(html.includes('A &amp; B') && html.includes(source));
+  assert.ok(!html.includes(data.password));
+  const corrected = await post(path, binding, { ...data, csrf: token(html), password });
+  assert.equal(corrected.headers.get('location'), source);
+  assert.equal((await get(source, cookieFor(corrected))).status, 404);
+});
+
+test('local session controls support keyboard correction, confirmation and sign-out in Orbit', async t => {
+  const username = 'Orbit reader';
+  assert.equal(cli(['create', username], password), 0);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const outbound = t.mock.method(globalThis, 'fetch', async () => { throw Error('Offline'); });
+  for (const javaScriptEnabled of [false, true]) {
+    for (const [locale, signInLabel, sessionLabel, confirm, confirmed, logout, retry] of [
+      ['en', 'Sign in', 'My session', 'Confirm recent sign-in', 'Recent sign-in confirmed.', 'Sign out', 'Check your password'],
+      ['pt-BR', 'Entrar', 'Minha sessão', 'Confirmar início de sessão recente', 'Início de sessão confirmado.', 'Sair', 'Verifique sua senha'],
+      ['ar', 'تسجيل الدخول', 'جلستي', 'تأكيد تسجيل الدخول الأخير', 'تم تأكيد تسجيل الدخول الأخير.', 'تسجيل الخروج', 'تحقق من كلمة المرور'],
+    ]) {
+      const page = await browser.newPage({
+        ignoreHTTPSErrors: true, javaScriptEnabled, hasTouch: true, locale: 'en',
+        extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.' + (++visitor) },
+      });
+      page.setDefaultTimeout(4000);
+      const remote = [];
+      await page.route('**/*', route => {
+        if (new URL(route.request().url()).origin === origin) return route.continue();
+        remote.push(route.request().url());
+        return route.abort();
+      });
+      async function checkScreen() {
+        assert.equal(await page.locator('html').getAttribute('lang'), locale);
+        assert.equal(await page.locator('html').getAttribute('dir'), locale === 'ar' ? 'rtl' : 'ltr');
+        for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+          await page.setViewportSize({ width, height });
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        }
+      }
+      const button = name => page.getByRole('button', { name, exact: true });
+      const secret = page.locator('input[type=password]');
+      const sessionUrl = origin + '/auth/session?locale=' + locale;
+      assert.equal((await page.goto(sessionUrl)).status(), 401);
+      await checkScreen();
+      await page.getByRole('link', { name: signInLabel, exact: true }).tap();
+      await secret.waitFor();
+      await checkScreen();
+      await page.goBack();
+      assert.equal(page.url(), sessionUrl);
+      await page.getByRole('link', { name: signInLabel, exact: true }).press('Enter');
+      await page.locator('[name=username]').fill(username);
+      await secret.fill(password);
+      await button(signInLabel).press('Enter');
+      await page.getByRole('link', { name: sessionLabel, exact: true }).tap();
+      await page.waitForURL(sessionUrl);
+      await checkScreen();
+      await button(confirm).press('Enter');
+      await secret.fill('wrong synthetic password');
+      await button(confirm).press('Enter');
+      const alert = page.getByRole('alert');
+      assert.ok((await alert.innerText()).includes(retry));
+      assert.ok(await alert.evaluate(el => el === document.activeElement));
+      assert.equal(await secret.inputValue(), '');
+      await checkScreen();
+      await page.keyboard.press('Tab');
+      assert.ok(await secret.evaluate(el => el === document.activeElement));
+      await secret.fill(password);
+      await button(confirm).press('Enter');
+      assert.equal(page.url(), sessionUrl);
+      assert.equal(await page.getByRole('status').innerText(), confirmed);
+      await checkScreen();
+      await button(logout).tap();
+      await page.waitForURL(origin + '/' + locale + '/');
+      assert.equal((await page.goto(sessionUrl)).status(), 401);
+      assert.deepEqual(remote, []);
+      await page.close();
+    }
+  }
+  assert.equal(outbound.mock.callCount(), 0);
 });

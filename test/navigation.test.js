@@ -315,3 +315,15 @@ test('All search modes accept topic and ordering on results and Split returns', 
     }
   }
 });
+
+test('the session can resume in an explicit UI language only after continuation or confirmation', () => {
+  const path = '/auth/session?locale=pt-BR';
+  assert.equal(navigation.destination(path), undefined);
+  for (const intent of ['continue', 'step-up']) {
+    assert.deepEqual(navigation.destination(path, intent), { locale: 'pt-BR', path });
+    for (const extra of ['&locale=en', '&continued=1', '&next=/en/', '#fragment']) {
+      assert.equal(navigation.destination(path + extra, intent), undefined);
+    }
+    assert.equal(navigation.destination('/auth/session?locale=fr', intent), undefined);
+  }
+});

@@ -307,3 +307,29 @@ nav.modes { gap: .5rem; border: 0; margin-block: 1rem .5rem; }
 @media print {
   .display-tool figure { margin: 0; }
 }
+
+/* Session and local password forms */
+main:has(> .access-title) { max-width: 34rem; margin: clamp(1rem, 6vh, 4rem) auto; }
+.access-title ~ form { margin-top: 1.5rem; }
+.access-title ~ form label { flex-basis: 100%; }
+.access-title ~ [role="alert"] {
+  margin-top: 1rem;
+  padding: 1rem;
+  border-inline-start: .25rem solid;
+  color: #912f20;
+  background: #fff2ee;
+}
+.access-title ~ [role="status"], .account-id {
+  background: #f3f2fd;
+  border-radius: .75rem;
+  padding: 1rem;
+}
+.account-id bdi { display: block; font-weight: 700; }
+.session-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-top: 1.5rem; }
+.session-actions > a { padding: .7rem 1rem; }
+.session-actions > a:first-child { background: var(--accent); color: white; border-radius: .5rem; }
+.session-actions .sign-out { background: white; color: var(--ink); }
+.session-actions + nav { border-top: 1px solid #dcd9ee; margin-top: 1.5rem; padding-top: .75rem; }
+@media (max-width: 40rem) {
+  .session-actions > *, .session-actions button, .access-title ~ form button { width: 100%; text-align: center; }
+}

@@ -1,4 +1,4 @@
-import { destination, resolveDestination } from './browse-paths.js';
+import { destination, localized, resolveDestination, sessionPath, signInLink, supportedLocale } from './browse-paths.js';
 import { parseCookie } from 'cookie';
 import type { Sessions } from './sessions.js';
 import { digest, sessionName, type SessionStore } from './session-store.js';
@@ -8,29 +8,40 @@ import { Router, urlencoded, type ErrorRequestHandler, type RequestHandler, type
 import { rateLimit } from 'express-rate-limit';
 import * as oidc from 'openid-client';
 import type { Pool } from 'pg';
-import { locales, uiContext, type Locale } from './catalogs/v1/index.js';
+import { languages, locales, uiContext, type Locale } from './catalogs/v1/index.js';
 
 export const cookie = { secure: true, httpOnly: true, sameSite: 'lax', path: '/' } as const;
 const bindingName = '__Host-signpuddle-login';
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
+function sessionSignIn(locale?: Locale) {
+  return locale ? signInLink(localized(locale, '/')) : '/auth/sign-in';
+}
+
 export function failure(res: Response, status: number) {
   const locale: Locale = res.locals.locale ?? 'en';
   const context = uiContext(locale);
-  const message = status === 503 ? context.t.unavailable : context.t.authFailed;
-  res.status(status).send(templates.render('error.njk', { ...context, message, signIn: status === 401 && '/auth/sign-in' }));
+  const { t } = context;
+  const messages: Record<number, string> = {
+    401: t.signInRequired, 413: t.formTooLarge, 429: t.tooManyRequests, 503: t.unavailable,
+  };
+  res.status(status).send(templates.render('error.njk', {
+    ...context, message: messages[status] ?? t.authFailed,
+    signIn: status === 401 && sessionSignIn(res.locals.explicitLocale),
+  }));
 }
 
 export type Challenge = (res: Response, path: string, intent: 'step-up' | 'continue', sessionId: string) => void;
 
-export function browserRoutes(login: { origin: string; issuer?: string; claimOrigin?: string }, sessions: SessionStore,
-  signedOut: () => Promise<string>) {
+export function browserRoutes(login: { origin: string; issuer?: string; accountOrigin?: string }, sessions: SessionStore,
+  signedOut: (locale?: Locale) => Promise<string>) {
   const settings = login.issuer
     ? { referrer: 'no-referrer', attempts: 30, formLimit: '1kb' }
     : { referrer: 'same-origin', attempts: 10, formLimit: '12kb' };
   const routes = Router({ strict: true, caseSensitive: true });
   routes.use(['/auth', '/signed-out'], (req, res, next) => {
-    res.locals.locale = req.acceptsLanguages(...locales) || 'en';
+    res.locals.explicitLocale = supportedLocale(req.query.locale);
+    res.locals.locale = res.locals.explicitLocale ?? (req.acceptsLanguages(...locales) || 'en');
     res.set('Cache-Control', 'private, no-store');
     res.set('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' " + (login.issuer ?? ''));
     res.set('Referrer-Policy', settings.referrer);
@@ -46,20 +57,27 @@ export function browserRoutes(login: { origin: string; issuer?: string; claimOri
     next();
   };
   routes.get('/auth/session', async (req, res) => {
-    const principal = await sessions.use(req, req.query.continued === '1' ? 'background' : undefined);
+    const continued = req.query.continued === '1';
+    const principal = await sessions.use(req, continued ? 'background' : undefined);
+    const failed = !!principal && req.query.failed === '1';
+    const explicit = res.locals.explicitLocale;
+    const locale = explicit ?? principal?.locale ?? res.locals.locale;
     // A same-origin form POST must retain its Origin for the logout check.
     res.set('Referrer-Policy', 'same-origin');
     res.status(principal?.id ? 200 : 401).send(templates.render('session.njk', {
-      ...uiContext(principal?.locale ?? res.locals.locale),
-      id: principal?.id, recent: principal?.recent, canAuthorize: principal && !principal.id,
-      claimOrigin: principal?.id && login.claimOrigin,
-      signIn: !principal?.id && '/auth/sign-in', csrf: sessions.csrfToken(req),
+      ...uiContext(locale),
+      switches: locales.map(tag => ({ tag, name: languages[tag], href: sessionPath(tag) })),
+      localeQuery: explicit ? '?locale=' + locale : '',
+      failed, continued, id: principal?.id, recent: principal?.recent, canAuthorize: principal && !principal.id,
+      accountOrigin: principal?.id && login.accountOrigin,
+      signIn: (!principal?.id || (failed && continued)) && sessionSignIn(explicit),
+      csrf: sessions.csrfToken(req),
     }));
   });
   routes.post('/auth/sign-out', form, protect, async (req, res) => {
     await sessions.close(req);
     res.clearCookie(sessionName, cookie);
-    res.redirect(303, await signedOut());
+    res.redirect(303, await signedOut(res.locals.explicitLocale));
   });
   const unavailable: ErrorRequestHandler = (error, _req, res, _next) => {
     failure(res, error?.status === 413 ? 413 : 503);
@@ -68,10 +86,10 @@ export function browserRoutes(login: { origin: string; issuer?: string; claimOri
 }
 
 export function authentication(db: Pool, login: Login, sessions: Sessions) {
-  const { routes, throttle, form, protect, unavailable } = browserRoutes(login, sessions, async () => {
+  const { routes, throttle, form, protect, unavailable } = browserRoutes(login, sessions, async locale => {
     const config = await login.configuration();
     return oidc.buildEndSessionUrl(config, {
-      client_id: login.clientId, post_logout_redirect_uri: login.signedOut,
+      client_id: login.clientId, post_logout_redirect_uri: login.signedOut, ...(locale && { state: locale }),
     }).href;
   });
   routes.get('/auth/sign-in', throttle, async (req, res) => {
@@ -80,14 +98,14 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
   routes.post('/auth/continue', throttle, form, protect, async (req, res) => {
     const session = await sessions.use(req, 'background');
     if (!session || session.id) return failure(res, 401);
-    res.locals.locale = session.locale;
-    await start(res, '/auth/session', 'continue', session.sessionId);
+    res.locals.locale = res.locals.explicitLocale ?? session.locale;
+    await start(res, sessionPath(res.locals.explicitLocale), 'continue', session.sessionId);
   });
   routes.post('/auth/step-up', throttle, form, protect, async (req, res) => {
     const session = await sessions.use(req);
     if (!session?.id) return failure(res, 401);
-    res.locals.locale = session.locale;
-    await start(res, '/auth/session', 'step-up', session.sessionId);
+    res.locals.locale = res.locals.explicitLocale ?? session.locale;
+    await start(res, sessionPath(res.locals.explicitLocale), 'step-up', session.sessionId);
   });
   async function start(res: Response, path: unknown, intent: Intent, sessionId?: string) {
     const target = destination(path, intent);
@@ -132,16 +150,27 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     `, [digest(state), digest(binding), login.issuer, login.clientId, login.callback]);
     if (!transaction) return failure(res, 400);
     res.clearCookie(bindingName, cookie);
-    const sessionPath = transaction.intent === 'continue' ? '/auth/session?continued=1' : '/auth/session';
     const target = destination(transaction.return_path, transaction.intent);
     if (!target) return failure(res, 400);
-    if (transaction.session_id && url.searchParams.get('iss') === login.issuer && url.searchParams.has('error')) {
-      return res.redirect(303, sessionPath);
-    }
     res.locals.locale = target.locale ?? res.locals.locale;
-    if (url.searchParams.get('iss') !== login.issuer || !url.searchParams.get('code')) {
+    const params = url.searchParams;
+    if (params.get('iss') !== login.issuer || ['state', 'iss', 'code', 'error'].some(key => params.getAll(key).length > 1)) {
       return failure(res, 400);
     }
+    function resume(path: string, failed = false) {
+      // Silent returns must remain background activity, including issuer errors.
+      const markers = new URLSearchParams();
+      if (transaction.intent === 'continue') markers.set('continued', '1');
+      if (failed) markers.set('failed', '1');
+      return res.redirect(303, markers.size ? path + (path.includes('?') ? '&' : '?') + markers : path);
+    }
+    if (params.has('error')) {
+      if (!transaction.session_id || !params.get('error') || params.has('code')) return failure(res, 400);
+      const current = await sessions.use(req, 'background');
+      if (current?.sessionId !== transaction.session_id) return failure(res, 403);
+      return resume(sessionPath(target.locale), true);
+    }
+    if (!params.get('code')) return failure(res, 400);
     let authorization;
     try {
       authorization = await exchange(login, url, transaction.nonce, transaction.verifier, transaction.intent);
@@ -151,18 +180,16 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     if (transaction.session_id) {
       const session = await sessions.use(req, 'background', { sessionId: transaction.session_id, authorization });
       if (!session?.id) return failure(res, 403);
-      // Server-selected destinations must treat a silent return as background activity.
-      const path = target.path;
-      const marker = transaction.intent === 'continue' ? (path.includes('?') ? '&' : '?') + 'continued=1' : '';
-      return res.redirect(303, path + marker);
+      return resume(target.path);
     }
     const session = await sessions.open(req, authorization);
     if (!session) return failure(res, 403);
     res.cookie(sessionName, session.value, { ...cookie, maxAge: session.maxAge })
       .redirect(303, resolveDestination(target, session.locale));
   });
-  routes.get('/signed-out', (_req, res) => {
-    res.redirect(303, '/');
+  routes.get('/signed-out', (req, res) => {
+    const locale = supportedLocale(req.query.state);
+    res.redirect(303, locale ? localized(locale, '/') : '/');
   });
   routes.use(unavailable);
   const challenge: Challenge = (res, path, intent, sessionId) => {

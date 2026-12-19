@@ -84,7 +84,7 @@ export function configureLogin(env: NodeJS.ProcessEnv) {
     return config;
   };
   return {
-    claimOrigin: preset?.issuer,
+    accountOrigin: preset?.issuer,
     site, issuer, clientId, origin, callback, signedOut, allowRenewal, tokenKey,
     logoutPort: preset ? Number(env.SIGNPUDDLE_PORT || preset.logoutPort) : Number(env.PORT) || undefined,
     configuration: () => pending ??= discover().catch(error => {

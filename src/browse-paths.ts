@@ -17,6 +17,7 @@ export function localized(locale: Locale, route: string) {
 }
 
 export function switchLocale(target: Destination, locale: Locale) {
+  if (target.path === sessionPath(target.locale)) return sessionPath(locale);
   const route = target.locale ? target.path.slice(target.locale.length + 1) : target.path;
   return localized(locale, route);
 }
@@ -134,6 +135,7 @@ export function protectedPages(locale: Locale) {
   const entry = (cid: string, eid: string) => localized(locale, browsePage({ cid, eid }).path());
   return {
     collection, entry,
+    session: sessionPath(locale),
     drafts: localized(locale, '/drafts'),
     newCollection: localized(locale, '/collections/new'),
     admin: (cid: string) => collection(cid) + '/admin',
@@ -312,9 +314,16 @@ export function splitPath(entry: string, results: string, hit?: string) {
   return entry + '?' + values;
 }
 
+export function sessionPath(locale?: Locale) {
+  return locale ? '/auth/session?locale=' + locale : '/auth/session';
+}
+
 export function destination(value: unknown, intent: Intent = 'sign-in'): Destination | undefined {
   if (value === undefined) value = intent === 'sign-in' ? '/' : '/auth/session';
-  if (value === '/auth/session' && intent !== 'sign-in') return { locale: undefined, path: value };
+  if (intent !== 'sign-in') {
+    const locale = locales.find(tag => value === sessionPath(tag));
+    if (value === sessionPath(locale)) return { locale, path: value };
+  }
   if (typeof value !== 'string' || value.length > 4608 || /[\\#\s\p{Cc}]/u.test(value)) return;
   const [rawPath, query, extra] = value.split('?');
   if (extra !== undefined || (query !== undefined && query.split('&').some(pair => !/^[^=]+=[^=]*$/.test(pair)))) return;

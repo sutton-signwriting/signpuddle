@@ -566,7 +566,7 @@ test('Login requiring interaction and subsequent application expiry preserve bot
   });
   const binding = challenge.headers.get('set-cookie').split(';')[0];
   const denied = await get(callback, binding + '; ' + cookie);
-  assert.equal(location(denied), '/auth/session?continued=1');
+  assert.equal(location(denied), '/auth/session?locale=en&continued=1&failed=1');
   assert.doesNotMatch(await (await get(location(denied), cookie)).text(), /before expiry|after expiry/);
   await owner.query("UPDATE partner_sessions SET signed_in_at=now()-interval '9 hours'");
   assert.equal((await get(create, cookie)).status, 401);

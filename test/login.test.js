@@ -101,14 +101,18 @@ test('a browser without JavaScript returns to its Collection and Login locale ap
   assert.match(session.value, /^[\w-]{43}$/);
   await page.goto(origin + '/');
   assert.equal(page.url(), origin + '/pt-BR/');
-  await page.locator('a[href="/auth/session"]').click();
+  await page.getByRole('link', { name: 'Minha sessão' }).click();
+  assert.equal(page.url(), origin + '/auth/session?locale=pt-BR');
+  await page.getByRole('link', { name: 'العربية' }).click();
+  assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
+  await page.getByRole('link', { name: 'Português (Brasil)' }).click();
   assert.match(await page.locator('main').innerText(), /[a-f0-9-]{36}/);
   await page.getByRole('button', { name: 'Confirmar início de sessão recente' }).click();
   await page.getByText('Início de sessão confirmado.').waitFor();
   await page.getByRole('button', { name: 'Sair' }).click();
-  await page.waitForURL(origin + '/en/');
+  await page.waitForURL(origin + '/pt-BR/');
   assert.equal((await page.context().cookies(origin)).length, 0);
-  assert.ok(await page.getByRole('link', { name: 'Sign in' }).isVisible());
+  assert.ok(await page.getByRole('link', { name: 'Entrar' }).isVisible());
 });
 
 async function authorize(base = origin, change = () => {}, previous = '', ip = '192.0.2.1') {
@@ -947,7 +951,7 @@ test('logout racing a step-up that is still renewing cannot miss the new sid', a
   assert.equal((await session(base, cookie)).status, 401);
 });
 
-test('a Nexus session links to the matching Login claim page without forwarding browser input', async () => {
+test('a Nexus session links to My account and Linked identities only at its configured Login', async () => {
   const options = {
     SIGNPUDDLE_ORIGIN: 'https://test.signpuddle.org', OIDC_SITE: 'test.signpuddle.org',
     OIDC_ISSUER: 'https://login-test.signwriting.org', OIDC_CLIENT_ID: 'signpuddle-test',
@@ -964,8 +968,14 @@ test('a Nexus session links to the matching Login claim page without forwarding 
   const page = await fetch(base + '/auth/session?username=Secret&issuer=https://wrong.test',
     { headers: { cookie: '__Host-signpuddle=' + value } });
   assert.equal(page.status, 200);
-  assert.match(await page.text(), /href="https:\/\/login-test\.signwriting\.org\/pt-BR\/connect-signpuddle"/);
-  assert.doesNotMatch(await (await session(base, '')).text(), /connect-signpuddle/);
+  const html = await page.text();
+  assert.ok(html.includes('href="https://login-test.signwriting.org/pt-BR/account"'));
+  assert.ok(html.includes('href="https://login-test.signwriting.org/pt-BR/connect-signpuddle"'));
+  assert.doesNotMatch(html, /Secret|wrong.test/);
+  assert.doesNotMatch(await (await session(base, '')).text(), /connect-signpuddle|\/account"/);
+  const custom = await partner(primary);
+  const cookie = sessionCookie(await (await authorize(custom)).finish());
+  assert.doesNotMatch(await (await session(custom, cookie)).text(), /connect-signpuddle|\/account"/);
 });
 
 test('OIDC restores the filtered list, Collection page, Entry and SignMaker source from rendered sign-in links', async () => {
@@ -1066,4 +1076,111 @@ test('OIDC session challenges ignore posted pages and consume invalid workflow r
   assert.equal(pending.rowCount, 0);
   assert.equal((await flow.finish()).status, 400);
   assert.equal(location(await (await confirm()).finish()), '/auth/session');
+});
+
+test('silent Login errors require the original session and issuer and preserve the explicit locale and idle deadline', async t => {
+  startClock(t);
+  const base = await partner(primary);
+  const cookie = sessionCookie(await (await authorize(base)).finish());
+  const other = sessionCookie(await (await authorize(base)).finish());
+  t.mock.timers.tick(7100000);
+  const page = await fetch(base + '/auth/session?locale=ar', { headers: { cookie } });
+  const html = await page.text();
+  const csrf = csrfOf(html);
+  const action = 'continue?locale=ar';
+  assert.equal((await post(base, cookie, action, 'wrong')).status, 403);
+  async function denied(change = () => {}, session = cookie) {
+    const start = await post(base, cookie, action, csrf);
+    const flow = await follow(start, session, params => {
+      assert.equal(params.get('ui_locales'), 'ar');
+      assert.equal(params.get('prompt'), 'none');
+    });
+    const params = flow.callback.searchParams;
+    const code = params.get('code');
+    params.delete('code');
+    params.set('error', 'login_required');
+    change(params, code);
+    const response = await flow.finish();
+    assert.equal(sessionCookie(response), undefined);
+    assert.equal((await flow.finish()).status, 400);
+    return response;
+  }
+  for (const change of [
+    params => params.set('iss', second.issuer),
+    params => params.append('iss', second.issuer),
+    (params, code) => params.set('code', code),
+    params => params.append('error', 'access_denied'),
+    params => params.append('state', 'other'),
+  ]) {
+    const response = await denied(change);
+    assert.equal(response.status, 400);
+    assert.equal(location(response), null);
+    assert.match(await response.text(), /lang="ar" dir="rtl"/);
+  }
+  assert.equal((await denied(undefined, other)).status, 403);
+  const result = await denied();
+  assert.equal(location(result), '/auth/session?locale=ar&continued=1&failed=1');
+  const fallback = await fetch(base + location(result), { headers: { cookie } });
+  assert.equal(fallback.status, 401);
+  assert.match(await fallback.text(), /تعذرت متابعة الجلسة/);
+  t.mock.timers.tick(100000);
+  assert.equal((await session(base, cookie)).status, 401);
+  assert.equal((await post(base, cookie, action, csrf)).status, 401);
+});
+
+test('session forms give localized feedback without disclosing rejected values', async () => {
+  const base = await partner(primary);
+  const action = 'step-up?locale=ar';
+  const failed = await post(base, '', action, 'not-a-token');
+  assert.equal(failed.status, 403);
+  assert.match(await failed.text(), /تعذر إكمال الطلب/);
+  const large = await fetch(base + '/auth/' + action, {
+    method: 'POST', headers: { origin: base }, body: new URLSearchParams({ csrf: 'private'.repeat(200) }),
+  });
+  assert.equal(large.status, 413);
+  const html = await large.text();
+  assert.match(html, /حجم النموذج المرسل كبير جدًا/);
+  assert.doesNotMatch(html, /private/);
+});
+
+test('Chromium continues the same session in the chosen language without refreshing idle time', async t => {
+  const base = await partner(primary);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  startClock(t);
+  for (const javaScriptEnabled of [false, true]) {
+    for (const [locale, label, status] of [
+      ['en', 'Continue session', 'Signed in.'],
+      ['pt-BR', 'Continuar sessão', 'Sessão iniciada.'],
+      ['ar', 'متابعة الجلسة', 'تم تسجيل الدخول.'],
+    ]) {
+      const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true, hasTouch: true, locale: 'en' });
+      page.setDefaultTimeout(4000);
+      const cookie = sessionCookie(await (await authorize(base)).finish());
+      const id = await identity(base, cookie);
+      const [name, value] = cookie.split('=');
+      await page.context().addCookies([{ name, value, url: base, secure: true, httpOnly: true }]);
+      t.mock.timers.tick(7100000);
+      const sessionUrl = base + '/auth/session?locale=' + locale;
+      assert.equal((await page.goto(sessionUrl)).status(), 401);
+      assert.ok(!(await page.locator('main').innerText()).includes(id));
+      const button = page.getByRole('button', { name: label, exact: true });
+      for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+        await page.setViewportSize({ width, height });
+        assert.ok((await button.boundingBox()).height >= 44);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      }
+      await page.keyboard.press('Tab');
+      assert.ok(await button.evaluate(el => el === document.activeElement));
+      await page.keyboard.press('Enter');
+      await page.waitForURL(sessionUrl + '&continued=1');
+      assert.equal(await page.locator('html').getAttribute('lang'), locale);
+      assert.ok((await page.locator('main').innerText()).includes(id));
+      assert.equal(await page.getByRole('status').innerText(), status);
+      t.mock.timers.tick(100000);
+      assert.equal((await page.goto(sessionUrl)).status(), 401);
+      assert.equal(await button.count(), 0);
+      await page.close();
+    }
+  }
 });

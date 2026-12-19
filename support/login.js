@@ -118,7 +118,11 @@ export async function login(listen, host, client = 'synthetic') {
     renewals.delete(req.body.token);
     res.status(200).end();
   });
-  app.get('/end', (req, res) => res.redirect(req.query.post_logout_redirect_uri));
+  app.get('/end', (req, res) => {
+    const url = new URL(req.query.post_logout_redirect_uri);
+    if (req.query.state) url.searchParams.set('state', req.query.state);
+    res.redirect(url.href);
+  });
   app.get('/me', async (req, res) => {
     await response.onUserInfo?.();
     if (response.invalidToken) return res.set('WWW-Authenticate', 'Bearer error="invalid_token"').sendStatus(401);

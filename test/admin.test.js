@@ -117,7 +117,7 @@ test('the global creation link caches applicable Site Grants per session for at 
   const directory = await (await get('/en/', cookie)).text();
   assert.match(directory, link);
   assert.ok(directory.includes('href="/en/drafts"'));
-  assert.ok(directory.includes('href="/auth/session"'));
+  assert.ok(directory.includes('href="/auth/session?locale=en"'));
   const visitorPage = await (await get('/en/')).text();
   assert.doesNotMatch(visitorPage, link);
   assert.ok(!visitorPage.includes('href="/en/drafts"'));

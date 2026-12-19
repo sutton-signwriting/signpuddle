@@ -19,9 +19,9 @@
   {% block account %}
   {% if canContinue or signedIn or signIn %}
   <nav aria-label="{{ t.account }}">
-    {% if canContinue %}<a href="/auth/session">{{ t.continueSession }}</a>{% endif %}
+    {% if canContinue %}<a href="{{ links.session }}">{{ t.continueSession }}</a>{% endif %}
     {% if signedIn %}<a href="{{ links.drafts }}">{{ t.drafts }}</a>
-    <a href="/auth/session">{{ t.session }}</a>{% endif %}
+    <a href="{{ links.session }}">{{ t.session }}</a>{% endif %}
     {% if signIn %}<a href="{{ signIn }}">{{ t.signIn }}</a>{% endif %}
   </nav>
   {% endif %}
