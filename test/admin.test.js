@@ -595,6 +595,27 @@ test('silent continuation preserves a proposal and its member page without apply
   assert.equal((await get(path, person.cookie)).status, 200);
 });
 
+test('a UserInfo outage before review offers a private retry with the proposed grant intact', async () => {
+  const { actor, admin, cid, path } = await createPrivate();
+  const person = await signIn();
+  await owner.query('UPDATE collections SET require_site_grant=true WHERE id=$1', [cid]);
+  provider.response.userInfoUnavailable = true;
+  const unavailable = await propose(admin, actor, person.sub, 4);
+  assert.equal(unavailable.status, 503);
+  const error = await unavailable.text();
+  assert.doesNotMatch(error, new RegExp([person.sub, actor.sub, 'New signs'].join('|')));
+  const retry = /href="([^"]+\/admin\/reviews\/[a-f0-9-]+)"/.exec(error)?.[1];
+  assert.ok(retry);
+  provider.response.userInfoUnavailable = false;
+  assert.equal((await get(retry, actor.cookie)).status, 403);
+  provider.response.profile.site_grants = [globalAdmin];
+  const review = await (await get(retry, actor.cookie)).text();
+  assert.ok(review.includes(person.sub));
+  assert.match(review, /Explicit grant.*None.*Manage.*Confirm grant change/s);
+  assert.equal((await get(path, person.cookie)).status, 404);
+  assert.deepEqual((await owner.query('SELECT action FROM audit_events')).rows, [{ action: 'create' }]);
+});
+
 test('only a current Admin can inspect same-issuer members by Global Account UUID', async () => {
   const { actor, admin, cid } = await createPrivate();
   const person = await signIn();

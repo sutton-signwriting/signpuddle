@@ -57,7 +57,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
     const path = !cid ? recoveryPath ?? links.newCollection : reviewId ? links.grantReview(cid, reviewId)
       : recover ? links.recover(cid) : links.admin(cid);
     const csrf = sessions.csrfToken(req);
-    const fail = (status: number, conflict?: AdminError['conflict']) => {
+    const fail = (status: number, conflict?: AdminError['conflict'], retryReview?: string) => {
       const messages: Record<number, string> = {
         401: t.signInRequired, 403: t.forbidden, 404: t.missing,
         409: t[conflict ?? 'conflict'], 422: members || reviewId ? t.invalidGrant : t.invalidCollection,
@@ -65,9 +65,9 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
       const message = messages[status] ?? t.unavailable;
       res.status(status).send(templates.render('error.njk', {
         ...context, message,
-        recovery: reviewId && (status === 503 || status === 422) ? path
-          : members && cid && status === 422 ? links.members(cid) : undefined,
-        recoveryLabel: reviewId ? t.reviewGrant : t.members,
+        recovery: retryReview ?? (reviewId && (status === 503 || status === 422) ? path
+          : members && cid && status === 422 ? links.members(cid) : undefined),
+        recoveryLabel: retryReview || reviewId ? t.reviewGrant : t.members,
         signIn: status === 401 && '/auth/sign-in',
       }));
     };
@@ -98,7 +98,10 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
             Object.keys(req.body).some(key => !['csrf', 'action', 'member', 'level', 'revision', 'page'].includes(key))) return fail(422);
         const result = await proposeGrant(db, sessions, actor, cid, { member, level: Number(level), revision, page },
           login.issuer ? 'oidc' : 'local');
-        if ('challenge' in result) return start(res, links.grantReview(cid, result.id), result.challenge, actor.sessionId);
+        if ('challenge' in result) {
+          const review = links.grantReview(cid, result.id);
+          return result.challenge ? start(res, review, result.challenge, actor.sessionId) : fail(503, undefined, review);
+        }
         if (result.id) return res.redirect(303, links.grantReview(cid, result.id));
         return showReview(result, result.stale ? 409 : 422, links.members(cid, page, member));
       }

@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { lockAccount } from './local-accounts.js';
 import type { Pool } from 'pg';
 import { accountSource, AdminError, changeGrant, loadPolicy, memberAccess, withMemberPolicy, requireLevel } from './administration.js';
-import { AuthorizationRequired, ConfirmationRequired, type Actor, type SessionStore } from './session-store.js';
+import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type Actor, type SessionStore } from './session-store.js';
 import { levels } from './policy.js';
 import { writeCollection } from './write-auth.js';
 
@@ -28,9 +28,9 @@ export async function proposeGrant(pool: Pool, sessions: SessionStore, actor: Ac
       return { id: review.id };
     });
   } catch (error) {
-    if (!(error instanceof ConfirmationRequired || error instanceof AuthorizationRequired)) throw error;
-    // Retain only the submitted intent. An expired credential cannot inspect
-    // membership. Return the same opaque challenge even if nothing matched.
+    if (error instanceof AdminError || error instanceof SessionEnded) throw error;
+    // Keep the form private while authority is unknown. A challenge or
+    // retry always gets an opaque path, even if nothing matched.
     const id = randomUUID();
     const { session, account } = accountSource({ mode });
     await pool.query(`
@@ -41,7 +41,9 @@ export async function proposeGrant(pool: Pool, sessions: SessionStore, actor: Ac
       JOIN principals p ON p.issuer=a.issuer AND p.id<>a.id AND ${account}=$7
       WHERE s.id=$2
     `, [id, actor.sessionId, cid, revision, level, page, member, levels.admin]);
-    return { id, challenge: error instanceof ConfirmationRequired ? 'step-up' as const : 'continue' as const };
+    const challenge = error instanceof ConfirmationRequired ? 'step-up' as const
+      : error instanceof AuthorizationRequired ? 'continue' as const : undefined;
+    return { id, challenge };
   }
 }
 

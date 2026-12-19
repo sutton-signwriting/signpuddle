@@ -72,6 +72,10 @@ map \$http_cookie \$sp_${port}_deleted {
     default "";
     "~(?:^|; *)__Host-signpuddle-deleted=([A-Za-z0-9_-]{43})(?:;|$)" "__Host-signpuddle-deleted=\$1";
 }
+map \$http_cookie \$sp_${port}_grant {
+    default "";
+    "~(?:^|; *)__Host-signpuddle-grant=([A-Za-z0-9_-]{43})(?:;|$)" "__Host-signpuddle-grant=\$1";
+}
 server {
     listen 127.0.0.1:$origin;
     server_name $host;
@@ -98,7 +102,7 @@ server {
         proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-For \$remote_addr;
-        proxy_set_header Cookie "\$sp_${port}_session; \$sp_${port}_binding; \$sp_${port}_visit; \$sp_${port}_reader; \$sp_${port}_window; \$sp_${port}_focus; \$sp_${port}_media; \$sp_${port}_deleted";
+        proxy_set_header Cookie "\$sp_${port}_session; \$sp_${port}_binding; \$sp_${port}_visit; \$sp_${port}_reader; \$sp_${port}_window; \$sp_${port}_focus; \$sp_${port}_media; \$sp_${port}_deleted; \$sp_${port}_grant";
         proxy_set_header X-Login-Window \$http_x_login_window;
         proxy_set_header Origin \$http_origin;
         proxy_set_header Content-Type \$http_content_type;
