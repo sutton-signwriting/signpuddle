@@ -1810,6 +1810,12 @@ test('Entry SignMaker keeps SWU on cancel and returns only the accepted sign wit
   assert.equal(await field.inputValue(), 'AS10011L520x520S10000490x490');
 });
 
+async function closeToolPage(page) {
+  // Finish outstanding tool requests before the next fixture truncates the database.
+  await page.waitForLoadState('networkidle');
+  await page.context().close();
+}
+
 async function assertDialogFits(dialog, width, height, actions) {
   assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
   for (const name of actions) {
@@ -1859,7 +1865,7 @@ test('localized SignMaker previews an edited Entry seed and hands it to Customiz
         assert.equal(page.url(), root + 'customize');
         assert.equal(await page.locator('textarea').inputValue(), edited);
       }
-      await page.context().close();
+      await closeToolPage(page);
     }
   }
 });
@@ -2047,7 +2053,7 @@ for (const javaScriptEnabled of [false, true]) {
         assert.equal((await handoff).headers()['cache-control'], 'private, no-store');
         assert.equal(await page.locator('textarea').inputValue(), edited);
       }
-      await page.context().close();
+      await closeToolPage(page);
     }
   });
 }
