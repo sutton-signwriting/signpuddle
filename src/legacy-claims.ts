@@ -8,6 +8,7 @@ type Binding = { id: string; principal_id: string; username: string };
 type Collection = { id: string; legacy_sgn: number; current: object };
 
 // Discover candidates before taking Collection locks, then recheck under the Entry lock.
+const activeCollection = 'c.published AND c.archived_at IS NULL';
 const unclaimedEntry = `e.owner_id IS NULL AND e.deleted_at IS NULL
   AND NOT EXISTS (SELECT FROM legacy_entry_transfers WHERE entry_id=e.id)`;
 
@@ -23,7 +24,7 @@ async function resolve(db: PoolClient, binding: Binding, effects: Effects = { gr
   // Lock policies in a stable order, then read pending rows from a fresh snapshot.
   const { rows } = await db.query<Collection>(`
     SELECT c.id,c.legacy_sgn,${collectionPolicySql} AS current FROM collections c
-    WHERE c.published AND c.archived_at IS NULL AND c.id IN (
+    WHERE ${activeCollection} AND c.id IN (
       SELECT collection_id FROM (${pendingRights}) rights WHERE source='sp20' AND username=$1
     ) ORDER BY c.id FOR UPDATE OF c`, [binding.username]);
   if (!rows.length) return;
@@ -126,7 +127,7 @@ async function recordGrant(db: PoolClient, { id, legacy_sgn, current }: Collecti
 export async function backfill(pool: Pool, issuer: string) {
   const { rows } = await pool.query<Binding>(`SELECT b.id,b.principal_id,b.username FROM claim_bindings b WHERE issuer=$1 AND EXISTS (
     SELECT FROM (${pendingRights}) r JOIN collections c ON c.id=r.collection_id
-      WHERE r.source=b.source AND r.username=b.username AND c.published AND c.archived_at IS NULL
+      WHERE r.source=b.source AND r.username=b.username AND ${activeCollection}
   ) ORDER BY b.id`, [issuer]);
   const effects = { grants: 0, entries: 0, review: 0 };
   for (const binding of rows) await transaction(pool, db => resolve(db, binding, effects));

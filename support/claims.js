@@ -28,7 +28,7 @@ export async function claimDatabase(t) {
   const url = new URL(ownerUrl);
   url.username = 'signpuddle_claims';
   url.password = 'synthetic';
-  pool = new Pool({ connectionString: url.href });
+  pool = new Pool({ connectionString: url.href, statement_timeout: 2000 });
   pool.on('error', () => {});
   await owner.query(`CREATE ROLE signpuddle_claims LOGIN PASSWORD 'synthetic';
     GRANT CONNECT ON DATABASE health_test TO signpuddle_claims`);
@@ -75,8 +75,10 @@ export async function pairedServices(t, pool) {
     }
     async function start() {
       const local = await listen('127.0.0.3', createClaimReceiver(pool, env));
-      return async (token, { path = '/account-claims', method = 'POST', headers, signal, onReceipt } = {}) => {
+      return async (token, { path = '/account-claims', method = 'POST', headers, signal, onReceipt, loseResponse } = {}) => {
         const req = request(local + path, { method, signal, servername: '', headers: { host, 'content-type': 'application/jwt', ...headers } });
+        // Let the receiver commit normally but withhold the response from Login.
+        if (loseResponse) req.once('finish', () => req.socket.pause());
         req.end(token);
         const [response] = await once(req, 'response');
         const chunks = [];

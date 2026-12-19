@@ -16,14 +16,17 @@ if (!Number.isInteger(port) || port < 0 || port > 65535 || process.env.PORT?.tri
   process.exit(1);
 }
 
+const claims = process.argv[2] === '--claims';
 const db = new Pool({
   connectionString,
   connectionTimeoutMillis: 2_000,
-  query_timeout: 2_000,
+  // A client-side timeout can leave a claim's lock wait running past
+  // ROLLBACK. Have PostgreSQL cancel the statement before we reuse the client.
+  ...(claims ? { statement_timeout: 2_000 } : { query_timeout: 2_000 }),
 });
 // pg discards failed idle clients. Handle the event so probes can reconnect.
 db.on('error', () => {});
-const app = process.argv[2] === '--claims' ? createClaimReceiver(db, process.env, { reconcile: true }) : createApp(db, process.env);
+const app = claims ? createClaimReceiver(db, process.env, { reconcile: true }) : createApp(db, process.env);
 const server = app.listen(port, host, (error) => {
   if (error) {
     console.error('SignPuddle could not start the HTTP listener');

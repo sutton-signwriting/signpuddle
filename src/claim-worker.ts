@@ -27,12 +27,17 @@ export function startClaimWorker(pool: Pool, issuer: string) {
       }
       while (pending) {
         pending = false;
-        const effects = await backfill(pool, issuer);
-        if (effects.grants || effects.entries || effects.review) console.log(JSON.stringify(effects));
+        try {
+          const effects = await backfill(pool, issuer);
+          if (effects.grants || effects.entries || effects.review) console.log(JSON.stringify(effects));
+        } catch {
+          // A rolled-back scan needn't interrupt a healthy subscription.
+          failures.unavailable++;
+        }
       }
     } catch {
-      failures.unavailable++;
       disconnect();
+      failures.unavailable++;
     } finally {
       running = false;
     }

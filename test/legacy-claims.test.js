@@ -1,3 +1,4 @@
+import { startClaimWorker as runClaimWorker } from '../dist/claim-worker.js';
 import { transaction } from '../dist/transaction.js';
 import { changeGrant } from '../dist/administration.js';
 import assert from 'node:assert/strict';
@@ -12,7 +13,7 @@ import { grantWebAccess } from '../support/login.js';
 import { legacySnapshot, ownerExport } from '../support/legacy.js';
 import { once } from 'node:events';
 import { execFile, spawn } from 'node:child_process';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 
 const execute = promisify(execFile);
 
@@ -171,7 +172,7 @@ async function startClaimWorker(t) {
 
 async function waitForAccess(expected) {
   for (let attempt = 0; attempt < 100; attempt++) {
-    if (JSON.stringify(await access()) === JSON.stringify(expected)) return;
+    if (isDeepStrictEqual(await access(), expected)) return;
     await new Promise(resolve => setTimeout(resolve, 30));
   }
   assert.deepEqual(await access(), expected);
@@ -194,6 +195,50 @@ test('receiver startup catches missed imports and a resumed publication wakes th
   await waitForAccess([3, 4]);
   await assertTransfers([{ legacy_sgn: 19, subject: sub, evidence: secondId, revision: 1, legacy_sid: 9 }]);
   assert.deepEqual(await reconcile(), { grants: 0, entries: 0, review: 0 });
+});
+
+test('the minute sweep recovers a missed import and resubscribes after database disconnect', async t => {
+  const { run, source } = await legacySnapshot(t, importer, 18, 19, 20);
+  source.exec(`UPDATE collections SET public_level=0,registered_level=0;
+    INSERT INTO puddleuser VALUES ('sgn18','Secret',3),('sgn19','Secret',4),('sgn20','Secret',5)`);
+  assert.equal(await claims.deliver(sign()), 204);
+  await run('--apply', 18);
+  const worker = new Pool({ connectionString: pool.options.connectionString, application_name: 'synthetic-worker' });
+  worker.on('error', () => {});
+  const disconnect = () => owner.query(`SELECT pg_terminate_backend(pid, 2000) FROM pg_stat_activity
+    WHERE application_name='synthetic-worker'`);
+  t.after(async () => {
+    await disconnect();
+    await worker.end();
+  });
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  runClaimWorker(worker, issuer);
+  await waitForAccess([3]);
+  await disconnect();
+  await run('--apply', 19);
+  assert.deepEqual(await access(), [3, 0]);
+  t.mock.timers.tick(60_000);
+  await waitForAccess([3, 4]);
+  await run('--apply', 20);
+  await waitForAccess([3, 4, 5]);
+  assert.equal((await claimHistory()).length, 3);
+  assert.deepEqual(await reconcile(), { grants: 0, entries: 0, review: 0 });
+});
+
+test('an interrupted worker releases its database wait and catches up on import replay', async t => {
+  const { run } = await snapshot(t);
+  assert.equal(await claims.deliver(sign()), 204);
+  await run('--apply');
+  await transaction(owner, async db => {
+    await db.query('SELECT id FROM collections FOR UPDATE');
+    await startClaimWorker(t);
+    await waitForBlocked('signpuddle_claims', 1);
+    await waitForBlocked('signpuddle_claims', 0);
+    assert.deepEqual(await access(), [0, 0]);
+  });
+  await run('--resume');
+  await waitForAccess([3, 0]);
+  assert.deepEqual(await claimHistory(), [{ revision: 2, before: null, after: 3 }]);
 });
 
 test('a binding committed after the publication scan wakes catch-up without another delivery', async t => {
@@ -314,19 +359,14 @@ test('Login times out, rejects a substituted receipt and retries with fresh proo
     tokens.push(token);
     let received;
     const status = await deliver(token, {
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(5000), loseResponse: tokens.length === 1,
       onReceipt: value => { received = substitute ?? value; },
     });
     return status === 204 && received === await claims.receiptFor(token) ? 'acknowledged' : 'pending';
   }
-  await transaction(owner, async db => {
-    await db.query('SELECT id FROM collections FOR UPDATE');
-    const lost = assert.rejects(attempt(claims.deliver), { name: 'AbortError' });
-    await waitForBlocked('signpuddle_claims', 1);
-    await lost;
-    assert.deepEqual(await access(), [0, 0]);
-  });
+  const lost = assert.rejects(attempt(claims.deliver), { name: 'AbortError' });
   await waitForAccess([5, 0]);
+  await lost;
   await change(18, 0);
   await owner.query('UPDATE entries SET owner_id=(SELECT id FROM principals WHERE issuer=$1)', [other]);
   const restarted = await claims.start();
@@ -501,6 +541,21 @@ test('a pending level that no longer matches its imported checkpoint stays inact
   assert.equal(await claims.deliver(sign()), 204);
   assert.deepEqual(await access(), [0, 0]);
   assert.equal((await owner.query("SELECT * FROM audit_events WHERE result='mismatch'")).rowCount, 1);
+});
+
+test('local review counts missing Entry evidence and quarantines a mismatched grant once', async t => {
+  const { run, source } = await snapshot(t);
+  ownerExport(source)(18, 'Secret');
+  assert.equal(await claims.deliver(sign()), 204);
+  await run('--apply', 18);
+  await owner.query(`DELETE FROM migration_items WHERE entity='entries';
+    UPDATE pending_grants SET level=5 WHERE username='Secret'`);
+  assert.deepEqual(await reconcile(), { grants: 0, entries: 0, review: 2 });
+  assert.deepEqual(await reconcile(), { grants: 0, entries: 0, review: 1 });
+  assert.deepEqual(await access(), [0]);
+  await assertTransfers([]);
+  assert.equal((await owner.query("SELECT FROM pending_grants WHERE disposition='review'")).rowCount, 1);
+  assert.equal((await owner.query("SELECT FROM audit_events WHERE result='mismatch'")).rowCount, 1);
 });
 
 test('a mismatched new name cannot trigger restoration and a drifted bound Admin cannot outrank Edit', async t => {
