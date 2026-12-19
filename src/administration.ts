@@ -52,6 +52,7 @@ export async function createCollection(db: PoolClient, actor: string, form: Form
 }
 
 export type CollectionPolicySnapshot = ReturnType<typeof metadata> & ReturnType<typeof policy> & {
+  mappings: { key: string; ids: string[]; signs: string[] }[] | null;
   id: string; require_site_grant: boolean; content_revision: number; policy_revision: number; level: number;
 };
 
@@ -59,7 +60,8 @@ export async function loadPolicy(db: Pool | PoolClient, cid: string, actor: stri
   const { rows: [item] } = await db.query<CollectionPolicySnapshot>(`
     SELECT c.*, a.level,
     CASE WHEN $3 AND a.level=$4 THEN ARRAY(
-      SELECT json_build_object('key', character_key, 'ids', array_agg(entry_id ORDER BY ordinal))
+      SELECT json_build_object('key', character_key, 'ids', array_agg(entry_id ORDER BY ordinal),
+        'signs', array_agg(e.sign ORDER BY ordinal))
       FROM alphabet_mappings m JOIN active_entries e ON m.entry_id=e.id
       WHERE m.collection_id=c.id AND e.sign IS NOT NULL GROUP BY character_key ORDER BY character_key
     ) END AS mappings
@@ -194,7 +196,7 @@ export async function administer(db: PoolClient, item: CollectionPolicySnapshot,
     return audit(db, actor, item.id, 'export-refresh', item.content_revision, null, {});
   }
   if (form.action === 'alphabet') {
-    const change = await replaceMapping(db, item.id, form.character, form.entries);
+    const change = await replaceMapping(db, item.id, form.character, form.entries, form.key);
     if (!change) throw new AdminError(422);
     return audit(db, actor, item.id, 'alphabet', item.policy_revision + 1, change.before, change.after);
   }

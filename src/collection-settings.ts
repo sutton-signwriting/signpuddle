@@ -1,6 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { accountSource, administer, AdminError, loadPolicy, policy, requireLevel } from './administration.js';
+import { adjustMapping } from './alphabet.js';
 import { failures } from './monitor.js';
 import { type EntryStorage, publicationWithdrawal, publishMedia } from './media-publication.js';
 import { levels } from './policy.js';
@@ -17,6 +18,11 @@ function settingsFields(form: Form): Form | undefined {
   const { action, revision, name, description, kind, icon, language, country, region, public_level, registered_level } = form;
   if (action === 'metadata') return { action, revision, name, description, kind, icon, language };
   if (action === 'policy') return { action, revision, country, region, public_level, registered_level };
+  if (action === 'editMapping') {
+    const entries = adjustMapping(form.variants, form.adjust);
+    if (entries !== undefined) return { action: 'alphabet', revision, key: form.key, character: form.key, entries };
+  }
+  if (action === 'alphabet') return { action, revision, key: form.key, character: form.character, entries: form.entries };
   if (action === 'archive') return { action, revision };
 }
 
@@ -50,6 +56,7 @@ export async function submitSettings(storage: EntryStorage, sessions: SessionSto
   const role = settingsRole(form);
   try {
     if (!actor.id) throw new AuthorizationRequired();
+    if (form.action === 'editMapping' && fields) return await correction(pool, sessions, actor, cid, fields, 200);
     const manager = actor;
     const previous = await loadPolicy(pool, cid, manager.id);
     if (!previous) throw new AdminError(404);
@@ -85,7 +92,14 @@ async function correction(pool: Pool, sessions: SessionStore, actor: Actor, cid:
   if (!previous) throw new AdminError(404);
   return writeCollection(sessions, actor, {
     previous, revision: String(previous.policy_revision), role: settingsRole(fields),
-    async commit({ item }) {
+    async commit({ item, db }) {
+      if (fields.action === 'alphabet') {
+        const current = await loadPolicy(db, cid, actor.id, true);
+        if (!current?.mappings) throw new AdminError(403);
+        item = current;
+        // If the key disappeared, allow a fresh single character on resubmission.
+        if (!current.mappings.some(mapping => mapping.key === fields.key)) delete fields.key;
+      }
       return { item, fields, status: fields.revision === String(item.policy_revision) ? status : 409 };
     },
   });

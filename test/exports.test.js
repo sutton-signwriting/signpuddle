@@ -127,6 +127,40 @@ test('SignMaker reads all term and explicit alphabet alternatives in their own o
   assert.deepEqual(alternatives(dictionary, cid, '__proto__'), []);
 });
 
+test('only valid changes to distinct alphabet signs refresh the eligible public feed', async () => {
+  const other = eid.slice(0, -1) + '2';
+  const duplicate = eid.slice(0, -1) + '3';
+  const foreign = eid.slice(0, -1) + '4';
+  const second = 'R520x520S10011490x490';
+  await owner.query(`INSERT INTO entries(collection_id,id,sign)
+    VALUES ($1,$2,$3), ($1,$4,$5), ((SELECT id FROM collections WHERE legacy_sgn=43),$6,$3)`,
+  [cid, other, second, duplicate, sign, foreign]);
+  const save = (character, ...ids) => post(collection + '/admin', {
+    action: 'alphabet', character, entries: ids.join('\n'),
+  });
+  const alphabet = base + 'alphabet.json';
+  const { alternatives } = await import('../public/signmaker-feeds.js');
+  const read = async () => alternatives(await (await fetch(alphabet)).json(), cid, 'é');
+  assert.equal(await work(), true);
+  assert.equal((await fetch(alphabet)).status, 404);
+  assert.equal((await save('E\u0301', eid, other)).status, 303);
+  assert.equal(await work(), true);
+  assert.deepEqual(await read(), [sign, second]);
+  for (const id of [foreign, eid, duplicate]) {
+    assert.equal((await save('É', eid, id)).status, 422);
+    assert.equal(await work(), false);
+  }
+  assert.equal((await save('É', other, eid)).status, 303);
+  assert.deepEqual(await read(), [sign, second]);
+  assert.equal(await work(), true);
+  assert.deepEqual(await read(), [second, sign]);
+  assert.equal((await save('é')).status, 303);
+  assert.equal(await work(), true);
+  assert.equal((await fetch(alphabet)).status, 404);
+  assert.equal((await fetch(base + 'dictionary.json')).status, 200);
+  assert.equal((await (await fetch(base + 'manifest.json')).json()).revision, 4);
+});
+
 test('a manager refreshing exports needs the exact Site Grant when required', async t => {
   await owner.query('UPDATE collection_grants SET level=4');
   await owner.query('UPDATE collections SET require_site_grant=true WHERE id=$1', [cid]);

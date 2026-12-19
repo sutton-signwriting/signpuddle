@@ -10,7 +10,7 @@
 <h1>{{ t.settings }}</h1>
 {% if item.level == levels.admin %}<nav>{% if recent %}<a href="{{ links.members(item.id) }}">{{ t.members }}</a>{% endif %}<a href="{{ links.imports(item.id) }}">{{ t.imports }}</a></nav>{% endif %}
 <p><a href="{{ links.collection(item.id) }}"><bdi>{{ item.name }}</bdi></a></p>
-{% if stale %}
+{% if stale and correction.action != 'alphabet' %}
 <aside class="filters">
   <strong>{{ t.grantBefore }}</strong>
   {% if correction.action == 'metadata' %}
@@ -55,19 +55,47 @@
 </form>
 </article>
 {% endif %}
-{% if not correction %}
-<h2>{{ t.alphabet }}</h2>
-<article>
+{% if not correction or correction.action == 'alphabet' %}
+<h2 id="alphabet" tabindex="-1">{{ t.alphabet }}</h2>
+<article class="collection-setup">
   <form method="post" action="{{ path }}">
     {{ binding() }}
-    <label>{{ t.character }}<input name="character" maxlength="32" required></label>
-    <label class="full">{{ t.mappingHelp }}<textarea name="entries" dir="ltr"></textarea></label>
+    {% if correction.key %}<input type="hidden" name="key" value="{{ correction.key }}">{% endif %}
+    <label>{{ t.character }}<input name="character" dir="auto" value="{{ correction.character or '' }}" {% if correction.key %}readonly{% else %}maxlength="32"{% endif %} required></label>
+    <label class="full">{{ t.mappingHelp }}<textarea name="entries" dir="ltr">
+{{ correction.entries or '' }}</textarea></label>
     <button name="action" value="alphabet">{{ t.saveMapping }}</button>
   </form>
-  <dl>
+  {% if correction %}<h3>{{ t.grantBefore }}</h3>{% endif %}
+  <dl class="alphabet">
     {% for mapping in item.mappings %}
     <dt><bdi>{{ mapping.key }}</bdi></dt>
-    <dd>{% for id in mapping.ids %}<a href="{{ links.entry(cid, id) }}">{{ id }}</a><br>{% endfor %}</dd>
+    <dd>
+      <form method="post" action="{{ path }}" aria-label="{{ mapping.key }}">
+        {% if not correction %}
+        {{ binding() }}
+        <input type="hidden" name="action" value="editMapping">
+        <input type="hidden" name="key" value="{{ mapping.key }}">
+        <input type="hidden" name="variants" value="{{ mapping.ids | join(' ') }}">
+        {% endif %}
+        <ol>
+          {% for id in mapping.ids %}
+          {% set entry = links.entry(cid, id) %}
+          <li>
+            <a dir="ltr" href="{{ entry }}"><img loading="lazy" src="{{ entry }}/sign.svg" alt="{{ mapping.signs[loop.index0] }}">{{ id }}</a>
+            {% if not correction %}
+            <div class="actions">
+              {% if not loop.first %}<button name="adjust" value="-{{ id }}" aria-label="{{ t.moveUp }} · {{ mapping.key }} · {{ loop.index }}">{{ t.moveUp }}</button>{% endif %}
+              {% if not loop.last %}<button name="adjust" value="+{{ id }}" aria-label="{{ t.moveDown }} · {{ mapping.key }} · {{ loop.index }}">{{ t.moveDown }}</button>{% endif %}
+              <button name="adjust" value="x{{ id }}" aria-label="{{ t.remove }} · {{ mapping.key }} · {{ loop.index }}">{{ t.remove }}</button>
+            </div>
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ol>
+        {% if not correction %}<button name="adjust" value="edit">{{ t.edit }}</button>{% endif %}
+      </form>
+    </dd>
     {% endfor %}
   </dl>
 </article>

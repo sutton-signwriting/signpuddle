@@ -33,6 +33,7 @@ export default {
   print: 'Print view', printHelp: 'Use your browser’s Print command.',
   invalidDisplay: 'Check the FSW and display settings. Images must fit within one million pixels.',
   translate: 'Translate', fingerspell: 'Fingerspeller', alphabet: 'Alphabet', character: 'Character',
+  invalidMapping: 'Enter one character and up to 64 different Entries with signs from this Collection.',
   mappingHelp: 'Entry IDs in preferred order, one per line. Leave empty to remove this mapping.',
   saveMapping: 'Save mapping', unresolved: 'Unresolved word', unmapped: 'Unmapped character',
   correctTranslation: 'Edit the text or choose an alphabet to spell unknown words. Submit again to refresh previews.',

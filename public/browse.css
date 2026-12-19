@@ -527,6 +527,13 @@ main:has(> .access-title) { max-width: 34rem; margin: clamp(1rem, 6vh, 4rem) aut
 .grant-review form { margin-top: 1.25rem; }
 .grant-review button[value=cancel] { background: white; color: var(--accent); }
 
+.alphabet dt { font-size: 1.5rem; border-top: 1px solid #dcd9ee; padding-top: 1rem; }
+.alphabet dd { white-space: normal; }
+.alphabet ol { width: 100%; margin: 0; padding-inline-start: 1.5rem; }
+.alphabet a { display: flex; gap: 1rem; align-items: center; }
+.alphabet img { width: 4rem; height: 4rem; object-fit: contain; }
+.alphabet .actions { margin-block: .5rem 1rem; }
+.alphabet .actions button { color: var(--accent); background: white; padding-inline: .75rem; }
 .collection-setup { max-width: 52rem; margin-inline: auto; }
 .collection-setup h2 { margin: 0; font-size: 1.25rem; }
 .collection-setup form { margin-block: 1rem 0; }

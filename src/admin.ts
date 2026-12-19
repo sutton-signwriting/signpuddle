@@ -158,11 +158,13 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
         });
       }
       const mode = login.issuer ? 'oidc' : 'local';
-      const correct = ({ item, fields, status }: { item: CollectionPolicySnapshot; fields: object; status: number }) =>
+      const correct = ({ item, fields, status }: { item: CollectionPolicySnapshot; fields: Record<string, string>; status: number }) =>
         res.status(status).send(templates.render('admin.njk', {
           ...context, csrf, recent: true, roles, levels, kinds, icons, switches: switchesFor(path), path: links.admin(cid), cid,
           item, correction: fields, stale: status === 409, revision: item.policy_revision,
-          feedback: status === 409 ? t.staleSettings : status === 422 ? t.invalidCollection : t.resumeSettings,
+          feedback: status === 409 ? t.staleSettings : status === 422
+            ? fields.action === 'alphabet' ? t.invalidMapping : t.invalidCollection
+            : t.resumeSettings,
         }));
       if (write && editor && !settingsId) {
         if (!req.body.action && !actor.recent) throw new ConfirmationRequired();
@@ -173,6 +175,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
           const retry = links.settingsReview(cid, result.id);
           return result.challenge ? start(res, retry, result.challenge, actor.sessionId) : fail(503, undefined, retry);
         }
+        if (req.body.action === 'alphabet') return res.redirect(303, links.admin(cid) + '#alphabet');
         return res.redirect(303, result.id ? links.settingsReview(cid, result.id) : links.collection(cid));
       }
       if (!actor.id && !write && !settingsId) return fail(401);

@@ -52,8 +52,8 @@ before(async t => {
 });
 
 beforeEach(async () => {
-  resetApp();
   await owner.query('TRUNCATE collections, principals CASCADE');
+  resetApp();
   await owner.query(await readFile('db/demo.sql', 'utf8'));
   await owner.query('UPDATE collections SET registered_level=2 WHERE id=$1', [destination]);
   await owner.query('INSERT INTO entries (collection_id,id,sign) VALUES ($1,$2,$3),($1,$4,$5)',
@@ -742,8 +742,8 @@ for (const javaScriptEnabled of [false, true]) {
   });
 }
 
-async function adminPage(t) {
-  const page = await browserPage(t, false);
+async function adminPage(t, javaScriptEnabled = false, viewport) {
+  const page = await browserPage(t, javaScriptEnabled, true, viewport);
   await owner.query(`INSERT INTO collection_grants (collection_id,principal_id,level,grantor_id,origin)
     SELECT $1,id,5,id,'manual' FROM principals`, [source]);
   await page.goto(origin + settings);
@@ -756,6 +756,128 @@ async function saveMapping(page, character, ids) {
   await page.locator('[name=entries]').fill(ids.join('\n'));
   return submitStatus(page, button(page, 'Save mapping'));
 }
+
+for (const javaScriptEnabled of [false, true]) {
+  test((javaScriptEnabled ? 'with' : 'without') + ' JS localized alphabet editing keeps focus and correctable input', async t => {
+    await owner.query('UPDATE collections SET name=$1 WHERE id=$2', ['Jardim'.repeat(30), source]);
+    const page = await adminPage(t, javaScriptEnabled, { width: 390, height: 844 });
+    const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+    const focused = locator => locator.evaluate(node => node === document.activeElement);
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      await page.setViewportSize({ width, height });
+      for (const [locale, save, move, hint] of [
+        ['en', 'Save mapping', 'Move down', 'one character'],
+        ['pt-BR', 'Salvar associação', 'Mover para baixo', 'um caractere'],
+        ['ar', 'حفظ الربط', 'تحريك لأسفل', 'حرفًا واحدًا'],
+      ]) {
+        const path = origin + settings.replace('/en/', '/' + locale + '/');
+        await page.goto(path);
+        assert.equal(await page.evaluate(() => document.dir), locale === 'ar' ? 'rtl' : 'ltr');
+        assert.ok(await fits());
+        const mapping = page.getByRole('form', { name: 'a', exact: true });
+        const initial = await mapping.getByRole('link').allTextContents();
+        const down = mapping.getByRole('button', { name: new RegExp(move) });
+        assert.ok(await down.evaluate(node => node.getBoundingClientRect().height >= 44));
+        if (width === 390) await down.tap();
+        else await down.press('Enter');
+        await page.getByRole('alert').waitFor();
+        if (width === 390 && locale === 'en') {
+          await page.goBack();
+          assert.deepEqual(await mapping.getByRole('link').allTextContents(), initial);
+          await down.tap();
+          await page.getByRole('alert').waitFor();
+        }
+        const ids = page.locator('textarea[name=entries]');
+        const next = [initial[1], initial[0]];
+        assert.equal(await ids.inputValue(), next.join('\n'));
+        assert.ok(await fits());
+        await ids.fill(other + '\n' + other);
+        assert.equal(await submitStatus(page, button(page, save)), 422);
+        const alert = page.getByRole('alert');
+        assert.ok((await alert.innerText()).includes(hint));
+        assert.ok(await focused(alert));
+        assert.equal(await ids.inputValue(), other + '\n' + other);
+        assert.ok(await fits());
+        await ids.fill(next.join('\n'));
+        await page.keyboard.press('Tab');
+        assert.ok(await focused(button(page, save)));
+        await page.keyboard.press('Enter');
+        await page.waitForURL(path + '#alphabet');
+        assert.deepEqual(await mapping.getByRole('link').allTextContents(), next);
+        assert.ok(await fits());
+      }
+    }
+  });
+}
+
+test('an administrator can reverse preference, replace and clear a character used by Fingerspeller', async t => {
+  const page = await adminPage(t);
+  const spell = async ids => {
+    await page.goto(origin + collection);
+    await review(page, 'Fingerspeller', 'A');
+    if (ids.length) {
+      assert.deepEqual(await options(page.locator('[name=choice0]')), ids);
+      assert.deepEqual(await preview(page), ['A · ' + signs[ids[0]]]);
+    } else assert.match(await page.getByRole('alert').innerText(), /Unmapped character/);
+    await page.goto(origin + settings);
+  };
+  await spell([other, flower]);
+  const mapping = page.getByRole('form', { name: 'a', exact: true });
+  assert.equal(await mapping.getByRole('img').count(), 2);
+  await mapping.getByRole('button', { name: /Move up/ }).click();
+  const entries = page.locator('textarea[name=entries]');
+  assert.equal(await entries.inputValue(), flower + '\n' + other);
+  await button(page, 'Save mapping').click();
+  await spell([flower, other]);
+  await mapping.getByRole('button', { name: 'Edit' }).click();
+  assert.equal(await entries.inputValue(), flower + '\n' + other);
+  await entries.fill(phrase);
+  await button(page, 'Save mapping').click();
+  await spell([phrase]);
+  await mapping.getByRole('button', { name: /Remove/ }).click();
+  assert.equal(await entries.inputValue(), '');
+  await button(page, 'Save mapping').click();
+  await spell([]);
+});
+
+test('an expanded case fold stays editable without accepting multiple characters as input', async t => {
+  const page = await adminPage(t);
+  assert.equal(await saveMapping(page, 'ß', [flower, other]), 303);
+  assert.equal(await saveMapping(page, 'ss', [phrase]), 422);
+  await page.goto(origin + settings);
+  await page.getByRole('form', { name: 'ss', exact: true }).getByRole('button', { name: /Move down/ }).click();
+  assert.equal(await submitStatus(page, button(page, 'Save mapping')), 303);
+  await page.goto(origin + collection);
+  await review(page, 'Fingerspeller', 'ẞ');
+  assert.deepEqual(await options(page.locator('[name=choice0]')), [other, flower]);
+});
+
+test('a stale change shows current mappings and can be corrected after another tab clears the key', async t => {
+  const page = await adminPage(t);
+  const concurrent = await browserPage(t, false, false);
+  await concurrent.context().addCookies(await page.context().cookies());
+  await concurrent.goto(origin + settings);
+  await page.getByRole('form', { name: 'a', exact: true }).getByRole('button', { name: /Move up/ }).click();
+  assert.equal(await saveMapping(concurrent, 'A', []), 303);
+  assert.equal(await submitStatus(page, button(page, 'Save mapping')), 409);
+  assert.match(await page.getByRole('alert').innerText(), /Nothing changed/);
+  assert.deepEqual(await page.getByRole('form', { name: 'b', exact: true }).getByRole('link').allTextContents(), [phrase]);
+  assert.equal(await page.getByRole('form', { name: 'a', exact: true }).count(), 0);
+  assert.equal(await page.locator('[name=entries]').inputValue(), flower + '\n' + other);
+  assert.equal(await submitStatus(page, button(page, 'Save mapping')), 303);
+  await concurrent.reload();
+  assert.deepEqual(await concurrent.getByRole('form', { name: 'a', exact: true }).getByRole('link').allTextContents(), [flower, other]);
+});
+
+test('an invalid alternative keeps the character and order available for correction', async t => {
+  const page = await adminPage(t);
+  assert.equal(await saveMapping(page, 'É', [other, other]), 422);
+  assert.equal(await page.getByRole('alert').count(), 1);
+  assert.match(await page.getByRole('alert').innerText(), /different.*signs/);
+  assert.equal(await page.getByLabel('Character').inputValue(), 'É');
+  assert.equal(await page.locator('[name=entries]').inputValue(), other + '\n' + other);
+  assert.equal(await saveMapping(page, 'É', [other, flower]), 303);
+});
 
 test('a Collection admin creates, replaces and removes normalized alphabet variants in preference order', async t => {
   const page = await adminPage(t);
@@ -785,6 +907,25 @@ test('settings hide withdrawn and signless Entries and reject mapping them again
     await page.goto(origin + settings);
     assert.deepEqual(await mappings.allTextContents(), [phrase]);
   }
+  await page.goto(origin + collection);
+  await review(page, 'Fingerspeller', 'aB');
+  assert.match(await page.getByRole('alert').innerText(), /a · Unmapped character/);
+  assert.deepEqual(await preview(page), ['B · ' + signs[phrase]]);
+  assert.deepEqual(await options(page.locator('[name=choice1]')), [phrase]);
+});
+
+test('renewing recent sign-in returns to the unsaved order and requires another submission', async t => {
+  const page = await adminPage(t);
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=NULL');
+  await saveMapping(page, 'a', [flower, other]);
+  assert.ok(page.url().startsWith(origin + settings + '/settings/'));
+  assert.ok(!page.url().includes(flower));
+  assert.match(await page.getByRole('alert').innerText(), /not been saved/);
+  assert.equal(await page.locator('[name=entries]').inputValue(), flower + '\n' + other);
+  const current = page.getByRole('form', { name: 'a', exact: true }).getByRole('link');
+  assert.deepEqual(await current.allTextContents(), [other, flower]);
+  assert.equal(await submitStatus(page, button(page, 'Save mapping')), 303);
+  assert.deepEqual(await current.allTextContents(), [flower, other]);
 });
 
 test('a manager cannot submit an alphabet form after losing admin access', async t => {
@@ -793,7 +934,10 @@ test('a manager cannot submit an alphabet form after losing admin access', async
   assert.equal(await saveMapping(page, 'a', []), 403);
   await page.goto(origin + settings);
   assert.equal(await button(page, 'Save mapping').count(), 0);
-  assert.equal((await owner.query("SELECT 1 FROM alphabet_mappings WHERE character_key='a'")).rowCount, 2);
+  assert.equal(await page.getByRole('form', { name: 'a', exact: true }).count(), 0);
+  await page.goto(origin + collection);
+  await review(page, 'Fingerspeller', 'a');
+  assert.deepEqual(await options(page.locator('[name=choice0]')), [other, flower]);
 });
 
 test('private Entry print links and downloads recheck the reader’s grant', async t => {

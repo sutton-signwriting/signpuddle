@@ -33,6 +33,7 @@ export default {
   print: 'Versão para impressão', printHelp: 'Use o comando Imprimir do navegador.',
   invalidDisplay: 'Confira o FSW e as opções de apresentação. A imagem deve ter no máximo um milhão de pixels.',
   translate: 'Traduzir', fingerspell: 'Soletração', alphabet: 'Alfabeto', character: 'Caractere',
+  invalidMapping: 'Informe um caractere e até 64 entradas diferentes com sinais desta coleção.',
   mappingHelp: 'IDs das entradas em ordem de preferência, um por linha. Deixe em branco para remover a associação.',
   saveMapping: 'Salvar associação', unresolved: 'Palavra desconhecida', unmapped: 'Caractere sem associação',
   correctTranslation: 'Edite o texto ou escolha um alfabeto para soletrar palavras desconhecidas. Envie novamente para atualizar as imagens.',
