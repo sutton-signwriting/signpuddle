@@ -6,7 +6,7 @@
   <form method="post" action="/auth/step-up">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     {% for link in switches %}
-    <button name="returnTo" value="{{ link.href }}" lang="{{ link.tag }}" dir="auto"{% if link.tag == locale %} aria-current="page"{% endif %}>{{ link.name }}</button>
+    <button formaction="/auth/step-up?locale={{ link.tag }}" name="returnTo" value="{{ link.href }}" lang="{{ link.tag }}" dir="auto"{% if link.tag == locale %} aria-current="page"{% endif %}>{{ link.name }}</button>
     {% endfor %}
   </form>
   {% else %}{{ super() }}{% endif %}

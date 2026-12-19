@@ -193,6 +193,15 @@ test('an offline operator confirms a password and administers a private Collecti
   assert.equal((await page.goto(url)).status(), 404);
   assert.equal((await page.goto(url + '/admin')).status(), 404);
   assert.equal((await page.goto(origin + '/en/collections/new')).status(), 403);
+  await page.goto(origin + '/auth/session?locale=en');
+  await click('button', 'Confirm recent sign-in');
+  await page.context().clearCookies();
+  const [rejected] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'POST'), click('button', 'العربية'),
+  ]);
+  assert.equal(rejected.status(), 403);
+  assert.equal(await page.locator('html').getAttribute('lang'), 'ar');
+  assert.match(await page.getByRole('heading').innerText(), /تعذر إكمال الطلب/);
   assert.equal(outbound.mock.callCount(), 0);
 });
 
