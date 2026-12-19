@@ -10,7 +10,10 @@ export function ownerCheckpoint(sgn: number, sid: number, provenance: string, us
 }
 
 type Reference = { username: string; provenance: string };
-type Prior = { id: string; owner_id: string | null; owners: (Reference & { sgn: number; sid: number; key: string })[] };
+export type ImportedOwnership = { id: string; owner_id: string | null; owners: (Reference & { sgn: number; sid: number; key: string })[] };
+
+export const ownerReferencesSql = `ARRAY(SELECT json_build_object('username',username,'provenance',provenance,
+        'sgn',sgn,'sid',sid,'key',encode(source_key,'hex')) FROM legacy_entry_owners WHERE entry_id=e.id)`;
 
 // Each reviewed alias is explicit. Two different originals, or one malformed
 // reference among good ones, make the entire set unsafe.
@@ -30,18 +33,26 @@ function references(sgn: number, sid: number, rows: Row[]) {
   return Array.from(names, ([username, provenance]) => ({ username, provenance }));
 }
 
+function ownerDigest(sgn: number, sid: number, id: string, owners: Reference[]) {
+  return digest(['sp20', sgn, sid, id,
+    owners.map(({ username, provenance }) => [username, provenance]).sort(([a], [b]) => a < b ? -1 : 1)]);
+}
+
+export function trustedOwners(sgn: number, sid: number, { id, owners }: ImportedOwnership, checkpoint: Buffer | null) {
+  const key = sourceKey('entries', sid).toString('hex');
+  return checkpoint !== null && owners.every(o => o.sgn === sgn && o.sid === sid && o.key === key) &&
+    checkpoint.equals(ownerDigest(sgn, sid, id, owners));
+}
+
 type Plan = 'review' | 'skipped' | 'transferred' | 'conflict' | ((cid: string, id: string) => Promise<void>);
 
-export function planOwners(replay: Replay, sgn: number, sid: number, rows: Row[], prior?: Prior): Plan {
+export function planOwners(replay: Replay, sgn: number, sid: number, rows: Row[], prior?: ImportedOwnership): Plan {
   const refs = references(sgn, sid, rows);
-  const fingerprint = (id: string, owners: Reference[]) => digest(['sp20', sgn, sid, id,
-    owners.map(({ username, provenance }) => [username, provenance]).sort(([a], [b]) => a < b ? -1 : 1)]);
   const key = sourceKey('entries', sid);
   const checkpoint = replay.ownerDigest(key);
   if (prior && (checkpoint || prior.owners.length)) {
-    const misplaced = prior.owners.some(o => o.sgn !== sgn || o.sid !== sid || o.key !== key.toString('hex'));
-    if (misplaced || !checkpoint?.equals(fingerprint(prior.id, prior.owners)) ||
-        !refs || !checkpoint.equals(fingerprint(prior.id, refs))) return 'conflict';
+    if (!checkpoint || !trustedOwners(sgn, sid, prior, checkpoint) ||
+        !refs || !checkpoint.equals(ownerDigest(sgn, sid, prior.id, refs))) return 'conflict';
     return prior.owner_id ? 'transferred' : 'skipped';
   }
   if (prior?.owner_id) return 'transferred';
@@ -53,7 +64,7 @@ export function planOwners(replay: Replay, sgn: number, sid: number, rows: Row[]
     [id, sgn, sid, key, JSON.stringify(refs)]);
     const result = await db.query(`UPDATE migration_items SET owner_digest=$3 WHERE source='sp20'
       AND collection_id=$1 AND entity='entries' AND source_key=$2 AND outcome='accepted' AND owner_digest IS NULL`,
-    [cid, key, fingerprint(id, refs)]);
+    [cid, key, ownerDigest(sgn, sid, id, refs)]);
     if (result.rowCount !== 1) throw Error('Missing Entry checkpoint');
   };
 }

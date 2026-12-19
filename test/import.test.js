@@ -1,4 +1,4 @@
-import { legacySnapshot } from '../support/legacy.js';
+import { legacySnapshot, ownerExport } from '../support/legacy.js';
 import { sample } from '../support/media.js';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -359,13 +359,6 @@ test('only approved original usr survives conversion as exact scoped ownership e
     assert.equal((await owner.query('SELECT * FROM ' + table)).rowCount, 0);
   }
 });
-
-function ownerExport(source) {
-  source.exec('CREATE TABLE entry_owners(source,sgn,sid,username,provenance,checkpoint)');
-  const add = source.prepare("INSERT INTO entry_owners VALUES ('sp20',?,9,?,?,?)");
-  return (sgn, username, provenance = 'reviewed') => add.run(BigInt(sgn), username, provenance,
-    createHash('sha256').update(JSON.stringify(['sp20', sgn, 9, provenance, username])).digest('hex'));
-}
 
 test('approved aliases backfill once without publishing evidence or changing credit, even after transfer', async t => {
   const { source, run } = await snapshot(t, 141);

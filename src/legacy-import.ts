@@ -1,4 +1,4 @@
-import { planOwners, reportOwners } from './legacy-owners.js';
+import { ownerReferencesSql, planOwners, reportOwners } from './legacy-owners.js';
 import { publishedContent, recordPublication } from './entry-history.js';
 import { importCatalogs } from './legacy-catalogs.js';
 import type { DatabaseSync } from 'node:sqlite';
@@ -54,8 +54,7 @@ async function importEntries(replay: Replay, cid: string, sgn: number, rows: Ret
   const existing = new Map();
   if (cid) {
     const { rows } = await db.query(`SELECT e.id,legacy_sid,revision,deleted_at,owner_id,
-      ARRAY(SELECT json_build_object('username',username,'provenance',provenance,
-        'sgn',sgn,'sid',sid,'key',encode(source_key,'hex')) FROM legacy_entry_owners WHERE entry_id=e.id) AS owners,
+      ${ownerReferencesSql} AS owners,
       json_build_object('data',json_build_object('sign',sign,'signtext',signtext,'text',e.text,'source',source,
         'detail',detail,'attribution',attribution,
         'created_at',to_char(e.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),

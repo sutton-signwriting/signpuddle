@@ -36,6 +36,8 @@ test('owner migrations and runtime grants can be replayed without granting DDL o
     await denied(db.query('SELECT * FROM local_accounts'));
     await denied(db.query('SELECT * FROM legacy_entry_owners'));
     await denied(db.query('INSERT INTO legacy_entry_owners DEFAULT VALUES'));
+    await denied(db.query('SELECT * FROM legacy_entry_transfers'));
+    await denied(db.query('INSERT INTO legacy_entry_transfers DEFAULT VALUES'));
     await denied(db.query('SELECT owner_digest FROM migration_items'));
   }
   await web.query('SELECT * FROM public_entries');

@@ -7,3 +7,8 @@ GRANT SELECT, INSERT, UPDATE (level,origin,grantor_id,changed_at) ON collection_
 GRANT INSERT ON audit_events TO signpuddle_claims;
 GRANT INSERT ON claim_reviews TO signpuddle_claims;
 GRANT SELECT, UPDATE (revision) ON migration_items TO signpuddle_claims;
+GRANT SELECT ON legacy_entry_owners TO signpuddle_claims;
+GRANT SELECT (id,collection_id,legacy_sid,owner_id,deleted_at,revision), UPDATE (owner_id) ON entries TO signpuddle_claims;
+-- The Entry FSW check constraint also runs on an ownership-only update.
+GRANT SELECT ON iswa_symbols TO signpuddle_claims;
+GRANT SELECT, INSERT ON legacy_entry_transfers TO signpuddle_claims;

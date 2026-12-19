@@ -1,3 +1,4 @@
+import { ownerReferencesSql, trustedOwners, type ImportedOwnership } from './legacy-owners.js';
 import { transaction } from './transaction.js';
 import { createHash } from 'node:crypto';
 import { errors, jwtVerify } from 'jose';
@@ -10,14 +11,51 @@ type Registration = { issuer: string; audience: string; key: CryptoKey };
 type Binding = { id: string; principal_id: string; username: string };
 type Collection = { id: string; legacy_sgn: number; current: object };
 
+const pendingRights = `
+  SELECT collection_id,source,username FROM pending_grants WHERE disposition='pending'
+  UNION ALL
+  SELECT e.collection_id,o.source,o.username FROM legacy_entry_owners o JOIN entries e ON e.id=o.entry_id
+    WHERE e.owner_id IS NULL AND e.deleted_at IS NULL
+      AND NOT EXISTS (SELECT FROM legacy_entry_transfers WHERE entry_id=e.id)`;
+
 async function resolve(db: PoolClient, binding: Binding) {
   // Lock policies in a stable order, then read pending rows from a fresh snapshot.
   const { rows } = await db.query<Collection>(`
     SELECT c.id,c.legacy_sgn,${collectionPolicySql} AS current FROM collections c
-    JOIN pending_grants g ON g.collection_id=c.id
-    WHERE g.source='sp20' AND g.username=$1 AND g.disposition='pending'
-      AND c.published AND c.archived_at IS NULL ORDER BY c.id FOR UPDATE OF c`, [binding.username]);
+    WHERE c.published AND c.archived_at IS NULL AND c.id IN (
+      SELECT collection_id FROM (${pendingRights}) rights WHERE source='sp20' AND username=$1
+    ) ORDER BY c.id FOR UPDATE OF c`, [binding.username]);
   if (!rows.length) return;
+  await restoreGrants(db, binding, rows);
+  for (const collection of rows) await transferEntries(db, binding, collection);
+}
+
+async function transferEntries(db: PoolClient, binding: Binding, collection: Collection) {
+  const { rows } = await db.query<ImportedOwnership & { legacy_sid: number; owner_digest: Buffer | null }>(`
+    SELECT e.id,e.legacy_sid,e.owner_id,m.owner_digest,
+      ${ownerReferencesSql} AS owners
+    FROM entries e JOIN legacy_entry_owners o ON o.entry_id=e.id
+    JOIN migration_items m ON m.collection_id=e.collection_id AND m.source=o.source
+      AND m.entity='entries' AND m.source_key=o.source_key AND m.outcome='accepted'
+    WHERE e.collection_id=$1 AND o.source='sp20' AND o.username=$2
+      AND e.owner_id IS NULL AND e.deleted_at IS NULL
+      AND NOT EXISTS (SELECT FROM legacy_entry_transfers WHERE entry_id=e.id)
+    ORDER BY e.id FOR UPDATE OF e`, [collection.id, binding.username]);
+  const ids = rows.filter(entry => trustedOwners(collection.legacy_sgn, entry.legacy_sid, entry, entry.owner_digest))
+    .map(entry => entry.id);
+  if (!ids.length) return;
+  await db.query(`WITH changed AS (
+      UPDATE entries SET owner_id=$2 WHERE id=ANY($1::uuid[]) RETURNING id,revision
+    ), transferred AS (
+      INSERT INTO legacy_entry_transfers(entry_id,binding_id,revision)
+      SELECT id,$3,revision FROM changed RETURNING *
+    ) INSERT INTO audit_events(operator_name,collection_id,action,revision,binding_id,new_policy)
+      SELECT session_user,$4,'legacy-claim',revision,binding_id,
+        jsonb_build_object('entry_id',entry_id,'owner_id',$2::uuid) FROM transferred`,
+  [ids, binding.principal_id, binding.id, collection.id]);
+}
+
+async function restoreGrants(db: PoolClient, binding: Binding, rows: Collection[]) {
   const { rows: names } = await db.query<Binding>(`SELECT id,principal_id,username FROM claim_bindings
     WHERE principal_id=$1 AND source='sp20' ORDER BY id`, [binding.principal_id]);
   const usernames = names.map(row => row.username);
@@ -114,7 +152,7 @@ export function legacyClaims(pool: Pool, { issuer, audience, key }: Registration
   return {
     async backfill() {
       const { rows } = await pool.query<Binding>(`SELECT b.* FROM claim_bindings b WHERE issuer=$1 AND EXISTS (
-        SELECT FROM pending_grants g WHERE g.source=b.source AND g.username=b.username AND disposition='pending'
+        SELECT FROM (${pendingRights}) r WHERE r.source=b.source AND r.username=b.username
       ) ORDER BY b.id`, [issuer]);
       for (const binding of rows) await transaction(pool, db => resolve(db, binding));
     },

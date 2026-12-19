@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -44,4 +45,11 @@ export async function legacySnapshot(t, url, ...numbers) {
     return JSON.parse(result.stdout);
   }
   return { source, root, dir, run, file, env };
+}
+
+export function ownerExport(source) {
+  source.exec('CREATE TABLE entry_owners(source,sgn,sid,username,provenance,checkpoint)');
+  const add = source.prepare("INSERT INTO entry_owners VALUES ('sp20',?,9,?,?,?)");
+  return (sgn, username, provenance = 'reviewed') => add.run(BigInt(sgn), username, provenance,
+    createHash('sha256').update(JSON.stringify(['sp20', sgn, 9, provenance, username])).digest('hex'));
 }
