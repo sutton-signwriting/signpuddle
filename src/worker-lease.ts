@@ -7,7 +7,7 @@ export class LeaseLost extends Error {}
 export const heartbeatMs = 5000;
 const claimed = "id=$1 AND lease=$2 AND status='running'";
 const owned = claimed + " AND lease_until>clock_timestamp()";
-const maxAttempts = 3;
+export const maxAttempts = 3;
 const deadline = "clock_timestamp()+interval '30 seconds'";
 
 // Queue SQL fragments are constants supplied by the worker, never job data.

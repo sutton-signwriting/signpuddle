@@ -254,6 +254,20 @@ async function approve(job, changes = {}) {
   return post(job, new URLSearchParams({ ...controls(await page(job)), ...changes }));
 }
 
+test('identical previews require approval at the reviewed job only', async () => {
+  const first = (await upload()).headers.get('location');
+  const second = (await upload()).headers.get('location');
+  await work();
+  await work();
+  const form = controls(await page(first));
+  assert.equal(form.digest, controls(await page(second)).digest);
+  assert.equal((await post(second, new URLSearchParams(form))).status, 409);
+  assert.equal((await approve(first, { review: 'invalid' })).status, 409);
+  await work();
+  assert.deepEqual((await owner.query('SELECT status FROM jobs')).rows, [{ status: 'preview' }, { status: 'preview' }]);
+  assert.doesNotMatch(await page(collection), /Orchid/);
+});
+
 test('only the approved digest and revision publish, once, through word and sign search', async () => {
   const form = controls(await page(path));
   const job = (await upload(input, form)).headers.get('location');
@@ -280,6 +294,30 @@ test('only the approved digest and revision publish, once, through word and sign
   assert.doesNotMatch(await page(collection + '?list=mine'), /Orchid/);
   assert.equal((await owner.query('SELECT owner_id FROM entries WHERE id=$1', [created.entry_id])).rows[0].owner_id, null);
   assert.equal((await owner.query('SELECT FROM legacy_entry_owners')).rowCount, 0);
+});
+
+test('the completion receipt identifies the applied batch even after cleanup and later edits', async () => {
+  const job = (await upload(json([{ sign, terms: ['Orchid'] }, { sign, terms: ['Iris'] }]))).headers.get('location');
+  await work();
+  const form = controls(await page(job));
+  assert.equal((await post(job, new URLSearchParams(form))).status, 303);
+  assert.match(await page(job), /Waiting to apply/);
+  await work();
+  await owner.query("UPDATE jobs SET updated_at=now()-interval '2 days'; UPDATE collections SET content_revision=3");
+  await work();
+  for (let read = 0; read < 2; read++) {
+    const receipt = await page(job);
+    assert.match(receipt, /Import complete/);
+    assert.match(receipt, /Entries applied 2/);
+    assert.match(receipt, /Collection revision 2/);
+    assert.ok(receipt.includes(form.digest) && receipt.includes(job.split('/').at(-1)));
+    assert.doesNotMatch(receipt, /Orchid|Iris|Approve import|Retry import/);
+    await work();
+  }
+  assert.equal((await owner.query('SELECT FROM import_rows')).rowCount, 0);
+  assert.equal((await owner.query("SELECT FROM terms WHERE term IN ('Orchid','Iris')")).rowCount, 2);
+  assert.equal((await owner.query("SELECT FROM audit_events WHERE action='entry-import'")).rowCount, 1);
+  assert.equal((await page(collection + '/search?q=iris')).match(/Iris/g)?.length, 1);
 });
 
 test('validation rolls back at the first batch boundary after heartbeat loss', async t => {
@@ -313,6 +351,50 @@ test('validation rolls back at the first batch boundary after heartbeat loss', a
   assert.equal((await owner.query('SELECT FROM import_rows')).rowCount, 0);
 });
 
+function startWorker(t) {
+  const child = spawn(process.execPath, ['dist/worker.js', '--once'], {
+    env: { ...env, NODE_EXTRA_CA_CERTS: listen.certPath },
+  });
+  t.after(() => child.kill());
+  return { child, done: once(child, 'exit') };
+}
+
+test('a restart during application rolls back the first Entry and applies the whole batch once', async t => {
+  const job = (await upload(json([{ sign, terms: ['Orchid'] }, { sign, terms: ['Iris'] }]))).headers.get('location');
+  await work();
+  assert.equal((await approve(job)).status, 303);
+  await owner.query(`
+    CREATE FUNCTION hold_second() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN PERFORM pg_advisory_xact_lock(22); RETURN NEW; END $$;
+    CREATE TRIGGER hold_second BEFORE INSERT ON terms FOR EACH ROW
+      WHEN (NEW.term='Iris') EXECUTE FUNCTION hold_second();
+    SELECT pg_advisory_lock(22)`);
+  t.after(() => owner.query('DROP FUNCTION hold_second() CASCADE'));
+  const first = startWorker(t);
+  try {
+    for (let attempt = 0; ; attempt++) {
+      if ((await owner.query('SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))')).rowCount) break;
+      assert.ok(attempt < 250, 'Expected the worker to reach the second Entry');
+      await delay(20);
+    }
+    const status = await page(job);
+    assert.match(status, /Applying the batch.*2/);
+    assert.doesNotMatch(status, /Orchid|Iris|Approve import/);
+    assert.equal((await owner.query("SELECT FROM terms WHERE term IN ('Orchid','Iris')")).rowCount, 0);
+  } finally {
+    first.child.kill('SIGKILL');
+    await first.done;
+    await owner.query('SELECT pg_advisory_unlock(22)');
+  }
+  await owner.query("UPDATE jobs SET lease_until=now()-interval '1 minute'");
+  assert.equal((await owner.query('SELECT FROM entry_revisions')).rowCount, 0);
+  assert.equal((await owner.query("SELECT FROM terms WHERE term IN ('Orchid','Iris')")).rowCount, 0);
+  assert.deepEqual(await startWorker(t).done, [0, null]);
+  assert.match(await page(job), /Entries applied 2/);
+  assert.equal((await owner.query('SELECT FROM entry_revisions')).rowCount, 2);
+  assert.equal((await owner.query("SELECT FROM audit_events WHERE action='entry-import'")).rowCount, 1);
+});
+
 if (process.env.LONG_IMPORT) test('recover a killed worker and keep a long validation leased', async t => {
   const bytes = json(Array.from({ length: 500 }, (_, i) => ({ sign, terms: ['Orchid' + i] })));
   const start = performance.now();
@@ -322,11 +404,6 @@ if (process.env.LONG_IMPORT) test('recover a killed worker and keep a long valid
   const elapsed = performance.now() - start;
   t.diagnostic('Acknowledged in ' + Math.round(elapsed) + ' ms');
   assert.ok(elapsed < 10000);
-  function worker() {
-    const child = spawn(process.execPath, ['dist/worker.js', '--once'], { env });
-    t.after(() => child.kill());
-    return { child, done: once(child, 'exit') };
-  }
   await owner.query(`
     CREATE FUNCTION slow_import() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN PERFORM pg_advisory_xact_lock(19); RETURN NULL; END $$;
@@ -334,16 +411,16 @@ if (process.env.LONG_IMPORT) test('recover a killed worker and keep a long valid
   `);
   await owner.query('BEGIN; SELECT pg_advisory_xact_lock(19)');
   try {
-    const first = worker();
+    const first = startWorker(t);
     for (let attempt = 0; attempt < 30 && !(await page(job)).includes('Processing'); attempt++) await delay(100);
     assert.match(await page(job), /Processing/);
     first.child.kill('SIGKILL');
     await first.done;
     await delay(31000);
-    const second = worker();
+    const second = startWorker(t);
     // Deliberately hold validation beyond the proxy deadline and three lease periods.
     await delay(103000);
-    const contender = worker();
+    const contender = startWorker(t);
     assert.deepEqual(await Promise.race([contender.done, delay(5000)]), [0, null]);
     assert.match(await page(job), /Processing/);
     await owner.query('COMMIT');
@@ -453,6 +530,7 @@ test('recent authentication expires after approval and requires a fresh confirma
   await work();
   assert.doesNotMatch(await page(collection), /Orchid/);
   assert.match(await page(job), /approve to continue/);
+  const old = controls(await page(job));
   const challenge = await approve(job, { returnTo: path });
   assert.equal(new URL(challenge.headers.get('location')).searchParams.get('max_age'), '900');
   const redirect = await fetch(challenge.headers.get('location'), { redirect: 'manual' });
@@ -460,10 +538,28 @@ test('recent authentication expires after approval and requires a fresh confirma
     cookie: cookie + '; ' + challenge.headers.get('set-cookie').split(';')[0],
   } });
   assert.equal(end.headers.get('location'), job);
+  const replay = await post(job, new URLSearchParams(old));
+  assert.equal(replay.status, 409);
+  assert.match(await replay.text(), /Review the import again/);
+  await work();
   const review = await page(job);
   assert.ok(review.includes('action="' + job + '"'));
   assert.match(review, /approve to continue/);
   assert.doesNotMatch(await page(collection), /Orchid/);
+  assert.equal((await approve(job)).status, 303);
+  await work();
+  assert.match(await page(job), /Import complete/);
+});
+
+test('renewal between approval and application pauses the job for another review', async () => {
+  const job = await approved();
+  await owner.query('UPDATE partner_sessions SET authorization_revision=authorization_revision+1');
+  await work();
+  const paused = await page(job);
+  assert.match(paused, /approve to continue/);
+  assert.match(paused, /Orchid/);
+  assert.doesNotMatch(await page(collection), /Orchid/);
+  assert.equal((await owner.query("SELECT FROM audit_events WHERE action='entry-import'")).rowCount, 0);
   assert.equal((await approve(job)).status, 303);
   await work();
   assert.match(await page(job), /Import complete/);
@@ -578,6 +674,8 @@ test('a transient failure permits bounded retries and manual retry after exhaust
   }
   const status = await page(job);
   assert.match(status, /Retry/);
+  assert.match(status, /3 \/ 3/);
+  assert.match(status, /No Entries changed/);
   delete provider.response.userInfoUnavailable;
   assert.equal((await post(job, new URLSearchParams(controls(status)))).status, 303);
   await work();
@@ -610,11 +708,31 @@ test('a worker returning after takeover cannot publish the same batch', async t 
     [{ status: 'succeeded', progress: 1, lease: null, content_revision: 2, revision: 2, correlation_id: id }]);
 });
 
+test('policy and content changes retire the review and its approval controls', async () => {
+  const job = (await upload()).headers.get('location');
+  await work();
+  const form = controls(await page(job));
+  for (const column of ['content_revision', 'policy_revision']) {
+    await owner.query('UPDATE collections SET ' + column + '=2 WHERE id=$1', [cid]);
+    const stale = await page(job);
+    assert.match(stale, /The Collection changed.*Upload the file again/);
+    assert.doesNotMatch(stale, /Orchid|Approve import/);
+    assert.equal((await post(job, new URLSearchParams(form))).status, 409);
+    await owner.query('UPDATE collections SET ' + column + '=1 WHERE id=$1', [cid]);
+  }
+  await work();
+  assert.doesNotMatch(await page(collection), /Orchid/);
+});
+
 test('expired previews lose their approval controls and cannot be replayed', async () => {
   const job = (await upload()).headers.get('location');
   await work();
   const form = controls(await page(job));
   await owner.query("UPDATE jobs SET updated_at=now()-interval '2 days'");
+  const beforeCleanup = await page(job);
+  assert.match(beforeCleanup, /Expired/);
+  assert.doesNotMatch(beforeCleanup, /Orchid|Approve/);
+  assert.equal((await post(job, new URLSearchParams(form))).status, 409);
   await work();
   const status = await page(job);
   assert.match(status, /Expired/);
@@ -945,5 +1063,99 @@ for (const javaScriptEnabled of [false, true]) {
     const published = await screen.getByRole('main').innerText();
     assert.match(published, /Flower/);
     assert.doesNotMatch(published, /Orquídea/);
+  });
+}
+
+const approvalLabels = {
+  en: {
+    approve: 'Approve import', queued: 'Queued', paused: 'Paused.', retry: 'Retry import',
+    complete: 'Import complete', applied: 'Entries applied 1', stale: 'The Collection changed.',
+  },
+  'pt-BR': {
+    approve: 'Aprovar importação', queued: 'Na fila', paused: 'Importação pausada.', retry: 'Repetir importação',
+    complete: 'Importação concluída', applied: 'Entradas aplicadas 1', stale: 'A coleção mudou.',
+  },
+  ar: {
+    approve: 'الموافقة على الاستيراد', queued: 'في الانتظار', paused: 'توقّف الاستيراد مؤقتًا.', retry: 'إعادة محاولة الاستيراد',
+    complete: 'اكتمل الاستيراد', applied: 'المدخلات المطبّقة 1', stale: 'تغيّرت المجموعة.',
+  },
+};
+
+for (const javaScriptEnabled of [false, true]) {
+  test('localized approval and recovery ' + (javaScriptEnabled ? 'with' : 'without') + ' JavaScript', async t => {
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const screen = await browser.newPage({
+      javaScriptEnabled, ignoreHTTPSErrors: true, hasTouch: true,
+      extraHTTPHeaders: { 'x-forwarded-for': '198.51.100.' + visitor },
+    });
+    screen.setDefaultTimeout(5000);
+    await screen.context().addCookies([{ name: '__Host-signpuddle', value: cookie.split('=')[1], url: origin, secure: true }]);
+    await owner.query('UPDATE collections SET name=$1 WHERE id=$2', ['Jardim'.repeat(30), cid]);
+    const main = screen.getByRole('main');
+    const focused = locator => locator.evaluate(node => node === document.activeElement);
+    const fits = () => screen.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+    const heading = main.getByRole('heading', { level: 2 });
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      await screen.setViewportSize({ width, height });
+      for (const [locale, labels] of Object.entries(approvalLabels)) {
+        const job = (await upload()).headers.get('location');
+        await work();
+        const url = origin + job.replace('/en/', '/' + locale + '/');
+        const status = main.getByRole('link', { name: uploadLabels[locale].status });
+        const approveButton = main.getByRole('button', { name: labels.approve });
+        await screen.goto(url);
+        assert.equal(await screen.evaluate(() => document.dir), locale === 'ar' ? 'rtl' : 'ltr');
+        assert.ok(await focused(heading));
+        assert.ok((await main.innerText()).includes('Orchid'));
+        await screen.keyboard.press('Tab');
+        assert.ok(await focused(approveButton));
+        if (width === 1440) {
+          await owner.query('UPDATE collections SET policy_revision=policy_revision+1 WHERE id=$1', [cid]);
+          await approveButton.press('Enter');
+          assert.ok(await focused(main.getByRole('heading', { level: 1 })));
+          await status.press('Enter');
+          assert.ok((await heading.innerText()).includes(labels.stale));
+          assert.ok(await focused(heading));
+          assert.equal(await approveButton.count(), 0);
+          assert.doesNotMatch(await main.innerText(), /Orchid/);
+          assert.ok(await fits());
+          continue;
+        }
+        await approveButton.press('Enter');
+        assert.equal(await heading.innerText(), labels.queued);
+        assert.ok(await focused(heading));
+        if (width === 390) {
+          await owner.query('UPDATE partner_sessions SET authorization_revision=authorization_revision+1');
+        } else {
+          await owner.query("UPDATE jobs SET attempts=3 WHERE status='queued'");
+        }
+        await work();
+        await status.press('Enter');
+        assert.ok(await focused(heading));
+        assert.ok(await fits());
+        if (width === 390) {
+          assert.ok((await heading.innerText()).includes(labels.paused));
+          await approveButton.tap();
+          await main.getByRole('heading', { name: labels.queued, exact: true }).waitFor();
+        } else {
+          const retry = main.getByRole('button', { name: labels.retry });
+          await screen.keyboard.press('Tab');
+          assert.ok(await focused(retry));
+          await retry.press('Enter');
+        }
+        assert.equal(await heading.innerText(), labels.queued);
+        await work();
+        await status.press('Enter');
+        assert.equal(screen.url(), url);
+        assert.equal(await heading.innerText(), labels.complete);
+        assert.ok(await focused(heading));
+        const receipt = await main.getByRole('status').innerText();
+        assert.ok(receipt.includes(labels.applied) && receipt.includes(job.split('/').at(-1)));
+        assert.ok(await fits());
+        assert.equal(await main.getByRole('button').count(), 0);
+      }
+    }
+    assert.equal((await owner.query("SELECT FROM terms WHERE term='Orchid'")).rowCount, 6);
   });
 }

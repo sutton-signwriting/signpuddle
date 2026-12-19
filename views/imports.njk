@@ -20,9 +20,18 @@
 {% if job.status in ['queued', 'running', 'preview'] and (not job.digest or job.status == 'preview') %}
 <p>{{ t.privateImport }}</p>
 {% endif %}
+{% if job.status in ['queued', 'running'] and job.digest %}
+<p role="status">{{ t.waitingToApply if job.status == 'queued' else t.applyingImport }} {{ job.total }}</p>
+{% endif %}
+{% if job.status in ['queued', 'running', 'retryable'] and job.attempts %}
+<p>{{ t.importAttempts }} <bdi>{{ job.attempts }} / {{ maxAttempts }}</bdi></p>
+{% endif %}
+{% if job.status in ['paused', 'retryable'] %}<p>{{ t.importUnchanged }}</p>{% endif %}
 {% if job.status == 'failed' %}
 <p class="settings-feedback" role="alert" tabindex="-1" autofocus>
-  {% if job.error_field %}
+  {% if job.digest %}
+    {{ t.importUnchanged }} {{ t.reselectFile if job.error_field else t.staleImport }}
+  {% elif job.error_field %}
     {{ t.invalidImport }}
     {% if job.error_row %}{{ t.importRow }} {{ job.error_row }} · {% endif %}{{ job.error_field }}
     {% set label = t.importFields[job.error_field] or t[job.error_field] %}
@@ -31,10 +40,17 @@
   {% if key %}{{ t.reselectFile }}{% endif %}
 </p>
 {% endif %}
-{% if job.total %}
+{% if job.status == 'succeeded' %}
+<div role="status">
+  <strong>{{ t.entriesApplied }} {{ job.progress }}</strong>
+  <p>{{ t.importRevision }} {{ job.revision + 1 }} · {{ t.policyRevision }} {{ job.policy_revision }}</p>
+  <p>{{ t.importReceipt }} <code dir="ltr">{{ job.id }}</code></p>
+  <p>SHA-256 <code dir="ltr">{{ job.digest }}</code></p>
+</div>
+{% endif %}
+{% if job.status == 'succeeded' or samples %}
 <p>{{ t.insertions }} {{ job.total if job.mode == 'create' else 0 }} · {{ t.updates }} {{ job.total if job.mode == 'update' else 0 }}</p>
 {% endif %}
-{% if job.status == 'running' and job.digest %}<p>{{ t.importRow }} {{ job.progress }}</p>{% endif %}
 {% if samples %}
 <h3>{{ t.importSample }}</h3>
 <ol class="import-sample">{% for row in samples %}
@@ -53,6 +69,7 @@
 {% endif %}
 {% if samples or job.status == 'retryable' %}
 <form method="post" action="{{ path }}">
+  <input type="hidden" name="review" value="{{ review }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   {% if job.digest %}
   <input type="hidden" name="digest" value="{{ job.digest }}">

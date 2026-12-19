@@ -57,7 +57,7 @@ GRANT SELECT, INSERT, DELETE, UPDATE (revision, status, attempts, progress, fail
   lease, lease_until, generation, manifest) ON exports TO :"web", :"worker";
 GRANT UPDATE (private_file) ON exports TO :"worker";
 GRANT SELECT, UPDATE (status, attempts, progress, updated_at, available_at) ON jobs TO :"web", :"worker";
-GRANT UPDATE (session_id) ON jobs TO :"web";
+GRANT UPDATE (session_id, approval_marker) ON jobs TO :"web";
 GRANT UPDATE (lease, lease_until, cleaned_at, digest, total, revision, policy_revision,
   error_row, error_field) ON jobs TO :"worker";
 GRANT SELECT (job_id), DELETE ON import_inputs TO :"web";

@@ -81,7 +81,10 @@ export class LocalSessions extends SessionStore {
       if (activity === 'user' && at > seconds(row.last_activity)) {
         await db.query('UPDATE local_sessions SET last_activity=to_timestamp($2) WHERE id=$1', [row.id, at]);
       }
-      return { sessionId: row.id, id: row.principal_id, locale: row.locale, recent: recent(row.recent_auth_time, at) };
+      return {
+        sessionId: row.id, id: row.principal_id, locale: row.locale,
+        authorizationRevision: row.authorization_revision, recent: recent(row.recent_auth_time, at),
+      };
     });
   }
 

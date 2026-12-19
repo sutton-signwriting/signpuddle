@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { interchange, RowError, type ImportEntry, type Options } from './interchange.js';
 import { transaction } from './transaction.js';
-import { lockBatch, reviewedRevisions, type Batch } from './import-approval.js';
+import { approvedBatch, importExpired, lockBatch, reviewedRevisions, type Batch } from './import-approval.js';
 import { writeCollection } from './write-auth.js';
 import { AdminError, loadPolicy } from './administration.js';
 import { saveEntry } from './publication.js';
@@ -23,8 +23,8 @@ type Job = Claim & Options & Batch & {
 async function cleanup(db: Pool) {
   await db.query(`
     WITH due AS (
-      SELECT id FROM jobs WHERE kind='import' AND status NOT IN ('queued','running')
-        AND cleaned_at IS NULL AND updated_at < now()-interval '24 hours'
+      SELECT id FROM jobs j WHERE kind='import' AND status NOT IN ('queued','running')
+        AND cleaned_at IS NULL AND ${importExpired}
       ORDER BY updated_at LIMIT 10 FOR UPDATE SKIP LOCKED
     ), inputs AS (DELETE FROM import_inputs WHERE job_id IN (SELECT id FROM due)),
     staged AS (DELETE FROM import_rows WHERE job_id IN (SELECT id FROM due))
@@ -89,13 +89,16 @@ async function apply(pool: Pool, sessions: SessionStore, job: ReviewedJob, stopH
   if (!previous) throw new AdminError(404);
   await writeCollection(sessions, actor, {
     role: 'admin', previous, ...reviewedRevisions(job),
-    async prepare({ db, item }) {
-      await lockBatch(db, actor, item.id, job);
+    async prepare({ db, item, authority }) {
+      const live = await lockBatch(db, actor, item.id, job);
       // The pool heartbeat would now block behind our own row lock.
       stopHeartbeat();
       const lease = await db.query(`SELECT FROM jobs WHERE ${imports.owned} AND session_id=$3`,
         [job.id, job.lease, actor.sessionId]);
       if (!lease.rowCount) throw new LeaseLost();
+      if (live.approval_marker !== approvedBatch(actor, live, authority.authorizationRevision)) {
+        throw new ConfirmationRequired();
+      }
     },
     commit: ({ db }) => applyRows(db, job),
   });

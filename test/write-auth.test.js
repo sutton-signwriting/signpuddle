@@ -10,7 +10,7 @@ import { Pool } from 'pg';
 import { administer, changeGrant, loadPolicy } from '../dist/administration.js';
 import { deposit, fields, issueForm, saveDraft, selectVersion } from '../dist/drafts.js';
 import { exportWorker } from '../dist/export-worker.js';
-import { approveImport } from '../dist/import-approval.js';
+import { approveImport, importReview } from '../dist/import-approval.js';
 import { runImport } from '../dist/import-worker.js';
 import { mediaRoutes } from '../dist/media.js';
 import { DiskMedia, publicPath } from '../dist/media-storage.js';
@@ -26,7 +26,7 @@ const cid = randomUUID();
 let db, sessions, previous;
 
 class ControlledSessions extends SessionStore {
-  authority = { mode: 'oidc', issuer: 'https://synthetic.test', grants: [], canCreateAndRecover: false };
+  authority = { authorizationRevision: 0, mode: 'oidc', issuer: 'https://synthetic.test', grants: [], canCreateAndRecover: false };
   events = [];
   check = 'privileged';
 
@@ -191,7 +191,7 @@ async function preview() {
     VALUES (gen_random_uuid(),$1,$2,$3,gen_random_uuid(),'create','FSW','json','input',
       'preview',$4,1,1,1) RETURNING *`, [cid, actor.id, actor.sessionId, digest]);
   await db.query('INSERT INTO import_rows VALUES ($1,1,$2)', [job.id, row]);
-  const form = { action: 'approve', digest: job.digest, revision: '1', policy_revision: '1' };
+  const form = { action: 'approve', review: importReview(actor, job, sessions.authority.authorizationRevision), digest: job.digest, revision: '1', policy_revision: '1' };
   return { job, approve: () => approveImport(sessions, actor, job, form, previous) };
 }
 

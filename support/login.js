@@ -54,12 +54,14 @@ export async function httpsFixture(t) {
   const original = tls.getCACertificates();
   tls.setDefaultCACertificates([cert]);
   t.after(() => tls.setDefaultCACertificates(original));
-  return async (host, app) => {
+  const listen = async (host, app) => {
     const server = createServer({ key, cert }, app).listen(0, host);
     await once(server, 'listening');
     t.after(() => server[Symbol.asyncDispose]());
     return 'https://' + host + ':' + server.address().port;
   };
+  listen.certPath = join(dir, 'cert.pem');
+  return listen;
 }
 
 export async function login(listen, host, client = 'synthetic') {

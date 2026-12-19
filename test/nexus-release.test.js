@@ -77,6 +77,9 @@ test('owner migrations and runtime grants can be replayed without granting DDL o
     await denied(db.query('UPDATE jobs SET actor_id=actor_id'));
     await denied(db.query('UPDATE exports SET collection_id=collection_id'));
   }
+  await web.query('UPDATE jobs SET approval_marker=NULL WHERE false');
+  await worker.query('SELECT approval_marker FROM jobs');
+  await denied(worker.query('UPDATE jobs SET approval_marker=NULL'));
   await denied(web.query('SELECT data FROM import_inputs'));
   await denied(activity.query('SELECT * FROM partner_sessions'));
   await denied(activity.query('SELECT * FROM login_windows'));

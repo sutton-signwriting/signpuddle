@@ -289,7 +289,7 @@ export class Sessions extends SessionStore {
   private async liveSnapshot(value: string, lock?: PoolClient) {
     const { rows: [row] } = await (lock ?? this.db).query<SessionRow & { at: Date }>(`
       SELECT s.id, s.principal_id, p.locale, s.signed_in_at, s.remembered, s.last_activity,
-        s.access_expires_at, s.recent_auth_time, clock_timestamp() AS at
+        s.access_expires_at, s.recent_auth_time, s.authorization_revision, clock_timestamp() AS at
       FROM partner_sessions s JOIN partner_session_status st ON st.session_id=s.id, principals p
       WHERE ${matchesSession} AND st.closing_at IS NULL
       ${lock ? 'FOR UPDATE OF st' : ''}
@@ -317,7 +317,10 @@ export class Sessions extends SessionStore {
       if (!snapshot) return;
       const { row, at } = snapshot;
       if (at < seconds(row.access_expires_at)) {
-        return { sessionId: row.id, id: row.principal_id, locale: row.locale, recent: recent(row.recent_auth_time, at) };
+        return {
+          sessionId: row.id, id: row.principal_id, locale: row.locale,
+          authorizationRevision: row.authorization_revision, recent: recent(row.recent_auth_time, at),
+        };
       }
     }
     const result = await this.transaction(async db => {
@@ -391,7 +394,7 @@ export class Sessions extends SessionStore {
     const { rows: [updated] } = await db.query(`UPDATE partner_sessions SET access_token=$2, access_expires_at=$3,
       refresh_ciphertext=$4, first_activity=$5, last_activity=$6, additional_sids=$7, recent_auth_time=$8,
       authorization_revision=authorization_revision+$9 WHERE id=$1
-      RETURNING save_expires_at <= clock_timestamp() AS save_expired`,
+      RETURNING authorization_revision, save_expires_at <= clock_timestamp() AS save_expired`,
       [row.id, row.access_token, row.access_expires_at, row.refresh_ciphertext,
         row.first_activity, row.last_activity, row.additional_sids, row.recent_auth_time, authorization ? 1 : 0]);
     // Even if logout won, commit the successor so it can be revoked.
@@ -404,6 +407,9 @@ export class Sessions extends SessionStore {
       ? { entry: row.save_entry, confirmation: row.save_confirmation, path: row.save_path,
           expired: updated.save_expired || Date.now() >= row.save_expires_at.getTime() }
       : undefined;
-    return { ...session, id: row.principal_id, subject: row.subject, recent: confirmed, pendingSave };
+    return {
+      ...session, id: row.principal_id, subject: row.subject, recent: confirmed,
+      authorizationRevision: updated.authorization_revision, pendingSave,
+    };
   }
 }

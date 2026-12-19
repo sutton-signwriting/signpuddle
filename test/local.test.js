@@ -971,3 +971,45 @@ test('local password renewal returns to the same access review and rejects a pri
   assert.equal((await confirm(await review())).status, 303);
   assert.match(await (await get(path)).text(), /Ontario/);
 });
+
+test('local import approval needs a new review after password confirmation', async () => {
+  const { cookie, csrf, id } = await operator('Batch reviewer');
+  const created = await createCollection(cookie, {
+    csrf, name: 'Local imports', language: 'ASL', country: 'US',
+    kind: 'dictionary', icon: '📘', public_level: '0', registered_level: '0',
+  });
+  assert.equal(created.status, 303);
+  const collection = created.headers.get('location');
+  const path = collection + '/imports';
+  const fields = async url => {
+    const html = await (await get(url, cookie)).text();
+    return Object.fromEntries([...html.matchAll(/name="(\w+)" value="([^"]*)"/g)].map(m => [m[1], m[2]]));
+  };
+  const body = new FormData();
+  for (const [key, value] of Object.entries({ ...await fields(path), mode: 'create', encoding: 'FSW', format: 'json' })) {
+    body.set(key, value);
+  }
+  body.set('file', new Blob([JSON.stringify({
+    version: 1, encoding: 'FSW', collection: collection.split('/').at(-1),
+    entries: [{ sign: 'L520x520S10000490x490', terms: ['Orchid'] }],
+  })]), 'entries.json');
+  const upload = await fetch(origin + path, { method: 'POST', headers: { cookie, origin }, body });
+  assert.equal(upload.status, 202);
+  const job = upload.headers.get('location');
+  const { importWorker } = await import('../dist/import-worker.js');
+  const work = importWorker(db, local);
+  await work();
+  const old = await fields(job);
+  await owner.query('UPDATE local_sessions SET recent_auth_time=NULL WHERE principal_id=$1', [id]);
+  const prompt = await post(job, cookie, old);
+  assert.match(await prompt.text(), /Enter your local password/);
+  const renewed = await post('/auth/step-up', cookie, { password, csrf, returnTo: job });
+  assert.equal(renewed.headers.get('location'), job);
+  assert.equal((await post(job, cookie, old)).status, 409);
+  await work();
+  assert.doesNotMatch(await (await get(collection, cookie)).text(), /Orchid/);
+  assert.equal((await post(job, cookie, await fields(job))).status, 303);
+  await work();
+  assert.match(await (await get(job, cookie)).text(), /Entries applied 1/);
+  assert.match(await (await get(collection, cookie)).text(), /Orchid/);
+});
