@@ -22,7 +22,7 @@ const signs = {
   [other]: 'R520x520S10011490x490',
   [phrase]: 'M520x520S10000490x490',
 };
-let origin, owner, browser;
+let origin, owner, browser, resetApp;
 
 before(async t => {
   let db;
@@ -39,15 +39,20 @@ before(async t => {
   provider.response.profile = { locale: 'en', site_grants: [] };
   const app = express();
   origin = await listen('127.0.0.1', app);
-  app.use(createApp(db, {
-    SIGNPUDDLE_ORIGIN: origin, OIDC_ISSUER: provider.issuer, OIDC_SITE: 'synthetic.test',
-    OIDC_CLIENT_ID: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-secret',
-  }));
+  let service;
+  resetApp = () => {
+    service = createApp(db, {
+      SIGNPUDDLE_ORIGIN: origin, OIDC_ISSUER: provider.issuer, OIDC_SITE: 'synthetic.test',
+      OIDC_CLIENT_ID: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-secret',
+    });
+  };
+  app.use((req, res) => service(req, res));
   browser = await chromium.launch();
   t.after(() => browser.close());
 });
 
 beforeEach(async () => {
+  resetApp();
   await owner.query('TRUNCATE collections, principals CASCADE');
   await owner.query(await readFile('db/demo.sql', 'utf8'));
   await owner.query('UPDATE collections SET registered_level=2 WHERE id=$1', [destination]);
@@ -60,8 +65,8 @@ beforeEach(async () => {
     VALUES ($1,'a',1,$2), ($1,'a',2,$3), ($1,'b',1,$4)`, [source, other, flower, phrase]);
 });
 
-async function browserPage(t, javaScriptEnabled, signedIn = true) {
-  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled });
+async function browserPage(t, javaScriptEnabled, signedIn = true, viewport) {
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled, viewport, hasTouch: viewport?.width < 1000 });
   t.after(() => page.close());
   page.setDefaultTimeout(5000);
   await page.goto(origin + collection);
@@ -95,8 +100,210 @@ async function assertUnpublished() {
   assert.equal((await owner.query('SELECT id FROM entries WHERE collection_id=$1', [destination])).rowCount, 0);
 }
 
+async function saveOriginal(page) {
+  await page.goto(origin + create);
+  await page.locator('[name=terms]').fill('Original terms');
+  await page.locator('[name=text]').fill('Private notes');
+  await page.locator('[name=signtext]').fill(signs[flower]);
+  await button(page, 'Save draft').click();
+  await page.goto(origin + collection);
+  const saved = await drafts();
+  assert.equal(saved.length, 1);
+  return saved;
+}
+
+const drafts = async () => (await owner.query('SELECT revision, payload FROM drafts')).rows;
+
+test('incomplete, invalid and revoked translation choices cannot reach either destination', async t => {
+  const page = await browserPage(t, false);
+  const saved = await saveOriginal(page);
+  await review(page, 'Translate', 'flower');
+  const url = page.url();
+  const choice = page.getByRole('combobox', { name: 'flower', exact: true });
+  const key = await choice.getAttribute('name');
+  const form = await choice.evaluate(el => Object.fromEntries(new FormData(el.form)));
+  async function denied(changes, status, actions = ['signtext', 'transfer']) {
+    for (const action of actions) {
+      const response = await page.request.post(action === 'transfer' ? origin + create : url, {
+        headers: { origin }, form: { ...form, ...changes, action },
+      });
+      assert.equal(response.status(), status);
+      assert.equal(response.headers()['cache-control'], 'private, no-store');
+      const body = await response.text();
+      assert.doesNotMatch(body, /Private notes|Original terms|S10000|S10011/);
+      if (status === 404) assert.doesNotMatch(body, /Jardim|flower|10000000-0000/);
+      assert.deepEqual(await drafts(), saved);
+      await assertUnpublished();
+    }
+  }
+  const misplaced = await page.request.post(url, { headers: { origin }, form: { ...form, action: 'transfer' } });
+  assert.equal(misplaced.status(), 422);
+  assert.doesNotMatch(await misplaced.text(), /S10000|S10011/);
+  const dictionary = form.dictionary;
+  delete form.dictionary;
+  await denied({}, 422);
+  form.dictionary = dictionary;
+  await denied({ text: 'flower missing' }, 409);
+  await denied({ [key]: phrase }, 409);
+  await denied({ [key]: '' }, 409);
+  await owner.query('UPDATE collections SET registered_level=1 WHERE id=$1', [destination]);
+  await denied({}, 403, ['transfer']);
+  await page.goto(origin + collection);
+  await review(page, 'Translate', 'flower');
+  assert.equal(await append(page).count(), 0);
+  await owner.query('UPDATE collections SET registered_level=2 WHERE id=$1', [destination]);
+  await owner.query('UPDATE collections SET public_level=0, registered_level=0 WHERE id=$1', [source]);
+  await denied({}, 404);
+  await page.goto(url);
+  assert.match(await page.getByRole('status').innerText(), /No dictionary/);
+  assert.doesNotMatch(await page.content(), /Jardim|Private garden/);
+  await page.goto(origin + create);
+  assert.equal(await page.locator('[name=signtext]').inputValue(), signs[flower]);
+  assert.equal(await page.locator('[name=text]').inputValue(), 'Private notes');
+});
+
+test('correcting a gap before a homonym keeps the chosen Entry when the word position changes', async t => {
+  const page = await browserPage(t, false, false);
+  await review(page, 'Translate', 'missing flower');
+  await page.getByRole('combobox', { name: 'flower', exact: true }).selectOption(other);
+  await page.locator('[name=text]').fill('flower');
+  await button(page, 'Translate').click();
+  assert.deepEqual(await preview(page), ['flower · ' + signs[other]]);
+});
+
+test('an overlong translation can be shortened without losing the text, alphabet or selected alternative', async t => {
+  const page = await browserPage(t, false, false);
+  await review(page, 'Translate', 'flower');
+  const choice = page.getByRole('combobox', { name: 'flower', exact: true });
+  await choice.selectOption(other);
+  await page.locator('[name=alphabet]').selectOption(source);
+  const text = 'flower ' + 'a'.repeat(64);
+  await page.locator('[name=text]').fill(text);
+  assert.equal(await submitStatus(page, button(page, 'Translate')), 422);
+  assert.match(await page.getByRole('alert').innerText(), /64 signs/);
+  assert.equal(await page.locator('[name=text]').inputValue(), text);
+  assert.equal(await page.locator('[name=alphabet]').inputValue(), source);
+  assert.equal(await button(page, 'Open in SignText').count(), 0);
+  await page.locator('[name=text]').fill('flower a');
+  await button(page, 'Translate').click();
+  assert.equal(await choice.inputValue(), other);
+});
+
+for (const action of ['Open in SignText', 'Append to new Entry in SignText']) {
+  test(action + ' requires fresh review when a selected Entry changes its sign', async t => {
+    const page = await browserPage(t, false);
+    await review(page, 'Translate', 'flower');
+    const choice = page.getByRole('combobox', { name: 'flower', exact: true });
+    await choice.selectOption(other);
+    await owner.query('UPDATE entries SET sign=$2, revision=revision+1 WHERE id=$1', [other, signs[phrase]]);
+    assert.equal(await submitStatus(page, button(page, action)), 409);
+    assert.match(await page.getByRole('alert').innerText(), /Review the matches/);
+    assert.equal(await page.locator('[name=text]').inputValue(), 'flower');
+    assert.equal(await page.locator('[name=signtext], [name=value]').count(), 0);
+    assert.equal(await button(page, action).count(), 0);
+    await button(page, 'Translate').click();
+    assert.equal(await choice.inputValue(), other);
+    assert.deepEqual(await preview(page), ['flower · ' + signs[phrase]]);
+    assert.equal((await owner.query('SELECT id FROM drafts')).rowCount, 0);
+    await assertUnpublished();
+  });
+}
+
 for (const javaScriptEnabled of [false, true]) {
   const mode = javaScriptEnabled ? 'with JS' : 'without JS';
+
+  test(mode + ' localized Translate keeps ordered matches, source links and keyboard focus through correction', async t => {
+    await owner.query('UPDATE collections SET name=$1 WHERE id=$2', ['Jardim'.repeat(30), source]);
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      const page = await browserPage(t, javaScriptEnabled, false, { width, height });
+      const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+      for (const [locale, translate, missing, previewLabel, open] of [
+        ['en', 'Translate', 'Unresolved word', 'Preview', 'Open in SignText'],
+        ['pt-BR', 'Traduzir', 'Palavra desconhecida', 'Pré-visualizar', 'Abrir no SignText'],
+        ['ar', 'ترجمة', 'كلمة غير معروفة', 'معاينة', 'فتح في SignText'],
+      ]) {
+        const root = collection.replace('/en/', '/' + locale + '/');
+        const path = origin + root + '/tools/translate';
+        await page.goto(origin + root);
+        await page.getByRole('link', { name: translate, exact: true }).click();
+        assert.equal(page.url(), path);
+        assert.equal(await page.evaluate(() => getComputedStyle(document.body).direction), locale === 'ar' ? 'rtl' : 'ltr');
+        assert.deepEqual(await options(page.locator('[name=dictionary]')), [source]);
+        assert.deepEqual(await options(page.locator('[name=alphabet]')), ['', source]);
+        const text = 'flower café  Ab  flower';
+        const input = page.locator('[name=text]');
+        await input.fill(text);
+        const submit = button(page, translate);
+        if (width === 390) await submit.tap();
+        else await submit.press('Enter');
+        const heading = page.getByRole('heading', { name: previewLabel, exact: true });
+        assert.ok(await heading.evaluate(el => el === document.activeElement));
+        assert.equal(await page.getByRole('alert').innerText(), 'Ab · ' + missing);
+        assert.ok(await fits());
+        assert.equal(await button(page, open).count(), 0);
+        await page.goBack();
+        assert.equal(page.url(), path);
+        assert.equal(await input.inputValue(), text);
+        await submit.press('Enter');
+        const choice = page.getByRole('combobox', { name: 'flower', exact: true });
+        await choice.selectOption(other);
+        await page.locator('[name=alphabet]').selectOption(source);
+        await submit.press('Enter');
+        assert.equal(await input.inputValue(), text);
+        assert.equal(await choice.inputValue(), other);
+        assert.equal(await layout(page), '■  ■■  ■');
+        assert.ok(await heading.evaluate(el => el === document.activeElement));
+        await page.keyboard.press('Tab');
+        const sourcePath = '/' + locale + '/collections/' + source + '/entries/';
+        assert.equal(await page.evaluate(() => document.activeElement.getAttribute('href')), sourcePath + phrase);
+        const link = page.getByRole('link', { name: 'flower · ' + signs[other], exact: true });
+        assert.equal(await link.getAttribute('href'), sourcePath + other);
+        const entryLink = page.getByRole('link', { name: signs[other], exact: true }).last();
+        assert.equal(await entryLink.getAttribute('href'), sourcePath + other);
+        assert.equal(await entryLink.evaluate(el => getComputedStyle(el).direction), 'ltr');
+        assert.ok(await link.evaluate(el => el.offsetHeight >= 44 && el.offsetWidth >= 44));
+        assert.ok(await fits());
+        const response = page.waitForResponse(r => r.url() === path && r.request().method() === 'POST');
+        await button(page, open).press('Enter');
+        assert.equal((await response).headers()['cache-control'], 'private, no-store');
+        assert.equal(page.url(), path);
+        const passage = page.locator('textarea[name=value]');
+        assert.equal(await passage.inputValue(), [phrase, other, phrase, other].map(id => signs[id]).join(' '));
+        assert.equal(await passage.evaluate(el => getComputedStyle(el).direction), 'ltr');
+        assert.ok(await fits());
+      }
+      await page.close();
+    }
+  });
+
+  test(mode + ' Translate appends ordered choices without changing the saved draft until submission', async t => {
+    const page = await browserPage(t, javaScriptEnabled);
+    const saved = await saveOriginal(page);
+    // "café flower" overlaps the phrase starting at the first word.
+    await owner.query("INSERT INTO terms (entry_id,ordinal,term) VALUES ($1,2,'café flower')", [other]);
+    await review(page, 'Translate', 'flower café flower flower');
+    const choices = page.getByRole('combobox', { name: 'flower', exact: true });
+    assert.equal(await choices.count(), 2);
+    await choices.first().selectOption(other);
+    assert.equal(await submitStatus(page, append(page)), 200);
+    const expected = [flower, phrase, other, flower].map(id => signs[id]).join(' ');
+    assert.equal(await page.locator('[name=signtext]').inputValue(), expected);
+    assert.equal(await page.locator('[name=text]').inputValue(), 'Private notes');
+    assert.equal(await page.locator('[name=terms]').inputValue(), 'Original terms');
+    assert.equal(await page.getByRole('status').innerText(), 'Unsaved changes');
+    if (javaScriptEnabled) await page.waitForTimeout(1100); // Beyond the writer's autosave delay.
+    assert.deepEqual(await drafts(), saved);
+    await assertUnpublished();
+    await button(page, 'Save draft').click();
+    await page.goto(origin + create);
+    assert.equal(await page.locator('[name=signtext]').inputValue(), expected);
+    await assertUnpublished();
+    await button(page, 'Publish').click();
+    assert.ok(page.url().startsWith(origin + collection + '/entries/'));
+    assert.deepEqual((await owner.query('SELECT signtext, text FROM entries WHERE collection_id=$1', [destination])).rows,
+      [{ signtext: expected, text: 'Private notes' }]);
+    assert.deepEqual(await drafts(), []);
+  });
 
   test(mode + ' Translate matches the longest normalized phrase and keeps a later homonym when spelling an unknown word', async t => {
     const page = await browserPage(t, javaScriptEnabled);
@@ -169,7 +376,6 @@ for (const javaScriptEnabled of [false, true]) {
     await page.goto(origin + create);
     await page.locator('[name=signtext]').fill(signs[phrase]);
     await button(page, 'Save draft').click();
-    const drafts = async () => (await owner.query('SELECT revision, payload FROM drafts')).rows;
     const saved = await drafts();
     assert.equal(saved.length, 1);
     await page.goto(origin + collection + '/tools/signtext');

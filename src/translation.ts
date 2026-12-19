@@ -1,10 +1,29 @@
 import type { PoolClient } from 'pg';
 import { AdminError } from './administration.js';
 import { characters, normalizedLookupKey } from './alphabet.js';
-import { readScope } from './collections.js';
+import { isUuid, readScope } from './collections.js';
+import { digest } from './session-store.js';
 import { canonical } from './signwriting.js';
 
 type Form = Record<string, string>;
+type Source = { id: string; name: string; kind: string; alphabet: boolean };
+type TranslationForm = {
+  text: string; dictionaries: Source[]; alphabets: Source[]; dictionary: string; alphabet: string; tool: string; spell: boolean;
+};
+
+export class TranslationCorrection extends AdminError {
+  readonly retained: Form;
+  readonly messageKey: 'changedTranslation' | 'invalidTranslation';
+
+  constructor(status: 409 | 422, readonly state: TranslationForm, form: Form) {
+    super(status);
+    this.messageKey = status === 409 ? 'changedTranslation' : 'invalidTranslation';
+    // Carry choices through a correction only as input to the next lookup.
+    this.retained = Object.fromEntries(Object.entries(form).filter(([key, value]) =>
+      /^choice-(term|letter)-[\w-]+-\d+$/.test(key) && isUuid(value)).slice(0, 64));
+  }
+}
+
 type Option = { id: string; sign: string; label: string };
 type Match = Option & { token: string; spelling: boolean };
 type Slot = { field: string; space: string; text: string; spelling: boolean; options: Option[]; selected?: Option };
@@ -29,20 +48,26 @@ function match(words: string[], spaces: string[], rows: Match[], spell: boolean,
     index.get(row.token)!.push(row);
   }
   const slots: Slot[] = [];
+  // Keep a repeated word's choices independent even when a correction moves it.
+  const occurrences = new Map<string, number>();
+  function choice(text: string, spelling: boolean) {
+    const key = (spelling ? 'letter-' : 'term-') + Buffer.from(normalizedLookupKey(text)).toString('base64url');
+    const index = occurrences.get(key) ?? 0;
+    occurrences.set(key, index + 1);
+    return 'choice-' + key + '-' + index;
+  }
   for (let start = 0; start < words.length;) {
     let end = spell ? start + 1 : words.length;
     while (end > start + 1 && !terms.has(normalizedLookupKey(words.slice(start, end).join(' ')))) end--;
     const text = words.slice(start, end).join(' ');
     const space = spaces[start];
-    // Anchor selections to source words so spelling one does not shift later choices.
-    const field = 'choice' + start;
     const options = terms.get(normalizedLookupKey(text));
     if (!options && (spell || alphabet)) {
       for (const [i, letter] of characters(text).entries()) {
-        slots.push({ field: field + '_' + i, space: i ? '' : space,
+        slots.push({ field: choice(letter, true), space: i ? '' : space,
           text: letter, spelling: true, options: letters.get(normalizedLookupKey(letter)) ?? [] });
       }
-    } else slots.push({ field, space, text, spelling: false, options: options ?? [] });
+    } else slots.push({ field: choice(text, false), space, text, spelling: false, options: options ?? [] });
     start = end;
   }
   return slots;
@@ -50,13 +75,11 @@ function match(words: string[], spaces: string[], rows: Match[], spell: boolean,
 
 export async function translation(db: PoolClient, cid: string, tool: string, form?: Form, actor?: string) {
   const spell = tool === 'fingerspell';
-  if (form && (Object.values(form).some(v => typeof v !== 'string' || v.includes('\0')) ||
-      !form.text || form.text.length > 512)) throw new AdminError(422);
-  const text = form?.text.replace(/\r\n?/g, '\n') ?? '';
+  if (form && Object.values(form).some(v => typeof v !== 'string' || v.includes('\0'))) throw new AdminError(422);
+  const text = form?.text?.replace(/\r\n?/g, '\n') ?? '';
   const words = text.match(/[^\s\u0085]+/gu) ?? [];
-  if (form && (!words.length || words.length > 64)) throw new AdminError(422);
   const mappings = actor ? 'alphabet_mappings' : 'public_alphabet';
-  const { rows: sources } = await db.query<{ id: string; name: string; kind: string; alphabet: boolean }>(`
+  const { rows: sources } = await db.query<Source>(`
     ${readScope(actor)}
     SELECT id, name, kind, EXISTS (
       SELECT FROM ${mappings} m JOIN readable e ON e.id=m.entry_id
@@ -64,13 +87,16 @@ export async function translation(db: PoolClient, cid: string, tool: string, for
     ) AS alphabet FROM visible v ORDER BY name, id`, [actor]);
   const dictionaries = sources.filter(s => s.kind === 'dictionary');
   const alphabets = sources.filter(s => s.alphabet);
-  const dictionary = spell ? '' : form?.dictionary ?? dictionaries.find(s => s.id === cid)?.id ?? dictionaries[0]?.id ?? '';
+  const initial = dictionaries.find(s => s.id === cid) ?? dictionaries[0];
+  const dictionary = spell ? '' : (form ? form.dictionary : initial?.id) ?? '';
   const alphabet = form?.alphabet ?? '';
   if ((dictionary && !dictionaries.some(s => s.id === dictionary)) ||
       (alphabet && !alphabets.some(s => s.id === alphabet))) throw new AdminError(404);
-  if (form && !(spell ? alphabet : dictionary)) throw new AdminError(422);
   const state = { text, dictionaries, alphabets, dictionary, alphabet, tool, spell };
   if (!form) return state;
+  if (!(spell ? alphabet : dictionary) || text.length > 512 || !words.length || words.length > 64) {
+    throw new TranslationCorrection(422, state, form);
+  }
 
   const { rows } = await db.query<Match>(`
     ${readScope(actor)}, candidates AS (
@@ -85,29 +111,33 @@ export async function translation(db: PoolClient, cid: string, tool: string, for
     FROM candidates c JOIN readable e ON c.entry_id=e.id WHERE e.sign IS NOT NULL
     ORDER BY spelling, token, ordinal, e.id LIMIT 1025`,
     [actor, dictionary || null, spell ? [] : phrases(words), alphabet || null, characters(text).map(normalizedLookupKey)]);
-  if (rows.length > 1024) throw new AdminError(422);
+  if (rows.length > 1024) throw new TranslationCorrection(422, state, form);
   const spaces = text.split(/[^\s\u0085]+/gu);
   const slots = match(words, spaces, rows, spell, alphabet);
-  if (slots.length > 64) throw new AdminError(422);
-  const reviewing = form.action !== 'transfer' && form.action !== 'signtext';
-  if (!reviewing && Object.keys(form).filter(k => k.startsWith('choice')).length !== slots.length) {
-    throw new AdminError(409);
+  if (slots.length > 64 || slots.reduce((count, slot) => count + slot.options.length, 0) > 1024) {
+    throw new TranslationCorrection(422, state, form);
+  }
+  // A stable Entry ID alone cannot tell us whether the reader saw this sign.
+  // Detect changes to the offered matches, then validate each choice against live data.
+  const matches = slots.map(slot => [slot.field, slot.options.map(o => [o.id, o.sign])]);
+  const reviewed = digest(JSON.stringify([dictionary, alphabet, matches])).toString('base64url');
+  const handoff = form.action === 'transfer' || form.action === 'signtext';
+  if (handoff && (form.reviewed !== reviewed || Object.keys(form).filter(k => k.startsWith('choice')).length !== slots.length)) {
+    throw new TranslationCorrection(409, state, form);
   }
   for (const slot of slots) {
     slot.selected = slot.options.find(o => o.id === form[slot.field]);
-    if (!slot.selected && !reviewing) throw new AdminError(409);
+    if (!slot.selected && handoff) throw new TranslationCorrection(409, state, form);
     slot.selected ??= slot.options[0];
   }
   const complete = slots.every(s => s.selected);
-  if (slots.reduce((count, slot) => count + slot.options.length, 0) > 1024) throw new AdminError(422);
-  return { ...state, slots, complete, trailingSpace: spaces.at(-1) };
-}
-
-export function passage(result: Awaited<ReturnType<typeof translation>>) {
-  if (!('slots' in result) || !result.complete) throw new AdminError(422);
-  try {
-    return canonical('signtext', result.slots.map(s => s.selected!.sign).join(' '));
-  } catch {
-    throw new AdminError(422);
+  if (handoff) {
+    try {
+      const passage = canonical('signtext', slots.map(s => s.selected!.sign).join(' '));
+      return { ...state, passage };
+    } catch {
+      throw new TranslationCorrection(422, state, form);
+    }
   }
+  return { ...state, slots, complete, reviewed, trailingSpace: spaces.at(-1) };
 }

@@ -1,69 +1,86 @@
 {% extends "layout.njk" %}
 {% block title %}{{ t[tool] }}{% endblock %}
 {% block content %}
-<a href="{{ root }}">{{ item.name }}</a>
-<h1>{{ t[tool] }}</h1>
-<article>
-<form method="post" action="{{ destination }}">
-  {% if not spell %}
-  <label>{{ t.dictionary }}
-    <select name="dictionary" required>
-      {% for source in dictionaries %}
-      <option value="{{ source.id }}"{% if source.id == dictionary %} selected{% endif %}>{{ source.name }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  {% endif %}
-  <label>{{ t.alphabet }}
-    <select name="alphabet"{% if spell %} required{% endif %}>
-      <option value="">{{ t['none'] }}</option>
-      {% for source in alphabets %}
-      <option value="{{ source.id }}"{% if source.id == alphabet %} selected{% endif %}>{{ source.name }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  <label class="full">{{ t.text }}
-    <textarea name="text" dir="auto" maxlength="512" required>
-{{ text }}</textarea>
-  </label>
-  <button name="action" value="review">{{ t[tool] }}</button>
-  {% if slots %}
-  <p class="full">{{ t.correctTranslation }}</p>
-  <div class="full translation" dir="auto">
-    {%- for slot in slots -%}
-      {{ slot.space }}{% if slot.selected -%}
-        {% set path = entryUrl(slot.selected.id, alphabet if slot.spelling else dictionary) -%}
-        <a href="{{ path }}" target="_blank" rel="noopener"><img loading="lazy" src="{{ path }}/sign.svg" alt="{{ slot.text }} · {{ slot.selected.sign }}"></a>
-      {%- else -%}
-        <mark>{{ slot.text }}</mark>
-      {%- endif -%}
-    {%- endfor -%}
-    {{ trailingSpace -}}
-  </div>
-  {% for slot in slots %}
-    {% if slot.selected %}
-    <section class="full">
-      <label><bdi>{{ slot.text }}</bdi>
-        <select name="{{ slot.field }}">
-          {% for option in slot.options %}
-          <option value="{{ option.id }}"{% if option.id == slot.selected.id %} selected{% endif %}>{{ loop.index }} · {{ option.label }} · {{ option.sign }}</option>
+<form method="post" action="{{ destination }}" class="display-tool composition translator">
+  <div class="display-controls">
+    <a href="{{ root }}"><bdi>{{ item.name or t.collections }}</bdi></a>
+    <h1>{{ t[tool] }}</h1>
+    {% if error %}
+    <p role="alert" tabindex="-1" autofocus>{{ error }}</p>
+    {% for field, value in retained %}<input type="hidden" name="{{ field }}" value="{{ value }}">{% endfor %}
+    {% endif %}
+    {% if not spell and not dictionaries.length %}
+    <p role="status">{{ t.noDictionary }}</p>
+    {% else %}
+    <div class="filters">
+      {% if not spell %}
+      <label>{{ t.dictionary }}
+        <select name="dictionary" required>
+          {% for source in dictionaries %}
+          <option dir="auto" value="{{ source.id }}"{% if source.id == dictionary %} selected{% endif %}>{{ source.name }}</option>
           {% endfor %}
         </select>
       </label>
-    </section>
-    {% else %}
-    <p class="full" role="alert"><bdi>{{ slot.text }}</bdi> · {{ t.unmapped if slot.spelling else t.unresolved }}</p>
+      {% endif %}
+      <label>{{ t.alphabet }}
+        <select name="alphabet"{% if spell %} required{% endif %}>
+          <option value="">{{ t['none'] }}</option>
+          {% for source in alphabets %}
+          <option dir="auto" value="{{ source.id }}"{% if source.id == alphabet %} selected{% endif %}>{{ source.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+    <label>{{ t.text }}
+      <textarea name="text" dir="auto" maxlength="512" required>
+{{ text }}</textarea>
+    </label>
+    <button name="action" value="review">{{ t[tool] }}</button>
     {% endif %}
-  {% endfor %}
-  {% if complete %}
-    <button name="action" value="signtext">{{ t.openPassage }}</button>
-    {% if canWrite %}
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <input type="hidden" name="tool" value="{{ tool }}">
-    <button name="action" value="transfer" formaction="{{ newEntryForm(root) }}">{{ t.appendPassage }}</button>
+  </div>
+  {% if slots %}
+  <div class="matches">
+    <h2 tabindex="-1" autofocus aria-describedby="translation-help">{{ t.preview }}</h2>
+    <p id="translation-help">{{ t.correctTranslation }}</p>
+    <div class="translation" dir="ltr">
+      {%- for slot in slots -%}
+        {{ slot.space }}{% if slot.selected -%}
+          {% set path = entryUrl(slot.selected.id, alphabet if slot.spelling else dictionary) -%}
+          <a href="{{ path }}" target="_blank" rel="noopener"><img loading="lazy" src="{{ path }}/sign.svg" alt="{{ slot.text }} · {{ slot.selected.sign }}"></a>
+        {%- else -%}
+          <mark dir="auto">{{ slot.text }}</mark>
+        {%- endif -%}
+      {%- endfor -%}
+      {{ trailingSpace -}}
+    </div>
+    {% for slot in slots %}
+      {% if slot.selected %}
+      <section>
+        <label><bdi>{{ slot.text }}</bdi>
+          <select name="{{ slot.field }}">
+            {% for option in slot.options %}
+            <option dir="auto" value="{{ option.id }}"{% if option.id == slot.selected.id %} selected{% endif %}>{{ loop.index }} · {{ option.label or option.sign }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <span>{{ t.entry }} · <a dir="ltr" href="{{ entryUrl(slot.selected.id, alphabet if slot.spelling else dictionary) }}" target="_blank" rel="noopener">{{ slot.selected.sign }}</a></span>
+      </section>
+      {% else %}
+      <p role="alert"><bdi>{{ slot.text }}</bdi> · {{ t.unmapped if slot.spelling else t.unresolved }}</p>
+      {% endif %}
+    {% endfor %}
+    {% if complete %}
+    <input type="hidden" name="reviewed" value="{{ reviewed }}">
+    <div class="actions">
+      <button name="action" value="signtext">{{ t.openPassage }}</button>
+      {% if canWrite %}
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="tool" value="{{ tool }}">
+      <button name="action" value="transfer" formaction="{{ newEntryForm(root) }}">{{ t.appendPassage }}</button>
+      {% endif %}
+    </div>
     {% endif %}
-  {% endif %}
+  </div>
   {% endif %}
 </form>
-</article>
 {% endblock %}

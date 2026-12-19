@@ -32,6 +32,8 @@ export default {
   saveMapping: 'حفظ الربط', unresolved: 'كلمة غير معروفة', unmapped: 'حرف غير مرتبط بإشارة',
   correctTranslation: 'عدّل النص أو اختر أبجدية لتهجئة الكلمات غير المعروفة. أعد الإرسال لتحديث المعاينات.',
   openPassage: 'فتح في SignText', appendPassage: 'إضافة إلى مدخل جديد في SignText',
+  noDictionary: 'لا يتوفر لك أي قاموس. جرّب مجموعة أخرى أو سجّل الدخول.',
+  changedTranslation: 'تغيّر النص أو الخيارات. راجع المطابقات قبل المتابعة.',
   invalidTranslation: 'اختر مصدرًا وتحقق من النص. جرّب مقطعًا أقصر لا يتجاوز 64 إشارة.',
   paletteHome: 'البداية',
   paletteUp: 'للأعلى',

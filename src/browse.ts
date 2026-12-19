@@ -5,7 +5,7 @@ import { attachments } from './media.js';
 import { columnControls, columnOptions, fitsImage, styleOptions } from './display.js';
 import { AdminError } from './administration.js';
 import { searchSnapshot } from './search-db.js';
-import { passage, translation } from './translation.js';
+import { translation, TranslationCorrection } from './translation.js';
 import { searchSigns, BroadSearch } from './sign-search.js';
 import { rateLimit } from 'express-rate-limit';
 import { searchWords } from './word-search.js';
@@ -248,16 +248,17 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         let input = req.body;
         if (translating) {
           const body = req.method === 'POST' ? req.body : undefined;
+          if (body && !['review', 'signtext'].includes(body.action)) throw new AdminError(422);
           const actor = principal?.id;
           const state = await searchSnapshot(db, client => translation(client, item.id, tool.name, body, actor));
-          if (body?.action !== 'signtext') {
+          if (!('passage' in state)) {
             res.send(templates.render('translate.njk', {
               ...context, ...state, item, root, entryUrl, destination, signIn, switches: switches(),
               csrf: sessions?.csrfToken(req), canWrite: actor && item.level >= levels.add,
             }));
             return;
           }
-          input = { encoding: 'FSW', value: passage(state) };
+          input = { encoding: 'FSW', value: state.passage };
         }
         const editor = tool.kind === 'translation' ? signText : tool;
         const editorPath = toolLink(root, editor, entryParam).path;
@@ -343,8 +344,13 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     } catch (error) {
       if (translating && error instanceof AdminError) {
         if (error.status === 404) return missing();
-        const message = error.status === 409 ? t.conflict : t.invalidTranslation;
-        res.status(error.status).send(templates.render('error.njk', { ...context, message }));
+        if (error instanceof TranslationCorrection) {
+          return res.status(error.status).send(templates.render('translate.njk', {
+            ...context, ...error.state, root, destination, signIn, switches: switches(),
+            error: t[error.messageKey], retained: error.retained,
+          }));
+        }
+        res.status(error.status).send(templates.render('error.njk', { ...context, message: t.invalidTranslation }));
         return;
       }
       if (search && (error instanceof BroadSearch || error instanceof Error && 'code' in error && error.code === '57014')) {

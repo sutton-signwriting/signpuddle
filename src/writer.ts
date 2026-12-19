@@ -1,5 +1,5 @@
-import { toolFor, searchForm, pageContext, signInLink, switchLocale } from './browse-paths.js';
-import { passage, translation } from './translation.js';
+import { toolFor, toolPage, searchForm, pageContext, signInLink, switchLocale } from './browse-paths.js';
+import { translation, TranslationCorrection } from './translation.js';
 import { Router, urlencoded } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import nunjucks from 'nunjucks';
@@ -210,9 +210,10 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
             if (values) values.topic ??= entry?.topic ?? '';
           }
           if (transfer) {
-            const value = passage(await translation(db, cid, req.body.tool, req.body, owner));
-            payload.signtext = [payload.signtext, value].filter(Boolean).join(' ');
-            if (payload.signtext.length > limits.signtext) throw new AdminError(422);
+            const result = await translation(db, cid, req.body.tool, req.body, owner);
+            if (!('passage' in result)) throw new AdminError(422);
+            payload.signtext = [payload.signtext, result.passage].filter(Boolean).join(' ');
+            if (payload.signtext.length > limits.signtext) throw new TranslationCorrection(422, result, req.body);
           }
           const changed = stale || copies.some(copy => copy.base_revision !== (entry?.revision ?? null));
           const saved = draft && !transfer && Object.entries(payload).every(
@@ -235,6 +236,14 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         images, invalid, feedback, attempt, editorFields, choices: comparison ? req.body : {},
       }));
     } catch (error) {
+      if (cid && error instanceof TranslationCorrection) {
+        const root = links.collection(cid);
+        const destination = toolPage(root, error.state.tool)!.path;
+        return res.status(error.status).send(templates.render('translate.njk', {
+          ...context, ...error.state, root, destination, error: t[error.messageKey], retained: error.retained,
+          switches: locales.map(tag => ({ tag, name: languages[tag], href: switchLocale({ locale, path: destination }, tag) })),
+        }));
+      }
       if (actor && error instanceof ConfirmationRequired) return start(res, path, 'step-up', actor.sessionId);
       if (!autosave && error instanceof AuthorizationRequired && actor && req.query.continued !== '1') {
         return start(res, path, 'continue', actor.sessionId);

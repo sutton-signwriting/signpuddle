@@ -32,6 +32,8 @@ export default {
   saveMapping: 'Save mapping', unresolved: 'Unresolved word', unmapped: 'Unmapped character',
   correctTranslation: 'Edit the text or choose an alphabet to spell unknown words. Submit again to refresh previews.',
   openPassage: 'Open in SignText', appendPassage: 'Append to new Entry in SignText',
+  noDictionary: 'No dictionary is available to you. Try another Collection or sign in.',
+  changedTranslation: 'The text or choices have changed. Review the matches before continuing.',
   invalidTranslation: 'Choose a source and check the text. Try a shorter passage of up to 64 signs.',
   paletteHome: 'Home',
   paletteUp: 'Up',

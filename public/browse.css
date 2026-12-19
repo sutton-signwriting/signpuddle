@@ -157,8 +157,35 @@ button[data-editor="signtext"] { background: #f3f2fd; color: var(--accent); }
 .composition:has([data-compose="signtext"]) textarea { min-height: 12rem; }
 .composition figure .actions form { margin: 0; }
 
-.translation { white-space: pre-wrap; word-spacing: 1rem; }
-.translation img { display: inline-block; vertical-align: middle; margin-inline: .2rem; }
+.translator { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }
+.translator :is(.filters, .display-controls) { display: grid; gap: 1rem; grid-template-columns: minmax(0, 1fr); }
+.translator .display-controls > :is(a, button) { justify-self: start; }
+.translator :is(h1, h2) { margin: 0; }
+.translator .matches { padding: 1rem; border: 1px solid #dcd9ee; border-radius: 1rem; }
+.translator section { margin: 1rem 0; }
+.translator section span { font-size: .875rem; color: #575570; }
+.translator section a { display: inline-block; max-width: 100%; font-family: monospace; padding-block: .75rem; }
+.translation { white-space: pre-wrap; word-spacing: 1rem; padding-block: .75rem; border-bottom: 1px solid #dcd9ee; }
+.translation a {
+  display: inline-flex;
+  vertical-align: middle;
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 100%;
+  align-items: center;
+  justify-content: center;
+  border-radius: .5rem;
+  word-spacing: normal;
+}
+.translation a:hover { box-shadow: inset 0 0 0 2px var(--accent); }
+.translation img { max-width: 100%; max-height: 10rem; }
+.translation mark { color: #732610; background: #ffeb90; }
+@media (min-width: 40rem) {
+  .translator .filters:has([name=dictionary]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (min-width: 56rem) {
+  .translator:has(.matches) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2rem; }
+}
 
 .display-controls input[type="color"] { height: 3rem; padding: .25rem; }
 .print-page { display: block; max-width: 100%; margin: 1rem auto; background: white; }
