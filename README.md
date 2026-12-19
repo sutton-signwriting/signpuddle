@@ -403,7 +403,7 @@ no account sync, legacy claim binding or Activity Telemetry.
 
 ## Writing Entries
 
-For either authentication mode migrate through 014 and grant the web role
+For either authentication mode migrate through 027 and grant the web role
 these additional permissions. Anonymous-only installations still need just
 the public views listed above.
 
@@ -429,6 +429,12 @@ after eight days. A late submission keeps a private copy until the writer
 chooses or discards it. Sign back in with the original account and open
 **My drafts** to compare versions. Reopening the editor requires current
 Collection access. Keep all writer routes out of shared caches.
+
+When another writer publishes first, choose a version for each differing
+field and select **Save and review draft**. Check the revised draft before
+selecting **Publish**. Migration 027 keeps the original language tags for
+each spelling in new edits. Older drafts can recover only the tags still
+available on the Entry.
 
 Ordinary publication requires the Collection level. For OIDC Collections
 that additionally require a Site Grant, the schema owner can set

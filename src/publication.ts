@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg';
 import type { Actor, SessionStore } from './session-store.js';
 import { AdminError, type CollectionPolicySnapshot, type Withdraw } from './administration.js';
-import { limits, prepareTarget, writerRole, type Draft, type Fields, type Target } from './drafts.js';
+import { limits, prepareTarget, writerRole, type Draft, type Fields, type Target, type TermContext } from './drafts.js';
 import { preflightCollection, writeCollection } from './write-auth.js';
 import { parseTerms, validTerms } from './term-lines.js';
 import { canonical } from './signwriting.js';
@@ -25,18 +25,22 @@ export function validateEntry(payload: Fields) {
   return terms;
 }
 
-export async function entryTerms(db: PoolClient, id: string | null, terms: string[]) {
+export async function entryTerms(db: PoolClient, id: string | null, terms: string[], context?: TermContext) {
   // Preserve language tags on unchanged terms, including repeated spellings.
-  const { rows } = id ? await db.query<{ term: string; language: string | null }>(
-    'SELECT term, language FROM terms WHERE entry_id=$1 ORDER BY ordinal', [id]) : { rows: [] };
+  const rows = context ? [...context] : [];
+  if (!context && id) {
+    const current = await db.query<{ term: string; language: string | null }>(
+      'SELECT term, language FROM terms WHERE entry_id=$1 ORDER BY ordinal', [id]);
+    rows.push(...current.rows);
+  }
   return terms.map(term => {
     const index = rows.findIndex(row => row.term === term);
     return { term, language: index < 0 ? null : rows.splice(index, 1)[0].language };
   });
 }
 
-async function replaceTerms(db: PoolClient, id: string, terms: string[]) {
-  const languages = (await entryTerms(db, id, terms)).map(item => item.language);
+async function replaceTerms(db: PoolClient, id: string, terms: string[], context?: TermContext) {
+  const languages = (await entryTerms(db, id, terms, context)).map(item => item.language);
   await db.query('DELETE FROM terms WHERE entry_id=$1', [id]);
   await db.query(`INSERT INTO terms (entry_id, ordinal, term, language)
     SELECT $1, ordinal, term, language FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS t(term,language,ordinal)
@@ -61,7 +65,7 @@ export async function publish(sessions: SessionStore, actor: Actor, target: Targ
       return { draft, terms: validateEntry(draft.payload) };
     },
     async commit({ db, authority, prepared: { draft, terms } }) {
-      const result = await saveEntry(db, target, draft.payload, terms);
+      const result = await saveEntry(db, target, draft.payload, terms, draft.term_context);
       if (!target.eid && authority.mode === 'oidc' && draft.payload.sign) {
         await db.query(`INSERT INTO activity_events (entry_id, date, country, region)
           SELECT e.id, (e.created_at AT TIME ZONE 'UTC')::date, c.country, c.region
@@ -76,7 +80,7 @@ export async function publish(sessions: SessionStore, actor: Actor, target: Targ
 
 // The caller holds the Collection lock and has checked permission and revisions.
 export async function saveEntry(db: PoolClient, { cid, eid, owner }: Target,
-  payload: Omit<Fields, 'terms'>, terms: string[]) {
+  payload: Omit<Fields, 'terms'>, terms: string[], context?: TermContext) {
   const { sign, signtext, text, source, detail, attribution } = payload;
   // Imports and older forms omit the topic. Only an explicit empty string clears it.
   const values = [sign || null, signtext || null, text || null, source || null, detail || null,
@@ -89,7 +93,7 @@ export async function saveEntry(db: PoolClient, { cid, eid, owner }: Target,
     : await db.query(`INSERT INTO entries (sign, signtext, text, source, detail, attribution, created_by, updated_by, collection_id, topic)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,NULLIF($9, '')) RETURNING id, revision`, values);
   if (!result) throw new AdminError(409);
-  await replaceTerms(db, result.id, terms);
+  await replaceTerms(db, result.id, terms, context);
   return result;
 }
 

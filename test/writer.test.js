@@ -1685,3 +1685,40 @@ test('a failed reconciliation retries only the choices against the same revision
   assert.deepEqual((await owner.query('SELECT revision, base_revision FROM drafts')).rows, [{ revision: 1, base_revision: 1 }]);
   assert.deepEqual((await owner.query('SELECT revision, detail FROM entries')).rows, [{ revision: 2, detail: newerEdit.detail }]);
 });
+
+test('choosing draft terms preserves each original language through replacement, review and publish', async t => {
+  await owner.query("UPDATE collections SET registered_level=3 WHERE legacy_sgn=42; UPDATE terms SET term='Flor'");
+  const page = await browserPage(t);
+  const first = (await page.context().cookies(origin)).map(c => c.name + '=' + c.value).join('; ');
+  await saveBeforePublication(first, await signIn(), { ...privateEdit, terms: 'Flor\nFlor' });
+  await page.goto(origin + edit);
+  await page.getByRole('radio', { name: 'Keep draft Flor Flor' }).check();
+  await page.getByRole('radio', { name: /Keep published R520/ }).check();
+  await page.getByRole('radio', { name: /Keep published Published note/ }).check();
+  await page.getByRole('button', { name: 'Save and review draft' }).click();
+  await page.getByRole('button', { name: 'Preview' }).click();
+  const preview = page.getByRole('region', { name: 'Preview', exact: true });
+  assert.deepEqual(await preview.getByText('Flor', { exact: true }).evaluateAll(terms => terms.map(term => term.lang)), ['pt', 'en']);
+  await page.getByRole('button', { name: 'Publish', exact: true }).click();
+  assert.equal(page.url(), origin + entry);
+  assert.deepEqual((await owner.query('SELECT term, language FROM terms ORDER BY ordinal')).rows,
+    [{ term: 'Flor', language: 'pt' }, { term: 'Flor', language: 'en' }]);
+});
+
+test('published terms selected for review retain their tags if another publication intervenes', async () => {
+  await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+  const first = await signIn();
+  const second = await signIn();
+  const selected = { ...newerEdit, terms: 'Flor\nFlower' };
+  await saveBeforePublication(first, second, privateEdit, selected);
+  const choices = { ...await comparisonForm(first), 'keep-terms': 'published' };
+  assert.equal((await post(edit, first, choices)).status, 303);
+  assert.equal((await post(edit, second, { ...await form(edit, second), ...newerEdit, action: 'publish' })).status, 303);
+  const again = await comparisonForm(first);
+  delete again['keep-detail'];
+  delete again['keep-sign'];
+  assert.equal((await post(edit, first, again)).status, 303);
+  assert.equal((await post(edit, first, { ...await form(edit, first), ...selected, action: 'publish' })).status, 303);
+  assert.deepEqual((await owner.query('SELECT term, language FROM terms ORDER BY ordinal')).rows,
+    [{ term: 'Flor', language: 'pt' }, { term: 'Flower', language: 'en' }]);
+});

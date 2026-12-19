@@ -202,7 +202,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
             } else if (attempt === 'preview' || attempt === 'publish') terms = checkFields(copy.payload);
           }
           const stale = draft && draft.base_revision !== (entry?.revision ?? null);
-          const binding = !stale && await issueForm(db, target, csrf, entry?.revision ?? null, draft);
+          const binding = !stale && await issueForm(db, target, csrf, entry?.revision ?? null, draft, entry?.term_context);
           const payload = { ...(copy?.payload ?? draft?.payload ?? fields(entry ?? {})) };
           const copies = await recoveries(db, target);
           // As on publication, an omitted topic keeps the Entry topic. An empty one clears it.
@@ -217,7 +217,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           const changed = stale || copies.some(copy => copy.base_revision !== (entry?.revision ?? null));
           const saved = draft && !transfer && Object.entries(payload).every(
             ([key, value]) => value === (draft.payload[key as keyof Fields] ?? ''));
-          const meaning = terms && displayTerms(await entryTerms(db, eid, terms), locale);
+          const meaning = terms && displayTerms(await entryTerms(db, eid, terms, copy?.term_context ?? draft?.term_context), locale);
           const published = changed && entry && publishedFields(entry);
           return { item, draft, binding, payload, saved, meaning, base: entry?.revision, copies, stale, changed, published };
         },

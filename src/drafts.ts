@@ -9,7 +9,9 @@ export type Target = { owner: string; cid: string; eid: string | null };
 export const limits = { sign: 4096, signtext: 4096, terms: 4096, text: 8000, source: 2000, detail: 4000, attribution: 200 };
 export type Fields = Record<keyof typeof limits, string> & { topic?: string };
 export const editorFields = ['terms', 'topic', 'sign', 'signtext', 'text', 'detail', 'source', 'attribution'] as const;
-export type Draft = { id: string; revision: number; base_revision: number | null; payload: Fields };
+export type TermContext = { term: string; language: string | null }[] | null;
+type StoredFields = { payload: Fields; term_context: TermContext };
+export type Draft = StoredFields & { id: string; revision: number; base_revision: number | null };
 export type Binding = {
   id: string; owner_id: string; draft_id: string | null; draft_revision: number | null; base_revision: number | null;
 };
@@ -49,13 +51,17 @@ export function writerRole({ eid }: Target) {
 
 export async function prepareTarget(db: PoolClient, target: Target, binding?: Binding) {
   const { cid, eid, owner } = target;
-  type StoredEntry = Omit<Fields, 'terms'> & { created_by: string | null; revision: number; terms: string[] };
+  type StoredEntry = Omit<Fields, 'terms'> & { created_by: string | null; revision: number; terms: NonNullable<TermContext> };
   const { rows: [row] } = await db.query<StoredEntry>(`
     SELECT e.created_by, e.revision, e.topic, e.sign, e.signtext, e.text, e.source, e.detail, e.attribution,
-      ARRAY(SELECT term FROM terms WHERE entry_id=e.id ORDER BY ordinal) AS terms
+      ARRAY(SELECT json_build_object('term', term, 'language', language)
+        FROM terms WHERE entry_id=e.id ORDER BY ordinal) AS terms
     FROM entries e WHERE e.collection_id=$1 AND e.id=$2 AND deleted_at IS NULL FOR UPDATE
   `, [cid, eid]);
-  const entry = row && { ...row, terms: termLines(row.terms) };
+  const entry = row && {
+    ...row, terms: termLines(row.terms.map(item => item.term)),
+    term_context: row.terms.some(item => item.language) ? row.terms : null,
+  };
   if (eid && !entry) throw new AdminError(404);
   const { rows: [draft] } = await db.query<Draft>(`
     SELECT * FROM drafts WHERE owner_id=$1 AND collection_id=$2 AND entry_id IS NOT DISTINCT FROM $3 FOR UPDATE
@@ -66,13 +72,15 @@ export async function prepareTarget(db: PoolClient, target: Target, binding?: Bi
   return { draft, entry, copy };
 }
 
-export async function issueForm(db: PoolClient, { owner, cid, eid }: Target, csrf: string, base: number | null, draft?: Draft) {
+export async function issueForm(db: PoolClient, { owner, cid, eid }: Target, csrf: string,
+  base: number | null, draft?: Draft, publishedTerms?: TermContext) {
   const token = randomBytes(32).toString('base64url');
   await db.query('DELETE FROM draft_recoveries WHERE consumed_at IS NULL AND expires_at <= clock_timestamp()');
   await db.query(`INSERT INTO draft_recoveries
-    (binding_digest, owner_id, collection_id, entry_id, base_revision, draft_id, draft_revision)
-    VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-    [digest(csrf + ':' + token), owner, cid, eid, base, draft?.id, draft?.revision]);
+    (binding_digest, owner_id, collection_id, entry_id, base_revision, draft_id, draft_revision, term_context)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+    [digest(csrf + ':' + token), owner, cid, eid, base, draft?.id, draft?.revision,
+      JSON.stringify(draft?.term_context ?? publishedTerms ?? undefined)]);
   return token;
 }
 
@@ -95,8 +103,8 @@ function checkRevision(binding: Binding, draft?: Draft, entry?: { revision: numb
 }
 
 async function lockRecovery(db: PoolClient, { owner, cid, eid }: Target, id: string) {
-  const { rows: [copy] } = await db.query<Binding & { payload: Fields }>(`
-    SELECT id, owner_id, draft_id, draft_revision, base_revision, payload FROM draft_recoveries
+  const { rows: [copy] } = await db.query<Binding & StoredFields>(`
+    SELECT id, owner_id, draft_id, draft_revision, base_revision, payload, term_context FROM draft_recoveries
     WHERE id=$1 AND owner_id=$2 AND collection_id=$3 AND entry_id IS NOT DISTINCT FROM $4
       AND consumed_at IS NOT NULL FOR UPDATE
   `, [id, owner, cid, eid]);
@@ -113,24 +121,26 @@ export function saveDraft(sessions: SessionStore, actor: Actor, target: Target, 
       return copy;
     },
     async commit({ db, item, prepared: copy }) {
-      const saved = await storeDraft(db, target, copy.base_revision, copy.payload, copy.id);
+      const saved = await storeDraft(db, target, copy.base_revision, copy, copy.id);
       const token = autosaveCsrf && await issueForm(db, target, autosaveCsrf, saved.base_revision, saved);
       return { item, saved, token };
     },
   });
 }
 
-async function storeDraft(db: PoolClient, { owner, cid, eid }: Target, base: number | null, payload: Fields, recovery?: string) {
+async function storeDraft(db: PoolClient, { owner, cid, eid }: Target, base: number | null,
+  { payload, term_context }: StoredFields, recovery?: string) {
   if (recovery) {
     const removed = await db.query(`DELETE FROM draft_recoveries WHERE id=$1 AND owner_id=$2
       AND collection_id=$3 AND entry_id IS NOT DISTINCT FROM $4 AND consumed_at IS NOT NULL`, [recovery, owner, cid, eid]);
     if (!removed.rowCount) throw new AdminError(409);
   }
   const { rows: [saved] } = await db.query<Draft>(`
-    INSERT INTO drafts (owner_id, collection_id, entry_id, base_revision, payload) VALUES ($1,$2,$3,$4,$5)
+    INSERT INTO drafts (owner_id, collection_id, entry_id, base_revision, payload, term_context) VALUES ($1,$2,$3,$4,$5,$6)
     ON CONFLICT (owner_id, collection_id, entry_id) DO UPDATE SET
-      revision=drafts.revision+1, base_revision=excluded.base_revision, updated_at=clock_timestamp(), payload=excluded.payload
-    RETURNING *`, [owner, cid, eid, base, payload]);
+      revision=drafts.revision+1, base_revision=excluded.base_revision, updated_at=clock_timestamp(),
+      payload=excluded.payload, term_context=excluded.term_context
+    RETURNING *`, [owner, cid, eid, base, payload, JSON.stringify(term_context ?? undefined)]);
   return saved;
 }
 
@@ -158,7 +168,8 @@ export function checkComparison(form: Record<string, string>, draft?: Draft, ent
   return { draft, base: entry.revision };
 }
 
-function reconcile(form: Record<string, string>, draft: Draft, published: Required<Fields>) {
+function reconcile(form: Record<string, string>, draft: Draft, entry: Fields & { term_context: TermContext }) {
+  const published = publishedFields(entry);
   const allowed = new Set(['action', 'csrf', 'draft', 'revision', 'base', 'draftBase']);
   const payload = { ...published };
   for (const field of editorFields) {
@@ -171,7 +182,7 @@ function reconcile(form: Record<string, string>, draft: Draft, published: Requir
     else if (choice !== 'published') throw new AdminError(422);
   }
   if (Object.keys(form).some(key => !allowed.has(key))) throw new AdminError(422);
-  return payload;
+  return { payload, term_context: form['keep-terms'] === 'draft' ? draft.term_context : entry.term_context };
 }
 
 export function selectVersion(sessions: SessionStore, actor: Actor, target: Target, form: Record<string, string>) {
@@ -181,7 +192,7 @@ export function selectVersion(sessions: SessionStore, actor: Actor, target: Targ
       const { draft, entry } = await prepareTarget(db, target);
       if (form.action === 'reconcile') {
         const compared = checkComparison(form, draft, entry);
-        return { payload: reconcile(form, compared.draft, publishedFields(entry)), base: compared.base };
+        return { selected: reconcile(form, compared.draft, entry), base: compared.base };
       }
       checkVersion(form, draft, entry);
       if (form.action === 'discard' && !form.recovery) {
@@ -194,14 +205,14 @@ export function selectVersion(sessions: SessionStore, actor: Actor, target: Targ
       return { copy };
     },
     async commit({ db, prepared }) {
-      if (prepared.payload) {
-        await storeDraft(db, target, prepared.base, prepared.payload);
+      if (prepared.selected) {
+        await storeDraft(db, target, prepared.base, prepared.selected);
       } else if (prepared.draft) {
         await db.query('DELETE FROM drafts WHERE id=$1', [prepared.draft.id]);
       } else if (form.action === 'discard') {
         await db.query('DELETE FROM draft_recoveries WHERE id=$1', [prepared.copy.id]);
       } else {
-        await storeDraft(db, target, prepared.copy.base_revision, prepared.copy.payload, prepared.copy.id);
+        await storeDraft(db, target, prepared.copy.base_revision, prepared.copy, prepared.copy.id);
       }
     },
   });
