@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { orderedTerms } from './collections.js';
 import type { Pool, PoolClient } from 'pg';
 import { AdminError } from './administration.js';
 import { matchTermLanguages, parseTerms, termLines, type TaggedTerm } from './term-lines.js';
@@ -54,8 +55,7 @@ export async function prepareTarget(db: PoolClient, target: Target, binding?: Bi
   type StoredEntry = Omit<Fields, 'terms'> & { created_by: string | null; revision: number; terms: TaggedTerm[] };
   const { rows: [row] } = await db.query<StoredEntry>(`
     SELECT e.created_by, e.revision, e.topic, e.sign, e.signtext, e.text, e.source, e.detail, e.attribution,
-      ARRAY(SELECT json_build_object('term', term, 'language', language)
-        FROM terms WHERE entry_id=e.id ORDER BY ordinal) AS terms
+      ${orderedTerms('terms')} AS terms
     FROM entries e WHERE e.collection_id=$1 AND e.id=$2 AND deleted_at IS NULL FOR UPDATE
   `, [cid, eid]);
   const entry = row && {

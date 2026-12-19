@@ -409,13 +409,20 @@ the public views listed above.
 
 ```sql
 GRANT SELECT ON iswa_symbols, case_folds TO signpuddle;
-GRANT SELECT, INSERT (sign, signtext, text, source, detail, attribution, created_by, updated_by, collection_id),
-  UPDATE (sign, signtext, text, source, detail, attribution,
+GRANT SELECT, INSERT (sign, signtext, text, source, detail, attribution, topic, created_by, updated_by, collection_id),
+  UPDATE (sign, signtext, text, source, detail, attribution, topic,
   updated_by, updated_at, revision, deleted_at) ON entries TO signpuddle;
 GRANT INSERT ON entry_revisions TO signpuddle;
 GRANT SELECT, INSERT, DELETE ON terms TO signpuddle;
 GRANT SELECT, INSERT, UPDATE, DELETE ON drafts, draft_recoveries TO signpuddle;
 ```
+
+Split preserves the first published attribution as original credit. Later
+edits may change attribution and supply a separate public credit for that
+revision. Leave it blank to use the localized editor fallback. Readers
+with access can open **Revision history** for dates and changed fields.
+Migration 028 preserves attribution as original credit only at revision one.
+Earlier revisions without records stay unavailable.
 
 Choose **New Entry** at add level or **Edit Entry** at edit level.
 Enter FSW and one term per line. Preview leaves the saved draft alone.
@@ -446,7 +453,7 @@ installations, which cannot supply Site Grants.
 
 ## Web import
 
-Migrate through 015 and add these permissions to the authenticated role
+Migrate through 028 and add these permissions to the authenticated role
 used by the web service and worker, alongside the Entry and session grants.
 
 ```sql
@@ -569,7 +576,7 @@ ranges. No private SignMaker feed is published.
 
 ## Offline legacy migration
 
-Build the release, migrate through 016 and grant the web role SELECT on
+Build the release, migrate through 028 and grant the web role SELECT on
 `legacy_ui`. Provision a separate database login `signpuddle_import` with
 CONNECT and apply `db/import-grants.sql` as owner. Run from the release root
 on Node 22.13+ or newer LTS with FFmpeg and util-linux. Load the operator
@@ -738,7 +745,7 @@ end-to-end staging proof for all three claim paths under ticket 24.
 
 ## Legacy bookmarks on signbank.org
 
-Apply migration 017, rerun `db/import-grants.sql` and grant the web role
+Migrate through 028, rerun `db/import-grants.sql` and grant the web role
 `SELECT ON legacy_entry_keys`. Replay the complete snapshot with `--apply`
 and reconcile it before enabling redirects. The importer reserves source
 numbers even for quarantined rows so bare Entry links stay unambiguous.

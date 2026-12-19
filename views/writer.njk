@@ -38,13 +38,15 @@
 {% endmacro %}
 {% set fieldNames = {text: t.description, detail: t.notes} %}
 
-{% macro comparison(values) %}
+{% macro comparison(values, includeCredit) %}
   <dl>
     {% for field in editorFields %}
     <dt>{{ fieldNames[field] or t[field] }}</dt>
     <dd data-field="{{ field }}" dir="{{ 'ltr' if field in ['sign', 'signtext'] else 'auto' }}">{{ values[field] or '' }}</dd>
     {% endfor %}
-    {% if values.editCredit %}<dt>{{ t.editCredit }}</dt><dd data-field="editCredit" dir="auto">{{ values.editCredit }}</dd>{% endif %}
+    {% if includeCredit %}
+    <dt>{{ t.editCredit }}</dt><dd data-field="editCredit" dir="auto">{{ values.editCredit or '' }}</dd>
+    {% endif %}
   </dl>
 {% endmacro %}
 {% block content %}
@@ -102,12 +104,12 @@
     {% endif %}
     <article id="saved-copy"{% if not draft %} hidden{% endif %}>
       <h3>{{ t.draftRevision }} <span data-revision>{{ draft.revision or '' }}</span></h3>
-      {{ comparison(draft.payload) }}
+      {{ comparison(draft.payload, eid) }}
     </article>
     {% for copy in copies %}
     <article>
       <h3>{{ t.recovered }} · <time datetime="{{ copy.consumed_at.toISOString() }}">{{ timestamp(copy.consumed_at) }}</time></h3>
-      {{ comparison(copy.payload) }}
+      {{ comparison(copy.payload, eid) }}
       <form data-version method="post" action="{{ path }}">
         {{ version(copy.id) }}
         <button name="action" value="restore">{{ t.restore }}</button>

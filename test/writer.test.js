@@ -287,6 +287,42 @@ for (const javaScriptEnabled of [false, true]) {
   });
 }
 
+test('a blank first attribution keeps the localized fallback after an edit', async () => {
+  await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+  const cookie = await signIn();
+  const created = await post(create, cookie, {
+    ...await form(create, cookie), action: 'publish', sign, attribution: ' \n\u00a0 ',
+  });
+  assert.equal(created.status, 303);
+  const path = location(created);
+  const change = path + '/edit';
+  assert.equal((await post(change, cookie, {
+    ...await form(change, cookie), action: 'publish', sign, attribution: 'Later attribution',
+  })).status, 303);
+  const html = await (await get(path.replace('/en/', '/pt-BR/'))).text();
+  assert.match(html, /Autoria · .*Later attribution/);
+  assert.match(html, /Crédito original · .*Autoria desconhecida/);
+});
+
+test('clearing only the public edit credit stays unsaved until explicitly saved', async t => {
+  await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+  const page = await browserPage(t);
+  await page.goto(origin + edit);
+  const credit = page.getByLabel('Public credit for this edit');
+  const submit = name => page.getByRole('button', { name, exact: true }).click();
+  await credit.fill('Previous credit');
+  await submit('Save draft');
+  assert.equal(await credit.inputValue(), 'Previous credit');
+  await credit.fill('');
+  await submit('Preview');
+  assert.equal(await page.getByRole('status').innerText(), 'Unsaved changes');
+  assert.equal(await credit.inputValue(), '');
+  await submit('Publish');
+  const html = await (await get(entry)).text();
+  assert.match(html, /Unknown editor/);
+  assert.doesNotMatch(html, /Previous credit/);
+});
+
 test('a writer publishes a topic visible on the Entry', async () => {
   const cookie = await signIn();
   const result = await post(create, cookie, {
@@ -311,7 +347,7 @@ test('only an explicit current edit can replace or clear a topic', async () => {
   });
   const topic = '森'.repeat(100);
   assert.equal((await submit({ topic })).status, 303);
-  assert.equal((await submit({ topic: 'Earlier' }, stale)).status, 409);
+  assert.equal((await submit({ topic: 'Stale topic' }, stale)).status, 409);
   assert.ok((await (await get(entry)).text()).includes(topic));
   assert.equal((await submit({ text: 'New notes' })).status, 303);
   for (const bad of [topic + 'x', 'Two\nlines', 'Bad\0topic']) {
@@ -320,7 +356,7 @@ test('only an explicit current edit can replace or clear a topic', async () => {
   const visible = await (await get(entry)).text();
   assert.ok(visible.includes(topic));
   assert.match(visible, /New notes/);
-  assert.doesNotMatch(visible, /Earlier/);
+  assert.doesNotMatch(visible, /Stale topic/);
   assert.equal((await submit({ topic: '  ' })).status, 303);
   assert.ok(!(await (await get(entry)).text()).includes(topic));
 });
@@ -658,7 +694,7 @@ test('recovery forms follow autosaves and the reconciled draft remains editable 
   await page.goto(origin + edit);
   const binding = await page.locator('[name=binding]').inputValue();
   const csrf = await page.locator('#editor [name=csrf]').inputValue();
-  assert.equal((await post(edit, '', { binding, csrf, sign, action: 'save', text: 'recovered work' })).status, 401);
+  assert.equal((await post(edit, '', { binding, csrf, sign, action: 'save', text: 'recovered work', editCredit: 'Recovered credit' })).status, 401);
   await page.reload();
   const gate = Promise.withResolvers();
   await page.route('**/edit', async route => {
@@ -667,6 +703,8 @@ test('recovery forms follow autosaves and the reconciled draft remains editable 
   });
   const restore = page.getByRole('button', { name: 'Use this version' });
   const compare = page.getByRole('region', { name: 'Compare drafts' });
+  const credit = page.getByLabel('Public credit for this edit');
+  await credit.fill('Autosaved credit');
   await page.locator('[name=text]').fill('different work');
   await page.getByText('Saving…', { exact: true }).waitFor();
   try {
@@ -677,6 +715,8 @@ test('recovery forms follow autosaves and the reconciled draft remains editable 
   await page.getByText('Draft saved', { exact: true }).waitFor();
   assert.ok(await compare.getByText('Draft revision 1').isVisible());
   assert.ok(await compare.getByText('different work').isVisible());
+  assert.ok(await compare.getByText('Autosaved credit').isVisible());
+  assert.ok(await compare.getByText('Recovered credit').isVisible());
   await compare.getByLabel('Confirm discard').check();
   await page.getByLabel('Notes').fill('Latest <private> note');
   assert.ok(await compare.getByRole('button', { name: 'Discard this version' }).isDisabled());
@@ -695,6 +735,8 @@ test('recovery forms follow autosaves and the reconciled draft remains editable 
   for (const radio of await page.getByRole('radio', { name: /^Keep draft/ }).all()) await radio.check();
   await page.getByRole('button', { name: 'Save and review draft' }).click();
   assert.equal(await page.locator('[name=text]').inputValue(), 'recovered work');
+  assert.equal(await credit.inputValue(), 'Recovered credit');
+  assert.doesNotMatch(await (await get(entry)).text(), /Recovered credit|Autosaved credit/);
   await page.locator('[name=text]').fill('combined work');
   assert.match(await page.getByRole('status').innerText(), /Unsaved/);
   await page.getByRole('button', { name: 'Save draft' }).click();

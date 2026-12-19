@@ -112,9 +112,9 @@ export function termLanguage(value: unknown) {
   }
 }
 
-export function orderedTerms(order = 'ordinal') {
+export function orderedTerms(source: 'tagged' | 'terms', order = 'ordinal') {
   return `ARRAY(SELECT json_build_object('term', term, 'language', language)
-    FROM tagged WHERE entry_id=e.id ORDER BY ${order})`;
+    FROM ${source} WHERE entry_id=e.id ORDER BY ${order})`;
 }
 
 export async function termChoices(client: PoolClient, id: string, locale: string, spoken?: string, actor?: string) {
@@ -181,7 +181,7 @@ export async function findCollection(db: Pool, id: string, { page, selection, to
           SELECT id, name, kind, language FROM visible ORDER BY kind, language, name, id
         ) choice) AS choices,
         ARRAY(SELECT json_build_object('id', e.id, 'sign', sign, 'signtext', signtext,
-          'terms', ${orderedTerms(termOrder)})
+          'terms', ${orderedTerms('tagged', termOrder)})
           FROM matches e ORDER BY ${cardOrder} LIMIT $3 OFFSET $4) AS entries
       FROM visible c WHERE c.id=$2
     `, values);

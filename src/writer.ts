@@ -111,7 +111,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           autosave = body.action === 'autosave';
           if (!autosave && body.action !== 'language' && !writerActions.includes(body.action)) return fail(422);
           const payload = fields(body);
-          if (eid && body.editCredit) {
+          if (eid && body.editCredit !== undefined) {
             if (body.editCredit.length > limits.attribution || body.editCredit.includes('\0')) return fail(422);
             payload.editCredit = body.editCredit;
           }

@@ -1,3 +1,4 @@
+import { orderedTerms } from './collections.js';
 import type { PoolClient } from 'pg';
 import { isDeepStrictEqual } from 'node:util';
 import { editorFields } from './drafts.js';
@@ -12,8 +13,7 @@ type Revision = { id: string; revision: number };
 export async function publishedContent(db: PoolClient, id: string) {
   const { rows: [content] } = await db.query<Content>(`
     SELECT sign, signtext, topic, text, source, detail, attribution,
-      ARRAY(SELECT json_build_object('term', term, 'language', language)
-        FROM terms WHERE entry_id=e.id ORDER BY ordinal) AS terms
+      ${orderedTerms('terms')} AS terms
     FROM entries e WHERE id=$1`, [id]);
   return content;
 }

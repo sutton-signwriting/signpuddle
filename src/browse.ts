@@ -17,7 +17,7 @@ import {
 import { prepareReader, type Challenge } from './auth.js';
 import { AuthorizationRequired, SessionEnded, type SessionStore } from './session-store.js';
 import { render, renderDisplay, renderEntryImage } from './render.js';
-import { displayTerms, findEntry, notation, preview } from './entries.js';
+import { displayTerms, entryWriting, findEntry, notation, preview } from './entries.js';
 import { fields, termLanguage, sorts, collectionInfo, findCollection, listCollections } from './collections.js';
 import { Router, urlencoded, type RequestHandler } from 'express';
 import type { Pool } from 'pg';
@@ -208,7 +208,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       if (cid && pageTool) {
         const { tool, entryParam } = pageTool;
         const item = await collectionInfo(db, cid, principal?.id);
-        const source = item && typeof entryParam === 'string' ? await findEntry(db, cid, entryParam, principal?.id) : undefined;
+        const source = item && typeof entryParam === 'string' ? await entryWriting(db, cid, entryParam, principal?.id) : undefined;
         if (entryParam !== undefined && !source) {
           return missing(t.noEntry);
         }
@@ -486,7 +486,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     }
     const image = await renderEntryImage(field, format, async () => {
       const principal = await sessions?.use(req, 'background');
-      return (await findEntry(db, cid, eid, principal?.id))?.[field];
+      return (await entryWriting(db, cid, eid, principal?.id))?.[field];
     });
     if (image === undefined) return res.status(404).type('text').send(t.noEntry);
     if (!image) return res.status(503).type('text').send(t.noImage);

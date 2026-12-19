@@ -40,12 +40,20 @@ export async function entryReference(db: Pool, { cid, eid }: { cid: string; eid:
   return entry?.reference;
 }
 
+// Image and tool requests need only the writing. Keep the revision list on Split.
+export async function entryWriting(db: Pool, cid: string, eid: string, actor?: string) {
+  if (!isUuid(cid) || !isUuid(eid)) return;
+  const { rows } = await db.query<Pick<Entry, 'id' | 'sign' | 'signtext'>>(
+    `${readScope(actor)} SELECT id, sign, signtext FROM readable WHERE collection_id=$2 AND id=$3`, [actor, cid, eid]);
+  return rows[0];
+}
+
 export async function findEntry(db: Pool, cid: string, eid: string, actor?: string) {
   if (!isUuid(cid) || !isUuid(eid)) return;
   const { rows } = await db.query<Entry>(
     `${entryScope(actor)} SELECT e.id, e.topic, e.sign, e.signtext, e.text, e.source, e.detail,
       e.attribution, e.original_credit, e.revision, e.history, e.created_at, e.updated_at, v.level, v.language, v.name AS collection_name,
-      ${orderedTerms()} AS terms
+      ${orderedTerms('tagged')} AS terms
       FROM readable e JOIN visible v ON v.id=e.collection_id WHERE e.collection_id=$2 AND e.id=$3`, [actor, cid, eid]);
   return rows[0];
 }
