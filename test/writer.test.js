@@ -452,7 +452,7 @@ test('a site-restricted edit requires both fresh matching authority and current 
   login.onUserInfo = () => owner.query("UPDATE collections SET region='BR-RJ' WHERE legacy_sgn=42");
   assert.equal((await submit('moved')).status, 409);
   await owner.query("UPDATE collections SET region='BR-SP' WHERE legacy_sgn=42");
-  login.onUserInfo = () => owner.query('UPDATE collections SET registered_level=1 WHERE legacy_sgn=42');
+  login.onUserInfo = () => owner.query('UPDATE collections SET registered_level=1, policy_revision=policy_revision+1 WHERE legacy_sgn=42');
   assert.equal((await submit('demoted')).status, 403);
   assert.match(await (await get(entry)).text(), /A sample passage/);
   assert.equal((await get(edit, cookie)).status, 403);
@@ -1208,6 +1208,8 @@ test('two writers publish one revision at a time with current search, credit and
   for (const value of ['Editorial note', 'Field guide', 'Studio', 'An evergreen', 'Wood']) assert.ok(split.includes(value));
   assert.doesNotMatch(split, /Cedar|Spruce|private draft|Another draft/);
   assert.ok(await found('q=pine'));
+  assert.match(await readPage(collection + '?list=mine', first), /Pine/);
+  assert.match(await readPage(collection + '?list=mine', second), /None of your Entries/);
   assert.ok(await found('type=query&q=QS10011490x490V0'));
   assert.ok(!await found('q=cedar'));
   assert.ok(!await found('q=spruce'));
@@ -1215,10 +1217,10 @@ test('two writers publish one revision at a time with current search, credit and
   assert.match(await (await get(target, first)).text(), /Original private draft/);
   assert.doesNotMatch(await (await get(target, second)).text(), /Original private draft|Spruce/);
   assert.deepEqual((await owner.query(`
-    SELECT creator.subject AS author, editor.subject AS editor, e.revision, c.content_revision
+    SELECT creator.subject AS author, editor.subject AS editor, e.owner_id=e.created_by AS retained, e.revision, c.content_revision
     FROM entries e JOIN principals creator ON creator.id=e.created_by
       JOIN principals editor ON editor.id=e.updated_by JOIN collections c ON c.id=e.collection_id
-    WHERE e.id=$1`, [id])).rows, [{ author, editor, revision: 2, content_revision: 3 }]);
+    WHERE e.id=$1`, [id])).rows, [{ author, editor, retained: true, revision: 2, content_revision: 3 }]);
   assert.deepEqual((await owner.query(`
     SELECT action, revision, subject, new_policy->>'entry_id' AS id
     FROM audit_events JOIN principals ON actor_id=principals.id ORDER BY revision`)).rows, [
@@ -2394,6 +2396,12 @@ test('adding punctuation reveals the new token at the end of a long passage', as
   assert.equal(await field.inputValue(), long + ' S38700463x496');
 });
 
+async function readPage(path, cookie) {
+  const response = await get(path, cookie);
+  assert.equal(response.status, 200);
+  return response.text();
+}
+
 test('Mine filters before counting, paging, ranking and matching SignWriting', async () => {
   const cookie = await signIn();
   await owner.query(`UPDATE collections SET registered_level=1 WHERE legacy_sgn=42;
@@ -2405,12 +2413,8 @@ test('Mine filters before counting, paging, ranking and matching SignWriting', a
     )
     INSERT INTO terms (entry_id, ordinal, term) SELECT id, 1, text FROM plants`);
   const mine = collection + '?list=mine';
-  assert.doesNotMatch(await (await get(collection)).text(), /list=mine/);
-  const read = async path => {
-    const response = await get(path, cookie);
-    assert.equal(response.status, 200);
-    return response.text();
-  };
+  assert.doesNotMatch(await readPage(collection), /list=mine/);
+  const read = path => readPage(path, cookie);
   for (const path of [mine, collection + '/search?q=Tree&mode=prefix&list=mine',
     collection + '/search?type=symbol&q=100&list=mine']) {
     const sorted = path + '&topic=Trees&sort=asc';
@@ -2423,7 +2427,7 @@ test('Mine filters before counting, paging, ranking and matching SignWriting', a
     assert.doesNotMatch(last, /Tree 13|Tree 15/);
   }
   const report = await read(collection + '/search?type=symbol&q=100&list=mine&frequency=base&returnPage=1');
-  assert.match(report, /S100<\/a>.*<td>13<\/td><td>13<\/td>/);
+  assert.match(report.replace(/<[^>]*>/g, ' '), /S100\s+13\s+13\b/);
   assert.equal((await get(mine + '&list=saved', cookie)).status, 422);
 });
 
@@ -2442,22 +2446,35 @@ test('View follows current ownership despite forged attribution, creator, last e
   const mine = collection + '?list=mine';
   await owner.query('UPDATE collections SET registered_level=1 WHERE legacy_sgn=42');
   assert.match(await (await get(mine, first)).text(), /Elm/);
-  assert.doesNotMatch(await (await get(mine, second)).text(), /Elm/);
-  assert.doesNotMatch(await (await get(path, second)).text(), /Edit Entry/);
+  assert.match(await readPage(mine, second), /None of your Entries/);
+  const split = await readPage(path, second);
+  assert.match(split, /Elm/);
+  assert.doesNotMatch(split, /Edit Entry/);
   for (const [url, cookie] of [[target, second], [edit, first], [create, first], [path + '/delete', first]]) {
     const denied = await get(url, cookie);
     assert.equal(denied.status, 403);
     assert.doesNotMatch(await denied.text(), new RegExp('Elm|Flower|' + secondSubject));
   }
   const data = { ...await form(target, first), action: 'save', sign, text: 'First secret', attribution: firstSubject };
+  const misplaced = target.replace(collection, collection.replace(/1$/, '2'));
+  assert.equal((await get(misplaced, first)).status, 404);
+  assert.equal((await post(misplaced, first, data)).status, 403);
   assert.equal((await post(edit, first, data)).status, 403);
   assert.equal((await post(target, first, data)).status, 303);
+  serve(alternate);
+  const unrelated = await signIn(firstSubject, alternate);
+  assert.match(await readPage(mine, unrelated), /None of your Entries/);
+  assert.match(await readPage('/en/drafts', unrelated), /You have no drafts available/);
+  const denied = await get(target, unrelated);
+  assert.equal(denied.status, 403);
+  assert.doesNotMatch(await denied.text(), /First secret/);
+  serve(provider);
   await owner.query('UPDATE entries SET owner_id=$1 WHERE created_by IS NOT NULL', [other.id]);
-  assert.doesNotMatch(await (await get(mine, first)).text(), /Elm/);
+  assert.match(await readPage(mine, first), /None of your Entries/);
   assert.match(await (await get(mine, second)).text(), /Elm/);
-  assert.doesNotMatch(await (await get('/en/drafts', first)).text(), /Jardim/);
+  assert.match(await readPage('/en/drafts', first), /You have no drafts available/);
   assert.equal((await get(target, first)).status, 403);
-  assert.doesNotMatch(await (await get(target, second)).text(), /First secret/);
+  assert.doesNotMatch(await readPage(target, second), /First secret/);
   const { rows: [draft] } = await owner.query('SELECT id, revision, base_revision FROM drafts');
   const controls = await form(target, second);
   assert.equal((await post(target, second, {
@@ -2489,7 +2506,7 @@ test('private View revocation hides Mine and drafts and blocks a bound owner edi
     assert.equal(response.status, 404);
     assert.doesNotMatch(await response.text(), /Jardim|Flower|Unfinished|Revoked/);
   }
-  assert.doesNotMatch(await (await get('/en/drafts', cookie)).text(), /Jardim/);
+  assert.match(await readPage('/en/drafts', cookie), /You have no drafts available/);
   assert.deepEqual((await owner.query("SELECT revision, payload->>'text' AS text FROM drafts")).rows,
     [{ revision: 1, text: 'Unfinished' }]);
   assert.equal((await owner.query('SELECT revision FROM entries')).rows[0].revision, 1);
@@ -2505,10 +2522,14 @@ test('an Entry Owner with View needs a fresh matching Edit Site Grant to publish
   for (const grants of [[], [{ ...appointment, role: 'add' }], [{ ...appointment, region: 'BR-RJ' }]]) {
     provider.response.profile.site_grants = grants;
     assert.equal((await submit('Private draft')).status, 403);
-    assert.doesNotMatch(await (await get(entry)).text(), /Private draft/);
+    assert.doesNotMatch(await readPage(entry), /Private draft/);
     assert.match(await (await get(edit, cookie)).text(), /Private draft/);
   }
   provider.response.profile.site_grants = [appointment];
+  provider.response.onUserInfo = () => owner.query('UPDATE collections SET policy_revision=policy_revision+1 WHERE legacy_sgn=42');
+  assert.equal((await submit('Stale policy')).status, 409);
+  assert.match(await readPage(edit, cookie), /Stale policy/);
+  delete provider.response.onUserInfo;
   assert.equal(location(await submit('Approved')), entry);
   assert.match(await (await get(entry)).text(), /Approved/);
   assert.deepEqual((await owner.query('SELECT revision FROM entry_revisions')).rows, [{ revision: 2 }]);
@@ -2538,8 +2559,8 @@ for (const action of ['autosave', 'publish']) {
     const denied = await pending;
     assert.equal(denied.status, 403);
     assert.doesNotMatch(await denied.text(), /Waiting draft|Flower/);
-    assert.doesNotMatch(await (await get('/en/drafts', cookie)).text(), /Jardim/);
-    assert.doesNotMatch(await (await get(collection + '?list=mine', cookie)).text(), /Flower/);
+    assert.match(await readPage('/en/drafts', cookie), /You have no drafts available/);
+    assert.match(await readPage(collection + '?list=mine', cookie), /None of your Entries/);
     assert.deepEqual((await owner.query('SELECT revision, text FROM entries')).rows, [{ revision: 1, text: 'A sample passage' }]);
     assert.deepEqual((await owner.query("SELECT revision, payload->>'text' AS text FROM drafts")).rows,
       action === 'publish' ? [{ revision: 1, text: 'Waiting draft' }] : []);

@@ -49,7 +49,13 @@ async function lockCollection(db: PoolClient, actor: string, cid: string, role: 
   // Reload grants in a new statement after waiting behind another administrator.
   const item = await loadPolicy(db, cid, actor);
   if (!item) throw new AdminError(404);
-  if (role !== 'recover') {
+  if (role === 'writer-edit') {
+    requireLevel(item, levels.view);
+    if (!target?.eid || target.mid) throw new AdminError(404);
+    // A demoted editor who no longer owns this Entry is forbidden even if
+    // the same change advanced the policy revision.
+    await lockWriterEntry(db, item, target);
+  } else if (role !== 'recover') {
     // A viewer can distinguish a missing Entry or attachment from a forbidden change.
     if (target?.eid && item.level >= levels.view) {
       // Entry changes also lock the Collection for update. Its shared lock keeps
@@ -61,7 +67,7 @@ async function lockCollection(db: PoolClient, actor: string, cid: string, role: 
       const found = await db.query(`SELECT FROM active_entries e WHERE collection_id=$1 AND e.id=$2 ${attachment}`, params);
       if (!found.rowCount) throw new AdminError(404);
     }
-    requireLevel(item, role === 'writer-edit' ? levels.view : levels[role]);
+    requireLevel(item, levels[role]);
   }
   return item;
 }
@@ -89,7 +95,6 @@ export function preflightCollection<T>(sessions: SessionStore, actor: Actor, tar
       if (hasDrift(previous, item)) throw new AdminError(409);
       requireSiteGrant(item, authority, role);
     }
-    if (role === 'writer-edit') await lockWriterEntry(db, item, target);
     return { item, prepared: await prepare(db, target) };
   });
 }
@@ -125,7 +130,6 @@ export async function writeCollection<T, P>(sessions: SessionStore, actor: Actor
     if (check !== 'ordinary' && role !== 'recover' && !('validationRetry' in write)) {
       requireSiteGrant(item, authority, role);
     }
-    if (role === 'writer-edit') await lockWriterEntry(db, item, target);
     if (!write.prepare) {
       await recheck();
       return write.commit(ctx);

@@ -529,7 +529,9 @@ test('expired previews lose their approval controls and cannot be replayed', asy
 
 test('a CSV update keeps the Entry identity and replaces its terms and search projections', async () => {
   const eid = '10000000-0000-4000-8000-000000000001';
-  await owner.query("UPDATE entries SET topic='Garden plants' WHERE id=$1", [eid]);
+  const { rows: [author] } = await owner.query(`INSERT INTO principals(issuer, subject)
+    VALUES ('https://author.invalid', 'author') RETURNING id`);
+  await owner.query("UPDATE entries SET topic='Garden plants', owner_id=$2 WHERE id=$1", [eid, author.id]);
   const csv = 'version,encoding,id,legacy_sid,sign,signtext,terms,text,source,detail,attribution,created_at,updated_at,media\n' +
     `1,FSW,${eid},23,R520x520S10011490x490,,"[""Lily"",""Lírio""]","line 1\nline 2",,,,,,[]\n`;
   const job = (await upload(csv, { format: 'csv', mode: 'update' })).headers.get('location');
@@ -540,6 +542,7 @@ test('a CSV update keeps the Entry identity and replaces its terms and search pr
   assert.match(await page(job), /Import complete/);
   const entry = await page(collection + '/entries/' + eid);
   assert.match(entry, /Garden plants/);
+  assert.equal((await owner.query('SELECT owner_id FROM entries WHERE id=$1', [eid])).rows[0].owner_id, author.id);
   assert.match(entry, /Original credit.*Demo author/s);
   assert.deepEqual(entry.match(/Revision [0-9]+/g), ['Revision 2']);
   assert.match(entry, /Revision 2.*Imported.*Terms · Sign · Passage · Description · Notes · Source · Attribution/s);

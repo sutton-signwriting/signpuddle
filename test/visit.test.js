@@ -103,7 +103,14 @@ test('Saved precedes paging, search ranking, sign matching and frequency counts'
     removeForm: (path, target) => bookmark(path, cookie, target),
     get: path => get(path, cookie),
   });
-  for (const query of ['?list=mine', '?list=saved&list=saved', '/search?q=Rose&list=other']) {
+  const mine = collection.replace('/en/', '/pt-BR/') + '?list=mine';
+  const anonymous = await get(mine, cookie);
+  assert.equal(anonymous.status, 422);
+  const feedback = await anonymous.text();
+  assert.match(feedback, /Entre para ver suas entradas/);
+  assert.ok(feedback.includes('/auth/sign-in?returnTo=' + encodeURIComponent(mine)));
+  assert.doesNotMatch(feedback, /Flower|Rose 001/);
+  for (const query of ['?list=saved&list=saved', '/search?q=Rose&list=other']) {
     assert.equal((await get(collection + query, cookie)).status, 422);
   }
 });

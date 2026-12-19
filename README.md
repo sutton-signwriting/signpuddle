@@ -57,8 +57,9 @@ the visit separate from the account.
 Signed-in readers can use **Save to account** on an Entry or preview.
 **Saved** follows the account across sessions and devices. Only readable
 Entries appear. Removing an account save leaves visit bookmarks unchanged.
-For an existing OIDC or local installation, apply migration 023 and grant
-the web role SELECT, INSERT and DELETE on `saved_entries` before restarting.
+Use `list=mine` to filter by current Entry ownership. For OIDC and local
+installations, migrate through 029 and grant the web role SELECT on
+`active_entry_owners` and SELECT, INSERT and DELETE on `saved_entries`.
 
 Search a Collection at `/:locale/collections/:cid/search` with `q` and an
 optional `page` starting at 1. Each page contains up to 12 distinct Entries.
@@ -135,7 +136,7 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 026 and grant the web role the following additional permissions.
+migrations through 029 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
@@ -148,7 +149,8 @@ GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, first_activity, refresh_cip
 GRANT SELECT, INSERT, UPDATE (closing_at, grant_cache) ON partner_session_status TO signpuddle;
 GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON partner_ended_sessions TO signpuddle;
 GRANT SELECT, INSERT, DELETE ON saved_entries TO signpuddle;
-GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, active_terms, active_signs, active_symbols TO signpuddle;
+GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, active_terms,
+  active_signs, active_symbols, active_entry_owners TO signpuddle;
 GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region,
   public_level, registered_level, policy_revision, archived_at) ON collections TO signpuddle;
 GRANT INSERT, UPDATE, DELETE ON collection_grants TO signpuddle;
@@ -334,7 +336,7 @@ for the web service and the account CLI. Nexus always requires OIDC.
 An unconfigured development server still supports anonymous browsing.
 A Login outage never switches authentication modes.
 
-Build and migrate through 023. Migration 007 generates a permanent issuer
+Build and migrate through 029. Migration 007 generates a permanent issuer
 for this database. Preserve it on restore and initialize a fresh database
 for each independent installation. In addition to the public views in
 Local development, grant the following permissions to the web role
@@ -344,7 +346,8 @@ outside the service environment.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON saved_entries TO signpuddle;
-GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, active_terms, active_signs, active_symbols TO signpuddle;
+GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, active_terms,
+  active_signs, active_symbols, active_entry_owners TO signpuddle;
 GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region,
   public_level, registered_level, policy_revision, archived_at) ON collections TO signpuddle;
 GRANT INSERT, UPDATE, DELETE ON collection_grants TO signpuddle;
@@ -403,13 +406,13 @@ no account sync, legacy claim binding or Activity Telemetry.
 
 ## Writing Entries
 
-For either authentication mode migrate through 028 and grant the web role
+For either authentication mode migrate through 029 and grant the web role
 these additional permissions. Anonymous-only installations still need just
 the public views listed above.
 
 ```sql
 GRANT SELECT ON iswa_symbols, case_folds TO signpuddle;
-GRANT SELECT, INSERT (sign, signtext, text, source, detail, attribution, topic, created_by, updated_by, collection_id),
+GRANT SELECT, INSERT (sign, signtext, text, source, detail, attribution, topic, created_by, updated_by, collection_id, owner_id),
   UPDATE (sign, signtext, text, source, detail, attribution, topic,
   updated_by, updated_at, revision, deleted_at) ON entries TO signpuddle;
 GRANT INSERT ON entry_revisions TO signpuddle;
@@ -424,7 +427,17 @@ with access can open **Revision history** for dates and changed fields.
 Migration 028 preserves attribution as original credit only at revision one.
 Earlier revisions without records stay unavailable.
 
-Choose **New Entry** at add level or **Edit Entry** at edit level.
+Choose **New Entry** with Add. The writer becomes the initial Entry Owner.
+Use **Mine** to find Entries you currently own in a Collection or search.
+With View you can choose **Edit Entry** on your own work. Editing other
+Entries still requires Edit. Ownership gives no extra access to private
+Collections, attachments or deletion.
+
+Migration 029 sets ownership on older Entries only when the creator matches
+the interactive creation audit for that Entry and Collection. An import
+approver or a name in the attribution field cannot establish ownership.
+Web imports leave new Entries unowned and preserve ownership on updates.
+
 Enter FSW and one term per line. Preview leaves the saved draft alone.
 **Save draft** accepts unfinished work. With JavaScript the same form
 autosaves after a pause. **Cancel** leaves saved work in **My drafts**.
@@ -444,16 +457,16 @@ selecting **Publish**. Migration 027 keeps the original language tags for
 each spelling in new edits. Older drafts can recover only the tags still
 available on the Entry.
 
-Ordinary publication requires the Collection level. For OIDC Collections
-that additionally require a Site Grant, the schema owner can set
+For OIDC Collections that also require a Site Grant, the schema owner can set
 `collections.require_site_grant` to true and increment `policy_revision`
 in the same update. This checks fresh UserInfo for the exact add, edit or
-manage role covering the stored location. Leave the flag false on local
+manage role covering the stored location. Publishing an owner edit requires
+the same fresh Edit Site Grant as any other edit. Leave the flag false on local
 installations, which cannot supply Site Grants.
 
 ## Web import
 
-Migrate through 028 and add these permissions to the authenticated role
+Migrate through 029 and add these permissions to the authenticated role
 used by the web service and worker, alongside the Entry and session grants.
 
 ```sql
@@ -513,7 +526,7 @@ beyond the initial lease and session closure after renewal on synthetic data.
 
 ## Collection exports
 
-Migrate through 028. Every authenticated writer needs the queue grants
+Migrate through 029. Every authenticated writer needs the queue grants
 because the Collection trigger runs inside the writing transaction.
 Apply the [offline grants](db/import-grants.sql) to the migration role.
 For the authenticated web and worker role, also apply the Web import,
@@ -576,7 +589,7 @@ ranges. No private SignMaker feed is published.
 
 ## Offline legacy migration
 
-Build the release, migrate through 028 and grant the web role SELECT on
+Build the release, migrate through 029 and grant the web role SELECT on
 `legacy_ui`. Provision a separate database login `signpuddle_import` with
 CONNECT and apply `db/import-grants.sql` as owner. Run from the release root
 on Node 22.13+ or newer LTS with FFmpeg and util-linux. Load the operator
@@ -745,7 +758,7 @@ end-to-end staging proof for all three claim paths under ticket 24.
 
 ## Legacy bookmarks on signbank.org
 
-Migrate through 028, rerun `db/import-grants.sql` and grant the web role
+Migrate through 029, rerun `db/import-grants.sql` and grant the web role
 `SELECT ON legacy_entry_keys`. Replay the complete snapshot with `--apply`
 and reconcile it before enabling redirects. The importer reserves source
 numbers even for quarantined rows so bare Entry links stay unambiguous.
