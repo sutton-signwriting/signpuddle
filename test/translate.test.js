@@ -188,14 +188,33 @@ for (const javaScriptEnabled of [false, true]) {
     const page = await browserPage(t, javaScriptEnabled);
     await page.goto(origin + create);
     const passage = page.locator('[name=signtext]');
+    const stale = await passage.evaluate(input => Object.fromEntries(new FormData(input.form)));
+    await page.reload();
     await passage.fill(signs[phrase]);
     await button(page, 'Save draft').click();
-    await page.goto(origin + collection);
-    await review(page, 'Fingerspeller', 'a a');
-    await page.locator('section select').last().selectOption(flower);
-    await append(page).click();
+    const competing = await page.request.post(origin + create, {
+      headers: { origin }, form: { ...stale, action: 'save', signtext: signs[other] },
+    });
+    assert.equal(competing.status(), 409);
+    async function appendVariant() {
+      await page.goto(origin + collection);
+      await review(page, 'Fingerspeller', 'a a');
+      await page.locator('section select').last().selectOption(flower);
+      await append(page).click();
+    }
+    await appendVariant();
     const expected = [signs[phrase], signs[other], signs[flower]].join(' ');
     assert.equal(await passage.inputValue(), expected);
+    const compare = page.getByRole('region', { name: 'Compare drafts' });
+    assert.ok(await compare.getByText(signs[phrase], { exact: true }).isVisible());
+    assert.ok(await compare.getByText(signs[other], { exact: true }).isVisible());
+    assert.equal(await page.getByRole('status').innerText(), 'Unsaved changes');
+    await page.getByRole('link', { name: 'Cancel', exact: true }).click();
+    await page.goto(origin + create);
+    assert.equal(await passage.inputValue(), signs[phrase]);
+    assert.deepEqual((await owner.query("SELECT revision, payload->>'signtext' AS passage FROM drafts")).rows,
+      [{ revision: 1, passage: signs[phrase] }]);
+    await appendVariant();
     await button(page, 'Save draft').click();
     await page.reload();
     assert.equal(await passage.inputValue(), expected);

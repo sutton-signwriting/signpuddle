@@ -549,7 +549,10 @@ test('recovery forms follow autosaves and stale drafts show unsaved edits during
   assert.ok(await compare.getByText('different work').isVisible());
   await compare.getByLabel('Confirm discard').check();
   await page.getByLabel('Notes').fill('Latest <private> note');
+  assert.ok(await compare.getByRole('button', { name: 'Discard this version' }).isDisabled());
+  await page.getByLabel('Topic').fill('  Field notes  ');
   await page.getByText('Draft saved', { exact: true }).waitFor();
+  assert.equal(await compare.getByText('Field notes', { exact: true }).textContent(), 'Field notes');
   assert.ok(await compare.getByText('Draft revision 2').isVisible());
   assert.ok(await compare.getByText('Latest <private> note').isVisible());
   assert.ok(!await compare.getByLabel('Confirm discard').isChecked());
@@ -1261,22 +1264,29 @@ test('a lost autosave response stops a waiting Publish and keeps later changes a
   assert.doesNotMatch(JSON.stringify(await page.context().storageState({ indexedDB: true })), /Typed while|Only this/);
 });
 
+async function logoutWhileBlocked(cookie, csrf, lock, request) {
+  await owner.query('BEGIN');
+  let blocked;
+  let logout;
+  try {
+    await owner.query(lock);
+    blocked = request();
+    await waitForBlockedWriter();
+    logout = await post('/auth/sign-out', cookie, { csrf });
+    assert.equal(logout.status, 303);
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+  return { logout, result: await blocked };
+}
+
 test('logout while My drafts waits hides the list until the same principal signs in again', async () => {
   const sub = randomUUID();
   const cookie = await signIn(sub);
   const saved = { ...await form(create, cookie), action: 'save', text: 'Original draft' };
   assert.equal((await post(create, cookie, saved)).status, 303);
-  await owner.query('BEGIN');
-  let pending;
-  try {
-    await owner.query('LOCK drafts IN ACCESS EXCLUSIVE MODE');
-    pending = get('/en/drafts', cookie);
-    await waitForBlockedWriter();
-    assert.equal((await post('/auth/sign-out', cookie, { csrf: saved.csrf })).status, 303);
-  } finally {
-    await owner.query('ROLLBACK');
-  }
-  const result = await pending;
+  const { result } = await logoutWhileBlocked(cookie, saved.csrf, 'LOCK drafts IN ACCESS EXCLUSIVE MODE',
+    () => get('/en/drafts', cookie));
   assert.equal(result.status, 401);
   assert.doesNotMatch(await result.text(), /Jardim|Original draft|Draft revision/);
   const fresh = await signIn(sub);
@@ -1290,26 +1300,24 @@ test('logout during autosave preserves one bounded late copy for the original is
   const saved = { ...await form(create, cookie), action: 'save', text: 'Earlier', detail: 'First note' };
   assert.equal((await post(create, cookie, saved)).status, 303);
   const pending = { ...await form(create, cookie), action: 'autosave', text: 'Later', detail: 'Second note', sign: 'L520' };
-  let blocked;
-  await owner.query('BEGIN');
-  try {
-    await owner.query('SELECT id FROM drafts FOR UPDATE');
-    blocked = post(create, cookie, pending);
-    await waitForBlockedWriter();
-    const logout = await post('/auth/sign-out', cookie, { csrf: pending.csrf });
-    assert.equal(logout.status, 303);
-    assert.doesNotMatch(location(logout), /Earlier|Later|Second note|L520/);
-  } finally {
-    await owner.query('ROLLBACK');
-  }
-  const denied = await blocked;
+  const { logout, result: denied } = await logoutWhileBlocked(cookie, pending.csrf, 'SELECT id FROM drafts FOR UPDATE',
+    () => post(create, cookie, pending));
+  assert.doesNotMatch(location(logout), /Earlier|Later|Second note|L520/);
   assert.equal(denied.status, 401);
   assert.doesNotMatch(await denied.text(), /Earlier|Later|Second note|L520/);
   assert.equal((await post(create, '', pending)).status, 403);
   serve(alternate);
   const other = await signIn(sub, alternate);
-  assert.doesNotMatch(await (await get('/en/drafts', other)).text(), /Jardim/);
-  assert.doesNotMatch(await (await get(create, other)).text(), /Earlier|Later|Second note|L520/);
+  const list = await get('/en/drafts', other);
+  assert.equal(list.status, 200);
+  const empty = await list.text();
+  assert.match(empty, /You have no drafts available/);
+  assert.doesNotMatch(empty, /Jardim/);
+  const editor = await get(create, other);
+  assert.equal(editor.status, 200);
+  const blank = await editor.text();
+  assert.match(blank, /Save draft/);
+  assert.doesNotMatch(blank, /Earlier|Later|Second note|L520|Recovered work/);
   serve(provider);
   const fresh = await signIn(sub);
   const work = await (await get(create, fresh)).text();

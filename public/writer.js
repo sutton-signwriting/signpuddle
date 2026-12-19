@@ -17,7 +17,6 @@ function versionActions(enabled) {
 }
 
 async function save(version) {
-  versionActions(false);
   statusLine.textContent = labels.saving;
   try {
     const data = new URLSearchParams(new FormData(editor));
@@ -31,7 +30,7 @@ async function save(version) {
       return;
     }
     if (!response.ok) throw Error();
-    const { binding, draft, revision } = await response.json();
+    const { binding, draft, revision, topic } = await response.json();
     editor.elements.binding.value = binding;
     for (const form of versionForms) {
       form.elements.draft.value = draft;
@@ -44,13 +43,13 @@ async function save(version) {
     if (saved) {
       for (const cell of saved.querySelectorAll('[data-field]')) {
         const field = cell.dataset.field;
-        const value = data.get(field);
-        cell.textContent = field === 'topic' ? value.trim() : value;
+        cell.textContent = field === 'topic' ? topic : data.get(field);
       }
       saved.hidden = false;
     }
     document.getElementById('discard').hidden = false;
     statusLine.textContent = changes === version ? labels.saved : labels.unsaved;
+    if (!submitting && changes === version) versionActions(true);
   } catch {
     failed = true;
     statusLine.textContent = labels.failed;
@@ -63,12 +62,13 @@ async function save(version) {
     if (submitting) resume.focus();
   } finally {
     saving = undefined;
-    if (!failed && !submitting) versionActions(true);
     if (!failed && !submitting && changes !== version) schedule();
   }
 }
 
 function schedule() {
+  // A separate restore or discard form cannot carry pending editor changes.
+  versionActions(false);
   clearTimeout(timer);
   timer = setTimeout(() => { saving = save(changes); }, 900);
 }
@@ -80,13 +80,6 @@ editor.addEventListener('input', event => {
   statusLine.textContent = labels.unsaved;
   if (!saving && !editor.hasAttribute('data-stale')) schedule();
 });
-
-for (const form of versionForms) {
-  form.addEventListener('submit', event => {
-    if (saving || submitting || failed) return event.preventDefault();
-    clearTimeout(timer);
-  });
-}
 
 // Every write rotates the form binding. Wait for the in-flight response
 // before sending the latest fields with the writer's chosen button.

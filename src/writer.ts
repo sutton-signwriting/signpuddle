@@ -159,7 +159,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         const { saved, item, token } = await saveDraft(sessions, actor, target, submission.binding, {
           reconcile: submission.action === 'reconcile', autosaveCsrf: autosave ? csrf : undefined,
         });
-        if (autosave) return res.json({ binding: token, draft: saved.id, revision: saved.revision });
+        if (autosave) return res.json({ binding: token, draft: saved.id, revision: saved.revision, topic: saved.payload.topic });
         if (submission.action !== 'publish') return res.redirect(303, path);
         checkFields(saved.payload);
         if (!invalid) {
@@ -181,7 +181,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
             } else if (attempt === 'preview' || attempt === 'publish') terms = checkFields(copy.payload);
           }
           const binding = await issueForm(db, target, csrf, entry?.revision ?? null, draft);
-          const payload = copy?.payload ?? draft?.payload ?? fields(entry ?? {});
+          const payload = { ...(copy?.payload ?? draft?.payload ?? fields(entry ?? {})) };
           payload.topic ??= entry?.topic ?? '';
           if (transfer) {
             const value = passage(await translation(db, cid, req.body.tool, req.body, owner));
