@@ -1,6 +1,6 @@
 {% macro visitButton(row, previewButton=false) %}
   {% if bookmark %}
-  {% set form = bookmark(entryUrl(row.id), row.id) %}
+  {% set form = bookmark(entryUrl(row.id), row.id, previewButton) %}
   <form class="bookmark" method="post" action="{{ form.action }}">
     <input type="hidden" name="csrf" value="{{ form.csrf }}">
     <input type="hidden" name="path" value="{{ form.path }}">

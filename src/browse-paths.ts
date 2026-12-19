@@ -26,6 +26,20 @@ export function resolveDestination(target: Destination, fallback: Locale) {
   return target.locale ? target.path : switchLocale(target, fallback);
 }
 
+// A visit selection can still be read after sign-in, even with no account saves.
+// Keep the visit's result options on Split without importing its list.
+export function signedInDestination(target: Destination, fallback: Locale) {
+  const path = resolveDestination(target, fallback);
+  const [base, query] = path.split('?');
+  const options = new URLSearchParams(query);
+  const selected = options.get('selected');
+  if (options.get('list') !== 'saved' || !selected) return path;
+  const cid = base.split('/')[3];
+  const entry = protectedPages(target.locale ?? fallback).entry(cid, selected);
+  const hit = options.get('hit') ?? undefined;
+  return splitPath(entry, path, hit) + (hit ? '#' + hit : '');
+}
+
 function unsafeReturnValue(key: string, data: string) {
   // A tab can separate words in search text. Other controls never belong in returns.
   return /\p{Cc}/u.test(key === 'q' ? data.replaceAll('\t', '') : data);
@@ -319,6 +333,12 @@ export function afterRemoval(path: string, eid: string) {
     }
   }
   return base + '?' + params;
+}
+
+export function bookmarkDestination(path: string, eid: string, remove: boolean, preview: boolean) {
+  const removed = remove && afterRemoval(path, eid);
+  if (removed) return removed + '#visit-removed';
+  return path + (preview ? '#preview' : '#bookmark-' + eid);
 }
 
 export function splitPath(entry: string, results: string, hit?: string) {

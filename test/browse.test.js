@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { before, test } from 'node:test';
 import { promisify } from 'node:util';
 import { Client } from 'pg';
-import { startService } from '../support/service.js';
+import { grantVisits, startService } from '../support/service.js';
 
 let origin, owner;
 before(async (t) => {
@@ -18,7 +18,7 @@ before(async (t) => {
   owner = new Client({ connectionString: service.ownerUrl });
   await owner.connect();
   await owner.query(await readFile('db/demo.sql', 'utf8'));
-  await owner.query('GRANT SELECT, INSERT, DELETE, UPDATE (entries) ON visit_bookmarks TO health_probe');
+  await grantVisits(owner);
   await owner.query('GRANT SELECT ON public_collections, public_entries, public_terms, legacy_ui TO health_probe');
 });
 
@@ -815,7 +815,13 @@ test('page two keeps its selection through Cards, Reader, Columns, Split and Bac
       assert.equal(ids.length, 2);
       await rows.last().locator('a:last-child').press('Enter');
       await page.waitForURL(/selected=.*page=2/);
-      const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      const fits = async () => {
+        await page.waitForLoadState();
+        assert.ok(await page.evaluate(async () => {
+          await document.fonts.ready;
+          return document.documentElement.scrollWidth <= innerWidth;
+        }), page.url());
+      };
       for (const [index, locale] of [[1, 'pt-BR'], [2, 'ar'], [0, 'en']]) {
         await page.locator('[hreflang="' + locale + '"]').click();
         await page.locator('.layouts a').nth(index).press('Enter');

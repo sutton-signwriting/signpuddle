@@ -7,7 +7,7 @@ import { Client, Pool } from 'pg';
 import { destination } from '../dist/browse-paths.js';
 import { createApp } from '../dist/app.js';
 import { httpsFixture } from '../support/login.js';
-import { startDatabase } from '../support/service.js';
+import { grantVisits, startDatabase } from '../support/service.js';
 
 const cid = '00000000-0000-4000-8000-000000000001';
 const eid = '10000000-0000-4000-8000-000000000001';
@@ -26,7 +26,7 @@ before(async t => {
   owner = new Client({ connectionString: service.ownerUrl });
   await owner.connect();
   await owner.query(await readFile('db/demo.sql', 'utf8'));
-  await owner.query('GRANT SELECT, INSERT, DELETE, UPDATE (entries) ON visit_bookmarks TO health_probe');
+  await grantVisits(owner);
   await owner.query('GRANT SELECT ON public_collections, public_entries, public_terms TO health_probe');
 });
 

@@ -719,3 +719,30 @@ test('local session controls support keyboard correction, confirmation and sign-
   }
   assert.equal(outbound.mock.callCount(), 0);
 });
+
+test('a local reader returns to the selected Saved Entry without moving visit bookmarks into the account', async t => {
+  assert.equal(cli(['create', 'VisitReader'], password), 0);
+  const { rows: [entry] } = await owner.query(`WITH book AS (
+    INSERT INTO collections(name,kind,icon,language,country,public_level,published)
+    VALUES ('Visit','dictionary','📘','Libras','BR',1,true) RETURNING id
+  ) INSERT INTO entries(collection_id, sign) SELECT id, 'M520x520S10000490x490' FROM book
+    RETURNING collection_id, id`);
+  const root = origin + '/en/collections/' + entry.collection_id;
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await localPage(browser);
+  page.setDefaultTimeout(4000);
+  await page.goto(root);
+  await page.getByRole('button', { name: 'Save for this visit' }).click();
+  await page.getByRole('link', { name: 'Saved', exact: true }).click();
+  await page.getByRole('link', { name: 'Select Entry' }).click();
+  await page.getByRole('link', { name: 'Sign in' }).click();
+  await page.getByLabel('Username').fill('VisitReader');
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  assert.equal(page.url(), root + '/entries/' + entry.id + '?from=browse&list=saved');
+  assert.equal(await page.getByRole('link', { name: 'Share Entry' }).getAttribute('href'),
+    '/en/collections/' + entry.collection_id + '/entries/' + entry.id);
+  await page.locator('[rel=up]').click();
+  assert.match(await page.getByRole('status').innerText(), /No saved Entries/);
+});

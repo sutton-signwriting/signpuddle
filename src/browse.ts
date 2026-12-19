@@ -115,9 +115,10 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     }
     const root = localized(locale, browse.root);
     function modeLink(type: 'word' | 'sign' | 'symbol' | 'query') {
-      if (type === 'word') return searchForm(root, type) + (browse.saved ? '?list=saved' : '');
       const { layout, spoken, topic, sort } = browse;
-      return searchPage(cid!, { type, layout, spoken, topic, sort, list: browse.saved ? 'saved' : undefined }, locale).path();
+      const list = browse.saved ? 'saved' : undefined;
+      const params = type === 'word' ? { list } : { type, layout, spoken, topic, sort, list };
+      return searchPage(cid!, params, locale).path();
     }
     function searchError(message: string) {
       res.status(422).send(templates.render('search.njk', {
@@ -395,31 +396,37 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
   routes.get(['/collections/:cid/search', '/:locale/collections/:cid/search'], throttle(), markSearch, show);
   routes.get(['/', '/collections/:cid', '/:locale/', '/:locale/collections/:cid', entryPath, '/:locale' + entryPath], show);
   const parse = urlencoded({ extended: false, limit: '32kb' });
-  routes.post('/:locale' + entryPath + '/bookmark', (req, res, next) => {
+  routes.post('/:locale' + entryPath + '/bookmark', throttle(), (req, res, next) => {
     res.set('Cache-Control', 'private, no-store');
     res.set('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'");
-    next();
-  }, throttle(), parse, async (req, res) => {
+    parse(req, res, error => {
+      if (error) res.locals.formError = error.status === 413 ? 413 : 422;
+      next();
+    });
+  }, async (req, res) => {
     const locale = supportedLocale(req.params.locale) ?? 'en';
     const context = uiContext(locale);
     const { t } = context;
     function failed(status: number, message: string) {
-      res.status(status).send(templates.render('error.njk', { ...context, message }));
+      res.status(status).send(templates.render('error.njk', {
+        ...context, message, recovery: status === 503 && './', recoveryLabel: t.tryAgain,
+      }));
     }
     if (res.locals.throttled) return failed(429, t.tooManyRequests);
-    if (req.get('origin') !== (origin ?? req.protocol + '://' + req.get('host')) ||
-        (await sessions?.use(req, 'background'))?.id) return failed(403, t.visitExpired);
+    if (res.locals.formError) return failed(res.locals.formError, res.locals.formError === 413 ? t.formTooLarge : t.visitExpired);
+    if (req.get('origin') !== (origin ?? req.protocol + '://' + req.get('host'))) return failed(403, t.visitExpired);
     const { cid, eid } = req.params;
     if (typeof cid !== 'string' || typeof eid !== 'string') return failed(404, t.noEntry);
-    const result = await changeVisit(db, req, cid, eid);
-    if (typeof result === 'number') {
-      return failed(result, result === 404 ? t.noEntry : result === 409 ? t.visitFull : t.visitExpired);
+    try {
+      if ((await sessions?.use(req, 'background'))?.id) return failed(403, t.visitExpired);
+      const result = await changeVisit(db, req, cid, eid);
+      if (typeof result === 'number') {
+        return failed(result, result === 404 ? t.noEntry : result === 409 ? t.visitFull : t.visitExpired);
+      }
+      res.redirect(303, result.path);
+    } catch {
+      return failed(503, t.unavailable);
     }
-    const removed = result.change === 'remove' && afterRemoval(result.path, eid);
-    if (removed) {
-      return res.redirect(303, removed + '#visit-removed');
-    }
-    res.redirect(303, result.path + '#bookmark-' + eid);
   });
   // Pure conversion reads no Collection or session state. A late Accept
   // can still reach the original writer's single-use recovery binding.

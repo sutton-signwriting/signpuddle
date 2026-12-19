@@ -1,4 +1,4 @@
-import { destination, localized, resolveDestination, sessionPath, signInLink, supportedLocale } from './browse-paths.js';
+import { destination, localized, resolveDestination, signedInDestination, sessionPath, signInLink, supportedLocale } from './browse-paths.js';
 import { parseCookie } from 'cookie';
 import type { Sessions } from './sessions.js';
 import { digest, handle, sessionName, type SessionStore } from './session-store.js';
@@ -192,7 +192,7 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     const session = await sessions.open(req, authorization);
     if (!session) return failure(res, 403);
     res.cookie(sessionName, session.value, { ...cookie, maxAge: session.maxAge })
-      .redirect(303, resolveDestination(target, session.locale));
+      .redirect(303, signedInDestination(target, session.locale));
   });
   routes.get('/signed-out', (req, res) => {
     const locale = supportedLocale(req.query.state);

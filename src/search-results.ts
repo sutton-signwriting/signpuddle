@@ -5,6 +5,10 @@ import { selectedTermKey, termPriority, topicChoices, type Sort } from './collec
 
 export type SearchOptions = { savedIds?: string[]; frequency: Frequency; topic?: string; sort: Sort; spoken?: string };
 
+export function savedFilter(values: unknown[], ids?: string[]) {
+  return ids ? `AND entry_id=ANY($${values.push(ids)}::uuid[])` : '';
+}
+
 export function searchRank(sort: Sort, languages: string, featured: string) {
   if (sort === 'featured') return featured;
   const key = selectedTermKey(termPriority(languages));

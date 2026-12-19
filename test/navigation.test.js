@@ -327,3 +327,19 @@ test('the session can resume in an explicit UI language only after continuation 
     assert.equal(navigation.destination('/auth/session?locale=fr', intent), undefined);
   }
 });
+
+test('Saved preserves a localized search hit through Split without becoming an account save', () => {
+  const options = 'type=symbol&q=100&topic=Tea&sort=desc&list=saved';
+  const path = search + '?' + options + '&selected=' + eid + '&page=2&layout=reader&hit=signtext-2';
+  const split = entry + '?from=search&' + options + '&page=2&layout=reader&hit=signtext-2';
+  for (const prefix of ['', '/pt-BR']) {
+    const target = navigation.destination(prefix + path);
+    assert.equal(navigation.switchLocale(target, 'ar'), '/ar' + path);
+    assert.equal(navigation.signedInDestination(target, 'en'), (prefix || '/en') + split + '#signtext-2');
+  }
+  assert.equal(navigation.destination(split).path, split);
+  for (const invalid of ['/?list=saved', collection + '?list=saved&list=saved', entry + '?list=saved',
+    search + '?q=x&list=invalid', split + '&list=saved']) {
+    assert.equal(navigation.destination(invalid), undefined, invalid);
+  }
+});

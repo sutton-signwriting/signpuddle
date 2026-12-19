@@ -117,7 +117,7 @@ test('Saved precedes paging, search ranking, sign matching and frequency counts'
     assert.match(page.html, /Entries \(13\)/);
     assert.match(page.html, /Rose 014/);
     assert.doesNotMatch(page.html, /Rose 00|Rose 01[235]/);
-    assert.equal(page.values.path, path);
+    assert.equal(page.values.path, path + '#visit-removed');
   }
   const frequency = await get(collection + '/search?q=Rose&mode=prefix&list=saved&frequency=base', cookie);
   assert.match(await frequency.text(), /S100<\/a><\/td><td>13<\/td><td>13</);
@@ -131,8 +131,8 @@ test('canceling sign-in returns once to Split and keeps the browser bookmarks se
   const { cookie } = add;
   assert.equal((await submit(add)).status, 303);
   const path = entry + '?from=browse&list=saved&layout=reader';
-  async function authorize() {
-    const start = await fetch(origin + '/auth/sign-in?returnTo=' + encodeURIComponent(path), {
+  async function authorize(destination = path) {
+    const start = await fetch(origin + '/auth/sign-in?returnTo=' + encodeURIComponent(destination), {
       headers: { cookie }, redirect: 'manual',
     });
     const url = start.headers.get('location');
@@ -156,10 +156,14 @@ test('canceling sign-in returns once to Split and keeps the browser bookmarks se
   assert.match(await (await get(path, cookie)).text(), /Remove from this visit/);
   assert.match(await (await get(saved, cookie)).text(), /Flower/);
 
-  const success = await (await authorize()).finish();
+  const selection = saved + '&selected=' + id + '&layout=reader';
+  const success = await (await authorize(selection)).finish();
   const session = success.headers.getSetCookie().find(item => item.startsWith('__Host-signpuddle=')).split(';')[0];
   const both = cookie + '; ' + session;
   assert.equal((await get('/auth/session', both)).status, 200);
+  const signedIn = await get(success.headers.get('location'), both);
+  assert.equal(signedIn.status, 200);
+  assert.match(await signedIn.text(), /Flower/);
   assert.doesNotMatch(await (await get(path, both)).text(), /Remove from this visit|Save for this visit/);
   assert.doesNotMatch(await (await get(saved, both)).text(), /Flower/);
   const remove = await bookmark(entry, cookie);
@@ -338,4 +342,63 @@ test('removing a selected Reader result keeps the filters and announces removal'
   await page.waitForURL(origin + saved + '&layout=reader#visit-removed');
   assert.equal(await page.locator(':focus').innerText(), 'Bookmark removed.');
   assert.match(await page.locator('main').innerText(), /No saved Entries/);
+});
+
+test('visit form limits and temporary failures give localized feedback without saving', async () => {
+  const path = entry.replace('/en/', '/pt-BR/');
+  const add = await bookmark(path, undefined, path);
+  const large = await submit({ ...add, values: { ...add.values, extra: 'x'.repeat(33000) } });
+  assert.equal(large.status, 413);
+  assert.match(await large.text(), /O formulário enviado é muito grande/);
+  await owner.query('REVOKE UPDATE (entries) ON visit_bookmarks FROM health_probe');
+  try {
+    const outage = await submit(add);
+    assert.equal(outage.status, 503);
+    assert.equal(outage.headers.get('cache-control'), 'private, no-store');
+    const html = await outage.text();
+    assert.match(html, /Serviço indisponível/);
+    assert.doesNotMatch(html, /Flower|visit_bookmarks|health_probe/);
+  } finally {
+    await owner.query('GRANT UPDATE (entries) ON visit_bookmarks TO health_probe');
+  }
+  assert.match(await (await get(saved, add.cookie)).text(), /Entries \(0\)/);
+  assert.equal((await submit(add)).status, 303);
+});
+
+test('a phone preview stays open after saving, and empty Saved searches keep recovery links', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false, viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(3000);
+  await page.goto(origin + collection + '?layout=reader#preview');
+  const preview = page.getByRole('complementary');
+  await preview.getByRole('button', { name: 'Save for this visit' }).click();
+  assert.equal(page.url(), origin + collection + '?layout=reader#preview');
+  assert.ok(await preview.getByRole('button', { name: 'Remove from this visit' }).isVisible());
+  await page.goto(origin + collection + '/search?q=missing&mode=prefix&list=saved');
+  const status = page.getByRole('status');
+  assert.ok(await status.getByRole('link', { name: 'Edit search' }).isVisible());
+  assert.equal(await status.getByRole('link', { name: /Browse all entries/i }).getAttribute('href'), collection);
+});
+
+test('Saved frequency removal clears only the removed position on Back', async t => {
+  const [first, second] = await roses(t, 2);
+  const add = await bookmark(first, undefined, first);
+  const { cookie } = add;
+  assert.equal((await submit(add)).status, 303);
+  assert.equal((await submit(await bookmark(second, cookie, second))).status, 303);
+  const base = collection + '/search?type=symbol&q=100&list=saved';
+  const selected = first.split('/').pop();
+  const focus = '&frequency=base&returnPage=1&returnSelected=' + selected + '&returnHit=sign-1&focus=spatial.S100';
+  for (const target of [second, first]) {
+    const query = base + '&selected=' + target.split('/').pop() + '&hit=sign-1' + focus;
+    const remove = await bookmark(query, cookie, target);
+    const response = await submit(remove);
+    assert.equal(response.status, 303);
+    const report = await get(response.headers.get('location'), cookie);
+    assert.equal(report.status, 200);
+    const back = (await report.text()).match(/href="([^"]+)">Back to search results/)[1].replaceAll('&amp;', '&');
+    assert.equal(back, target === first ? base : base + '&selected=' + selected + '&hit=sign-1#sign-1-' + selected);
+    assert.equal((await get(back, cookie)).status, 200);
+  }
 });

@@ -81,6 +81,9 @@ test('Chromium rehearsal survives restart and key overlap, exchanges Entries and
   page.setDefaultTimeout(5000);
   const run = importWorker(worker, env);
   const publish = exportWorker(worker, root);
+  await page.goto(origin + '/en/collections/' + cid);
+  await page.getByRole('button', { name: 'Save for this visit' }).click();
+  await page.getByRole('button', { name: 'Remove from this visit' }).waitFor();
   await browserSmoke(page, origin, cid, async phase => {
     if (phase === 'restart') {
       const outgoing = provider.logoutToken('prior');
@@ -123,6 +126,9 @@ async function restore(t, { root, container, sql, url }, cid) {
   const sessions = db => sql('-d', db, '-Atc', 'SELECT count(*) FROM partner_sessions');
   assert.equal(await sessions('signpuddle_test'), '1');
   assert.equal(await sessions('signpuddle_test_restore'), '0');
+  const visits = db => sql('-d', db, '-Atc', 'SELECT count(*) FROM visit_bookmarks');
+  assert.equal(await visits('signpuddle_test'), '1');
+  assert.equal(await visits('signpuddle_test_restore'), '0');
   await sql('-d', 'signpuddle_test_restore', '-c', 'GRANT CONNECT ON DATABASE signpuddle_test_restore TO signpuddle_test_web');
   await rm(destination + '/public', { recursive: true });
   await rm(destination + '/exports/live', { recursive: true });

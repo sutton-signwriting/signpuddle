@@ -2,6 +2,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { parseCookie } from 'cookie';
 import type { Request, Response } from 'express';
 import type { Pool, PoolClient } from 'pg';
+import { bookmarkDestination } from './browse-paths.js';
 import { cookie } from './auth.js';
 import { digest } from './session-store.js';
 import { transaction } from './transaction.js';
@@ -28,7 +29,7 @@ export async function readVisit(db: Pool, res: Response) {
   let visit = key && await load(db, key);
   return {
     entries: visit?.entries ?? [],
-    async forms(path: string) {
+    async forms(page: string) {
       if (!visit) {
         const value = randomBytes(32).toString('base64url');
         visit = { form_key: randomBytes(32), entries: [] };
@@ -38,9 +39,10 @@ export async function readVisit(db: Pool, res: Response) {
         res.cookie(name, value, cookie);
       }
       const current = visit;
-      return (entry: string, id: string) => {
+      return (entry: string, id: string, preview: boolean) => {
         const action = entry + '/bookmark';
         const change = current.entries.includes(id) ? 'remove' : 'add';
+        const path = bookmarkDestination(page, id, change === 'remove', preview);
         return { action, change, path, csrf: token(current, action, change, path) };
       };
     },
@@ -65,6 +67,6 @@ export async function changeVisit(db: Pool, req: Request, cid: string, eid: stri
     const updated = await client.query(`UPDATE visit_bookmarks SET entries=$2
       WHERE handle_digest=$1 AND expires_at > clock_timestamp()`, [key, [...entries]]);
     if (!updated.rowCount) return 403;
-    return { path, change };
+    return { path };
   });
 }

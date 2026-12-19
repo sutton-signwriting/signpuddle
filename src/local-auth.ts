@@ -3,7 +3,7 @@ import { parseCookie } from 'cookie';
 import type { Response } from 'express';
 import nunjucks from 'nunjucks';
 import { browserRoutes, cookie, failure, type Challenge } from './auth.js';
-import { destination, localized, resolveDestination, sessionPath, signInLink, switchLocale } from './browse-paths.js';
+import { destination, localized, signedInDestination, sessionPath, signInLink, switchLocale } from './browse-paths.js';
 import { languages, locales, uiContext } from './catalogs/v1/index.js';
 import { loginName } from './local-accounts.js';
 import type { LocalSessions } from './local-sessions.js';
@@ -47,7 +47,7 @@ export function localAuthentication(origin: string, sessions: LocalSessions) {
     const value = await sessions.open(req, req.body.username, req.body.password, locale);
     if (!value) return passwordForm(res.status(401), target, req.body.csrf, false);
     res.clearCookie(bindingName, cookie);
-    res.cookie(sessionName, value, cookie).redirect(303, resolveDestination(target, locale));
+    res.cookie(sessionName, value, cookie).redirect(303, signedInDestination(target, locale));
   });
   const challenge: Challenge = (res, path) => {
     const target = destination(path, 'step-up');

@@ -1,4 +1,4 @@
-import { searchRank, searchResults, type SearchOptions } from './search-results.js';
+import { savedFilter, searchRank, searchResults, type SearchOptions } from './search-results.js';
 import { searchSnapshot } from './search-db.js';
 import type { Pool } from 'pg';
 import { caseFold } from 'unicode-case-folding';
@@ -28,7 +28,7 @@ export async function searchWords(db: Pool, cid: string, search: WordSearch & Se
     const predicate = search.mode === 'exact' ? 'search_key=$3' : "search_key LIKE $5 ESCAPE '!'";
     if (search.mode !== 'exact') values.push(pattern);
     const languages = '$' + values.push(preferredLanguages);
-    const saved = search.savedIds ? `AND entry_id=ANY($${values.push(search.savedIds)}::uuid[])` : '';
+    const saved = savedFilter(values, search.savedIds);
     const rank = searchRank(search.sort, languages, 'best');
     const sql = `
       ${entryScope(actor)}, spellings AS (

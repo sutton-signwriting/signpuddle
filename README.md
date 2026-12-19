@@ -47,6 +47,13 @@ The suite runs one file at a time to avoid intermittent Chromium navigation
 failures during Docker network changes. For ticket verification, see
 [the testing guide](docs/agents/testing.md).
 
+Visitors can save up to 100 public Entries for this browser visit. Use
+`list=saved` on a Collection or search to filter the results. The opaque
+session cookie has no persistent expiry. The server expires the visit after
+24 hours and removes expired records when creating another visit. An
+unclean PostgreSQL shutdown also clears this unlogged table. Sign-in leaves
+the visit separate from the account.
+
 Search a Collection at `/:locale/collections/:cid/search` with `q` and an
 optional `page` starting at 1. Each page contains up to 12 distinct Entries.
 
@@ -1094,7 +1101,7 @@ DATABASE_URL="postgres://signpuddle_test_web@127.0.0.1:$PGPORT/signpuddle_test_r
 ```
 
 [restore](deploy/restore) loads the ISWA inventory before validating Entries,
-invalidates sessions, callbacks and unused draft bindings, pauses imports for
+invalidates sessions, visit bookmarks, callbacks and unused draft bindings, pauses imports for
 fresh approval, discards private download receipts and releases interrupted
 public builds. Require zero sessions, preserved drafts, verified original
 bytes and matching public manifest digests. Inspect queued and failed builds,

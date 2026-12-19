@@ -52,6 +52,10 @@ export async function startDatabase(t) {
   return { ownerUrl, container, webUrl };
 }
 
+export async function grantVisits(owner) {
+  await owner.query('GRANT SELECT, INSERT, DELETE, UPDATE (entries) ON visit_bookmarks TO health_probe');
+}
+
 export async function startService(t) {
   const { container, ownerUrl, webUrl } = await startDatabase(t);
   const service = spawn(process.execPath, ['dist/server.js'], {

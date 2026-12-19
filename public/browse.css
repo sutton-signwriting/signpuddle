@@ -336,8 +336,10 @@ main:has(> .access-title) { max-width: 34rem; margin: clamp(1rem, 6vh, 4rem) aut
   .session-actions > *, .session-actions button, .access-title ~ form button { width: 100%; text-align: center; }
 }
 
-.bookmark { justify-content: center; padding: .5rem; }
+.bookmark { justify-content: center; min-width: 0; padding: .5rem; }
 .bookmark button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   min-height: 44px;
   padding-inline: .75rem;
   background: white;
