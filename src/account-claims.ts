@@ -3,6 +3,7 @@ import express from 'express';
 import { errors, jwtVerify } from 'jose';
 import type { Pool } from 'pg';
 import { isUuid } from './collections.js';
+import { startClaimWorker } from './claim-worker.js';
 import { bindClaim } from './legacy-claims.js';
 import { configureLogin, invalidProof, signingKeys, type Login } from './login.js';
 
@@ -34,12 +35,18 @@ function verifier(login: Login) {
   };
 }
 
-export function createClaimReceiver(pool: Pool, env: NodeJS.ProcessEnv) {
+export function claimRegistration(env: NodeJS.ProcessEnv) {
   const login = configureLogin(env);
   const secret = env.OIDC_CLIENT_SECRET;
   if (!login?.isNexus || login.site === 'signpuddle.org' || !secret || (env.AUTH_MODE ?? 'oidc') !== 'oidc') {
     throw Error('Invalid Account Claim registration');
   }
+  return { login, secret };
+}
+
+export function createClaimReceiver(pool: Pool, env: NodeJS.ProcessEnv, { reconcile = false } = {}) {
+  const { login, secret } = claimRegistration(env);
+  if (reconcile) startClaimWorker(pool, login.issuer);
   const verify = verifier(login);
   const app = express();
   app.disable('x-powered-by');

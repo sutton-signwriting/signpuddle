@@ -232,6 +232,7 @@ async function importCollection(run: Run, sgn: number, grants: Row[], storage: S
       SELECT session_user,id,'legacy-import',content_revision,$2,$3 FROM collections WHERE id=$1`,
     [cid, prior ? policy(prior.current, prior.published) : null, policy(details, complete)]);
   }
+  if (apply && complete) await db.query('NOTIFY legacy_claims');
   await db.query('COMMIT');
   if (apply && complete && rows.attachments.size) return cid as string;
 }

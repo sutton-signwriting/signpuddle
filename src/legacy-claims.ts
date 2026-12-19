@@ -17,7 +17,9 @@ const pendingRights = `
   SELECT e.collection_id,o.source,o.username FROM legacy_entry_owners o JOIN entries e ON e.id=o.entry_id
     WHERE ${unclaimedEntry}`;
 
-async function resolve(db: PoolClient, binding: Binding) {
+type Effects = { grants: number; entries: number; review: number };
+
+async function resolve(db: PoolClient, binding: Binding, effects: Effects = { grants: 0, entries: 0, review: 0 }) {
   // Lock policies in a stable order, then read pending rows from a fresh snapshot.
   const { rows } = await db.query<Collection>(`
     SELECT c.id,c.legacy_sgn,${collectionPolicySql} AS current FROM collections c
@@ -25,22 +27,23 @@ async function resolve(db: PoolClient, binding: Binding) {
       SELECT collection_id FROM (${pendingRights}) rights WHERE source='sp20' AND username=$1
     ) ORDER BY c.id FOR UPDATE OF c`, [binding.username]);
   if (!rows.length) return;
-  await restoreGrants(db, binding, rows);
-  for (const collection of rows) await transferEntries(db, binding, collection);
+  await restoreGrants(db, binding, rows, effects);
+  for (const collection of rows) await transferEntries(db, binding, collection, effects);
 }
 
-async function transferEntries(db: PoolClient, binding: Binding, collection: Collection) {
+async function transferEntries(db: PoolClient, binding: Binding, collection: Collection, effects: Effects) {
   const { rows } = await db.query<ImportedOwnership & { legacy_sid: number; owner_digest: Buffer | null }>(`
     SELECT e.id,e.legacy_sid,e.owner_id,m.owner_digest,
       ${ownerReferencesSql} AS owners
     FROM entries e JOIN legacy_entry_owners o ON o.entry_id=e.id
-    JOIN migration_items m ON m.collection_id=e.collection_id AND m.source=o.source
+    LEFT JOIN migration_items m ON m.collection_id=e.collection_id AND m.source=o.source
       AND m.entity='entries' AND m.source_key=o.source_key AND m.outcome='accepted'
     WHERE e.collection_id=$1 AND o.source='sp20' AND o.username=$2
       AND ${unclaimedEntry}
     ORDER BY e.id FOR UPDATE OF e`, [collection.id, binding.username]);
   const ids = rows.filter(entry => trustedOwners(collection.legacy_sgn, entry.legacy_sid, entry, entry.owner_digest))
     .map(entry => entry.id);
+  effects.review += rows.length - ids.length;
   if (!ids.length) return;
   await db.query(`WITH changed AS (
       UPDATE entries SET owner_id=$2 WHERE id=ANY($1::uuid[]) RETURNING id,revision
@@ -51,9 +54,10 @@ async function transferEntries(db: PoolClient, binding: Binding, collection: Col
       SELECT session_user,$4,'legacy-claim',revision,binding_id,
         jsonb_build_object('entry_id',entry_id,'owner_id',$2::uuid) FROM transferred`,
   [ids, binding.principal_id, binding.id, collection.id]);
+  effects.entries += ids.length;
 }
 
-async function restoreGrants(db: PoolClient, binding: Binding, rows: Collection[]) {
+async function restoreGrants(db: PoolClient, binding: Binding, rows: Collection[], effects: Effects) {
   const { rows: names } = await db.query<Binding>(`SELECT id,principal_id,username FROM claim_bindings
     WHERE principal_id=$1 AND source='sp20' ORDER BY id`, [binding.principal_id]);
   const usernames = names.map(row => row.username);
@@ -74,6 +78,7 @@ async function restoreGrants(db: PoolClient, binding: Binding, rows: Collection[
       WHERE collection_id=$1 AND principal_id=$2`, [collection.id, binding.principal_id]);
     if (!valid.includes(trigger)) {
       await recordGrant(db, collection, binding, prior?.level, 'mismatch');
+      effects.review++;
       continue;
     }
     const level = valid.reduce((highest, grant) => Math.max(highest, grant.level), prior?.level ?? 0);
@@ -82,6 +87,7 @@ async function restoreGrants(db: PoolClient, binding: Binding, rows: Collection[
     // Proof may predate import. Consume every pending name ranked here before
     // a later administrator change can be reversed by ordinary backfill.
     const pending = new Set(valid.filter(g => g.disposition === 'pending').map(g => g.username));
+    effects.grants += pending.size;
     for (const name of names) {
       if (name.id !== binding.id && pending.has(name.username)) {
         await recordGrant(db, collection, name, level, level);
@@ -118,10 +124,13 @@ async function recordGrant(db: PoolClient, { id, legacy_sgn, current }: Collecti
 }
 
 export async function backfill(pool: Pool, issuer: string) {
-  const { rows } = await pool.query<Binding>(`SELECT b.* FROM claim_bindings b WHERE issuer=$1 AND EXISTS (
-    SELECT FROM (${pendingRights}) r WHERE r.source=b.source AND r.username=b.username
+  const { rows } = await pool.query<Binding>(`SELECT b.id,b.principal_id,b.username FROM claim_bindings b WHERE issuer=$1 AND EXISTS (
+    SELECT FROM (${pendingRights}) r JOIN collections c ON c.id=r.collection_id
+      WHERE r.source=b.source AND r.username=b.username AND c.published AND c.archived_at IS NULL
   ) ORDER BY b.id`, [issuer]);
-  for (const binding of rows) await transaction(pool, db => resolve(db, binding));
+  const effects = { grants: 0, entries: 0, review: 0 };
+  for (const binding of rows) await transaction(pool, db => resolve(db, binding, effects));
+  return effects;
 }
 
 type AccountClaim = { issuer: string; sub: string; username: string; claimId: string };
@@ -135,6 +144,9 @@ export function bindClaim(pool: Pool, { issuer, sub, username, claimId }: Accoun
       RETURNING id,principal_id,username`, [issuer, sub, username, claimId]);
     if (inserted.rowCount) {
       await resolve(db, inserted.rows[0]);
+      // An import may have committed after discovery but before this binding
+      // became visible to the publication scan. Wake the worker on commit.
+      await db.query('NOTIFY legacy_claims');
       return true;
     }
 

@@ -23,7 +23,7 @@ const db = new Pool({
 });
 // pg discards failed idle clients. Handle the event so probes can reconnect.
 db.on('error', () => {});
-const app = process.argv[2] === '--claims' ? createClaimReceiver(db, process.env) : createApp(db, process.env);
+const app = process.argv[2] === '--claims' ? createClaimReceiver(db, process.env, { reconcile: true }) : createApp(db, process.env);
 const server = app.listen(port, host, (error) => {
   if (error) {
     console.error('SignPuddle could not start the HTTP listener');

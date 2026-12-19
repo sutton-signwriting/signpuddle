@@ -776,7 +776,76 @@ receiver, ingress and reconciliation have been rehearsed together.
   revoked rights or moving reassigned work. A new qualifying name may restore
   the highest verified historical level for its Collections. Preserve
   stronger access and review mismatched import checkpoints separately.
-  A binding can predate import. Automatic catch-up remains pending.
+  A binding persists even if no eligible data has arrived.
+
+### Recover local claim effects
+
+The claims service runs a restricted worker on startup, after successful
+Collection import or resume (including publication), after a new binding
+commits and once a minute. Either transaction can commit last. Database
+notifications carry no payload. A missed notification needs no replay.
+The worker checks committed bindings for its issuer against pending grants
+and still-owned Entries in active Collections. It checks the import evidence
+under lock and commits effects with their audit and revision.
+
+For an immediate pass after an interrupted or offline import, run this from
+the built SignPuddle release as the instance's claims service user with its
+protected claims environment. Keep ingress closed during offline work.
+
+```sh
+deploy/start "$instance" reconcile-claims
+```
+
+This command uses only the paired SignPuddle database. It cannot recover
+a missing Login delivery. Repeat as needed. Compare aggregate counts only.
+
+- `grants` counts newly consumed historical grants, even when stronger access
+  was already present. `entries` counts new transfers. Both should settle at
+  zero without new evidence.
+- `review` counts newly quarantined grants and untrusted Entry matches seen
+  in this pass. Entry mismatches can recur. Check the protected import
+  checkpoints and quarantine before proceeding. Never clear effect records
+  to force a retry.
+- A nonzero exit or rising service failure counts call for checking the
+  pairing, restricted role, database health and migrations before rerunning.
+  Earlier transactions may already have committed. Keep diagnostics free of
+  identifiers, proof material, database errors and request headers.
+
+### Recover missing Login deliveries
+
+Keep delivery disabled during preflight. Verify the [registration](#coordinating-the-www-registration),
+client secret, same-origin callback and signed-out destinations, isolated
+database and keys, receiver and local catch-up. Rehearse staging first.
+Production requires separate approval and the coordinated www switch.
+
+| Instance | Exact Login issuer | Client | Receiver |
+| --- | --- | --- | --- |
+| Staging | `https://login-test.signwriting.org` | `signpuddle-test` | `https://test.signpuddle.org/account-claims` |
+| Production | `https://login.signwriting.org` | `signpuddle-www` | `https://www.signpuddle.org/account-claims` |
+
+1. Verify SignPuddle web health and dedicated receiver readiness. Check
+   gated ingress with the exact service exception above, retaining browser
+   protection. Require rejection of invalid requests without a receipt.
+   If disabled or mismatched, leave `receiveClaims` unset, render without
+   `--claims`, stop the claims unit and resolve the pairing before continuing.
+2. Only after readiness, the Login operator sets `"receiveClaims": true`
+   on exactly one paired confidential client in `LOGIN_OIDC_FILE`, restarts
+   Login and checks that its `/healthz` returns HTTP 200.
+3. In the Login release with the Login operator environment, confirm
+   `LOGIN_ORIGIN` equals the exact active issuer above. Run
+   `npm run operator -- reconcile-claims "$LOGIN_ORIGIN"`. A disabled or
+   mismatched active pairing must refuse the command. Record only
+   `queued=N`. Repeating it queues missing deliveries for existing Legacy
+   Identities and preserves references, leases and acknowledgements.
+   Never pull claims, query the other service's database or mint a token
+   to bypass delivery.
+4. Login follows no redirects and times out after five seconds. A lost or
+   substituted receipt leaves delivery pending. After its one-minute lease
+   expires, Login retries with a fresh assertion and the same `claim_id`,
+   including after restart. Leave leases and receipts to Login. Login's
+   Linked identities shows pending until it records the matching receipt.
+   Acknowledgement confirms acceptance and can precede import. It does
+   not guarantee continuing access after revocation.
 
 Rehearse with `npm run build` and
 `node --test --test-concurrency=1 test/account-claims.test.js test/legacy-claims.test.js test/nexus*.test.js`.
@@ -1341,7 +1410,7 @@ against production or modify legacy backups.
    Verify a content POST returns 503 with no-store and GET health returns 200.
    The app still receives reads and POST to the exact browser sign-out path.
    Loopback, session activity, workers and timers remain independent.
-   Keep ingress restricted, stop timers, web, worker and other writers,
+   Keep ingress restricted, stop timers, web, worker, the optional claims unit and other writers,
    check for active transactions and take a matched database and storage
    backup. Never run an import against a publicly serving instance.
 3. Use [offline migration](#offline-legacy-migration) with the current
@@ -1399,7 +1468,9 @@ manifests, expected formats and file
 digests for every public Collection. Unexpected live exports also block.
 Exit 1 indicates an operational failure and 2 a failed comparison. On zero
 still match every total, including pending grants, against the independent
-inventory. Check media through nginx, review jobs and verify claim backfill.
+inventory. Check media through nginx and review jobs. For a paired instance,
+[run local claim reconciliation](#recover-local-claim-effects) with its
+separate credentials, verify restored rights and recheck pending totals.
 Disable the offline login after verification. Save a matched baseline
 before opening writes. The check cannot authorize routing or detect
 data omitted from both inputs.

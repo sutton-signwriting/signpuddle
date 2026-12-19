@@ -316,11 +316,9 @@ Key replay by source and durable entity identity. Skip identical digests, update
 
 Login owns password proof, email recovery and conflict review.
 
-**Login integration dependency**
+Login pushes signed Account Claims to the paired SignPuddle receiver. Follow the [receiver and recovery runbook](../README.md#account-claim-receiver). Do not infer claims from Site Grants, handles, email or browser input.
 
-Login's current README and partner UserInfo contract expose no verified username list or claim notification. Do not infer claims from `site_grants`, handles, email or browser input. Arrange a Login-owned authenticated handoff before enabling automatic binding. A proposed minimum record is issuer, source `sp20`, exact legacy username, verified subject and stable evidence reference. Agree transport, authenticity, replay and backfill with Login.
-
-Upon verified delivery, transactionally resolve pending grants to that issuer and subject, audit each resolution and support claims arriving before or after migration. Replays cannot restore revoked grants. Quarantine conflicting owners or conflicting local overrides. Unverified rows confer zero access. Prove the consumer with a synthetic provider while the handoff is pending. Production activation requires end-to-end evidence.
+Commit each verified binding with eligible grant and ownership effects and audits before acknowledging that exact assertion. Reconcile later evidence locally. Quarantine conflicts and mismatched evidence. Only a distinct qualifying claim may restore revoked access. Login owns delivery leases, retries and missing deliveries. Production activation requires paired end-to-end evidence.
 
 ### Web import
 

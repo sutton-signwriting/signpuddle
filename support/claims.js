@@ -69,10 +69,14 @@ export async function pairedServices(t, pool) {
         iat: now, exp: now + 60, ...fields,
       }, { typ: 'account-claim+jwt', ...header }, signer);
     }
+    async function receiptFor(token) {
+      const expected = await webcrypto.subtle.sign('HMAC', key, encoder.encode('account-claim-accepted:' + token));
+      return Buffer.from(expected).toString('base64url');
+    }
     async function start() {
       const local = await listen('127.0.0.3', createClaimReceiver(pool, env));
-      return async (token, { path = '/account-claims', method = 'POST', headers } = {}) => {
-        const req = request(local + path, { method, servername: '', headers: { host, 'content-type': 'application/jwt', ...headers } });
+      return async (token, { path = '/account-claims', method = 'POST', headers, signal, onReceipt } = {}) => {
+        const req = request(local + path, { method, signal, servername: '', headers: { host, 'content-type': 'application/jwt', ...headers } });
         req.end(token);
         const [response] = await once(req, 'response');
         const chunks = [];
@@ -83,13 +87,13 @@ export async function pairedServices(t, pool) {
         assert.match(response.headers['cache-control'], /no-store/);
         const receipt = response.headers['signpuddle-claim-receipt'];
         if (response.statusCode === 204) {
-          const expected = await webcrypto.subtle.sign('HMAC', key, encoder.encode('account-claim-accepted:' + token));
-          assert.equal(receipt, Buffer.from(expected).toString('base64url'));
+          assert.equal(receipt, await receiptFor(token));
+          onReceipt?.(receipt);
         } else assert.equal(receipt, undefined);
         return response.statusCode;
       };
     }
-    return { provider, env, audience, sign, start, deliver: await start() };
+    return { provider, env, audience, sign, start, receiptFor, deliver: await start() };
   }
   return { listen, stage: await pair(staging), live: await pair(production) };
 }

@@ -5,10 +5,10 @@ set -eu
 export PORT="$port" SIGNPUDDLE_ORIGIN="https://$host"
 case "$2" in
   verify-registration) exec node deploy/verify-registration.mjs ;;
-  claims)
+  claims|reconcile-claims)
     require_claim_pair
     export PORT="$claims_port"
-    account="${account}-claims" role=claims
+    account="${account}-claims" role=claims command=reconcile-claims
     ;;
   web) command=server role=web ;;
   worker) command=worker role=worker ;;
@@ -31,5 +31,5 @@ if [ "$1" = staging ] && [ "$2" != reconcile ]; then
     : "${CF_ACCESS_CLIENT_ID:?Missing staging Access ID}" "${CF_ACCESS_CLIENT_SECRET:?Missing staging Access secret}"
   fi
 fi
-if [ "$role" = claims ]; then exec node dist/server.js --claims; fi
+if [ "$2" = claims ]; then exec node dist/server.js --claims; fi
 exec node "dist/$command.js"
