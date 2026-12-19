@@ -8,9 +8,14 @@ case "${1-}" in
   production)
     db=signpuddle account=svc-signpuddle
     host=signpuddle.org port="${SIGNPUDDLE_PORT:-3200}" origin="${SIGNPUDDLE_ORIGIN_PORT:-3280}"
+    if [ "${SIGNPUDDLE_ORIGIN-}" = https://www.signpuddle.org ]; then host=www.signpuddle.org; fi
     release_root="${SIGNPUDDLE_RELEASE_ROOT:-/srv/signpuddle}"
     ;;
   *) echo 'Expected staging or production' >&2; exit 2 ;;
 esac
+if [ "${SIGNPUDDLE_ORIGIN-https://$host}" != "https://$host" ] || [ "${AUTH_MODE-oidc}" != oidc ]; then
+  echo 'Invalid Nexus origin or authentication mode' >&2
+  exit 2
+fi
 pgport="${PGPORT:-5432}"
 media_root="${MEDIA_ROOT:-/var/lib/$account}"

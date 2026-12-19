@@ -1,5 +1,6 @@
+import { once } from 'node:events';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { test } from 'node:test';
@@ -141,3 +142,113 @@ async function restore(t, { root, container, sql, url }, cid) {
     "SELECT '/public/' || c.id || '/' || media_generation || '/' || m.id || '.png' FROM media m JOIN entries e ON m.entry_id=e.id JOIN collections c ON c.id=e.collection_id");
   assert.ok((await readFile(root + path)).equals(await readFile(destination + path)));
 }
+
+test('offline release check binds the proposed Login client and rejects premature claim delivery', () => {
+  const www = {
+    issuer: 'https://login.signwriting.org',
+    client: {
+      id: 'signpuddle-www', secret: 'synthetic-www', site: 'www.signpuddle.org',
+      redirectUri: 'https://www.signpuddle.org/auth/callback', postLogoutUri: 'https://www.signpuddle.org/signed-out',
+      backchannelLogoutUri: 'http://127.0.0.1:3200/oidc/backchannel-logout',
+    },
+  };
+  const apex = {
+    issuer: www.issuer,
+    client: {
+      id: 'signpuddle', secret: 'synthetic-apex', site: 'signpuddle.org',
+      redirectUri: 'https://signpuddle.org/auth/callback', postLogoutUri: 'https://signpuddle.org/signed-out',
+      backchannelLogoutUri: www.client.backchannelLogoutUri,
+    },
+  };
+  const staging = {
+    issuer: 'https://login-test.signwriting.org',
+    client: {
+      id: 'signpuddle-test', secret: 'synthetic-staging', site: 'test.signpuddle.org',
+      redirectUri: 'https://test.signpuddle.org/auth/callback', postLogoutUri: 'https://test.signpuddle.org/signed-out',
+      backchannelLogoutUri: 'http://127.0.0.1:4201/oidc/backchannel-logout',
+    },
+  };
+  const check = (registration, client = {}, issuer = registration.issuer) => {
+    const stage = registration === staging;
+    const result = spawnSync('deploy/start', [stage ? 'staging' : 'production', 'verify-registration'], {
+      env: {
+        PATH: process.env.PATH, SIGNPUDDLE_ORIGIN: 'https://' + registration.client.site,
+        OIDC_CLIENT_SECRET: registration.client.secret, SIGNPUDDLE_PORT: stage ? '4201' : '3200',
+      },
+      input: JSON.stringify({ issuer, client: { ...registration.client, ...client } }), encoding: 'utf8',
+    });
+    assert.doesNotMatch(result.stdout + result.stderr, /synthetic/);
+    return result.status;
+  };
+  for (const registration of [www, apex, staging]) {
+    assert.equal(check(registration), 0);
+    assert.equal(check(registration, { receiveClaims: true }), 1);
+    assert.equal(check(registration, { backchannelLogoutUri: 'https://' + registration.client.site + '/oidc/backchannel-logout' }), 1);
+  }
+  for (const field of ['id', 'secret', 'site', 'redirectUri', 'postLogoutUri']) {
+    assert.equal(check(www, { [field]: apex.client[field] }), 1, field);
+    assert.equal(check(staging, { [field]: www.client[field] }), 1, field);
+  }
+  assert.equal(check(www, {}, staging.issuer), 1);
+  assert.equal(check(www, { redirectUri: www.client.redirectUri + '?next=/' }), 1);
+});
+
+test('www sign-in accepts only www Site Grants and private logout for the registered audience', async t => {
+  const { web } = await release(t);
+  const listen = await httpsFixture(t);
+  const issuer = 'https://login.signwriting.org';
+  let local;
+  const provider = await login(async (host, app) => {
+    local = await listen(host, app);
+    return issuer;
+  }, '127.0.0.2', 'signpuddle-www');
+  const request = fetch;
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    const target = new URL(url);
+    assert.equal(target.origin, issuer);
+    assert.equal(options.redirect, 'manual');
+    const headers = new Headers(options.headers);
+    assert.equal(headers.has('cf-access-client-secret'), false);
+    return request(local + target.pathname, options);
+  });
+  const app = express();
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server[Symbol.asyncDispose]());
+  const port = server.address().port;
+  const base = 'http://127.0.0.1:' + port;
+  const env = { SIGNPUDDLE_ORIGIN: 'https://www.signpuddle.org', OIDC_CLIENT_SECRET: 'synthetic-secret', SIGNPUDDLE_PORT: String(port) };
+  app.use((req, _res, next) => {
+    if (req.path !== '/oidc/backchannel-logout') req.headers.host = 'www.signpuddle.org';
+    next();
+  });
+  app.use(createApp(web, env));
+  const get = (path, cookie = '') => request(base + path, { headers: { cookie }, redirect: 'manual' });
+  async function signIn(site) {
+    provider.response.profile = { site_grants: [{ site, scope: 'global', role: 'admin' }] };
+    provider.response.claims = { sid: site };
+    const start = await get('/auth/sign-in');
+    const authorize = new URL(start.headers.get('location'));
+    assert.equal(authorize.origin, issuer);
+    assert.equal(authorize.searchParams.get('client_id'), 'signpuddle-www');
+    assert.equal(authorize.searchParams.get('redirect_uri'), 'https://www.signpuddle.org/auth/callback');
+    const redirect = await request(local + authorize.pathname + authorize.search, { redirect: 'manual' });
+    const callback = new URL(redirect.headers.get('location'));
+    const result = await get(callback.pathname + callback.search, start.headers.get('set-cookie').split(';')[0]);
+    assert.equal(result.status, 303);
+    const cookie = result.headers.getSetCookie().find(value => value.startsWith('__Host-signpuddle='));
+    assert.doesNotMatch(cookie, /Domain=/i);
+    return cookie.split(';')[0];
+  }
+  assert.equal((await get('/en/collections/new', await signIn('signpuddle.org'))).status, 403);
+  const cookie = await signIn('www.signpuddle.org');
+  assert.equal((await get('/en/collections/new', cookie)).status, 200);
+  const deliver = (claims, headers) => request(base + '/oidc/backchannel-logout', {
+    method: 'POST', headers, body: new URLSearchParams({ logout_token: provider.logoutToken('www.signpuddle.org', claims) }),
+  });
+  assert.equal((await deliver({}, { 'x-forwarded-host': 'www.signpuddle.org' })).status, 404);
+  assert.equal((await deliver({ aud: 'signpuddle' })).status, 400);
+  assert.equal((await get('/auth/session', cookie)).status, 200);
+  assert.equal((await deliver({})).status, 200);
+  assert.equal((await get('/auth/session', cookie)).status, 401);
+});

@@ -89,7 +89,7 @@ export function activityRegistration(env: NodeJS.ProcessEnv) {
   if ((env.AUTH_MODE ?? 'oidc') !== 'oidc' || !env.ACTIVITY_TOKEN_FILE) throw Error('Invalid activity configuration');
   const destination = activityDestination(env);
   const token = secretFile(env.ACTIVITY_TOKEN_FILE).replace(/\r?\n$/, '');
-  if (!/^[0-9a-f]{64}$/.test(token) || token === env.OIDC_CLIENT_SECRET) throw Error('Invalid activity token');
+  if (!/^[0-9a-f]{64}$/.test(token) || token === env.OIDC_CLIENT_SECRET || token === env.CF_ACCESS_CLIENT_SECRET) throw Error('Invalid activity token');
   const access = stagingAccess(env);
   return access ? { ...destination, token, access } : { ...destination, token };
 }

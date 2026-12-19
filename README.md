@@ -162,6 +162,7 @@ the checkout. Confirm the registration with the Login operator before use.
 | --- | --- | --- | --- |
 | https://test.signpuddle.org | https://login-test.signwriting.org | signpuddle-test | test.signpuddle.org |
 | https://signpuddle.org | https://login.signwriting.org | signpuddle | signpuddle.org |
+| https://www.signpuddle.org | https://login.signwriting.org | signpuddle-www | www.signpuddle.org |
 
 Register exactly `<origin>/auth/callback` and `<origin>/signed-out`. Independent
 installations supply `OIDC_ISSUER` (HTTPS origin), `OIDC_CLIENT_ID` and
@@ -179,7 +180,7 @@ confirmation and **Sign out**. When access expires without renewal,
 **Continue session** tries silent authorization with Login. If Login
 requires interaction, choose **Sign in**. The session controls keep the
 selected interface language through confirmation and sign-out. On the
-two Nexus sites, **My account** and **Linked identities** open at the
+Nexus hosts, **My account** and **Linked identities** open at the
 configured Login issuer. Local installations use their own password
 forms and omit these links.
 
@@ -262,6 +263,7 @@ The listener is the same SignPuddle service used by nginx.
 | Client ID | PORT | backchannelLogoutUri |
 | --- | --- | --- |
 | signpuddle-test | 3201 | http://127.0.0.1:3201/oidc/backchannel-logout |
+| signpuddle-www | 3200 | http://127.0.0.1:3200/oidc/backchannel-logout |
 | signpuddle | 3200 | http://127.0.0.1:3200/oidc/backchannel-logout |
 
 Independent installations use their own listener port on `127.0.0.1`.
@@ -659,10 +661,10 @@ rejections, pending totals, verified checksums and policy reviews.
 
 ## Legacy claims (synthetic verification only)
 
-On either Nexus site, **My session** links signed-in writers to the matching
+On Nexus, **My session** links signed-in writers to the matching
 Login issuer's localized `/connect-signpuddle` page. Login owns password proof,
 recovery and conflict review. Connecting there does not yet activate rights
-here. Login at `4d55944` has no authenticated claim feed. UserInfo, browser
+here. Keep Login delivery disabled until receiver readiness. UserInfo, browser
 input and Site Grants cannot establish ownership of a legacy username.
 
 Migration 014 adds the binding and review records. The only caller of
@@ -799,7 +801,7 @@ legacy jobs are separate cutover work. All examples below use Bash.
 
 | Binding | staging | production |
 | --- | --- | --- |
-| Public host | test.signpuddle.org | signpuddle.org |
+| Public host | test.signpuddle.org | signpuddle.org by default, www.signpuddle.org after coordination |
 | Login issuer host | login-test.signwriting.org | login.signwriting.org |
 | Unix account and group | svc-signpuddle-test | svc-signpuddle |
 | PostgreSQL database and role prefix | signpuddle_test | signpuddle |
@@ -894,6 +896,65 @@ Confirm the [registration](#sign-in-with-login), callback, signed-out URI,
 renewal consent, [loopback logout URI](#back-channel-logout) and site-bound
 new_signs token with the matching Login operator. Verify distinct issuer
 keys, client secrets, renewal keys and tokens privately. Record pass/fail only.
+
+### Coordinating the www registration
+
+Production defaults to `https://signpuddle.org`. Keep that configuration
+until the SignPuddle, Login and ingress operators schedule the switch
+together. Both production choices use the same production instance, one
+at a time. Staging stays on `https://test.signpuddle.org` with its own
+database, storage, roles, keys and synthetic accounts. Local authentication
+is unavailable on all three hosts.
+
+1. Rehearse staging first. Agree on the exact [Login registration](#sign-in-with-login)
+   and [private listener](#back-channel-logout). For www provision the distinct
+   `signpuddle-www` client, `https://www.signpuddle.org/auth/callback` and
+   `https://www.signpuddle.org/signed-out`. Use fresh client and renewal
+   secrets. Review and appoint Site Grants explicitly for `www.signpuddle.org`.
+   Preserve the apex registration for rollback. Keep `receiveClaims` unset.
+   Apex is never eligible. This release has no receiver. Only after separate
+   receiver verification may Login enable delivery on one paired registration
+   per issuer, with the staging service path admitted separately from browsers.
+2. Register a fresh site-bound `new_signs` token. Drain the old reporting
+   queue and agree with Login how to retire apex totals before resuming
+   the timer. Rebuilding reports under www includes historical days, so
+   summing both sites would double-count activity.
+3. Prepare TLS, DNS and the outer proxy for both production names. Preserve
+   the exact Host without a port on the shared production listener. Disable
+   generic redirects, caching and sensitive logs. Export
+   `SIGNPUDDLE_ORIGIN=https://www.signpuddle.org` when rendering production
+   and set it in **both** production login.env and activity.env. Keep any
+   explicit OIDC settings consistent. Do not load Login secrets into the
+   reporting service.
+4. From the built release with the matching protected Login environment
+   loaded, check the proposed registration offline before switching.
+
+   ```sh
+   deploy/start "$instance" verify-registration < "$private_registration"
+   deploy/nginx/render "$instance" > "$candidate"
+   ```
+
+   Use a protected 0600 JSON file outside the checkout with `issuer` and
+   one `client` object containing Login's `id`, `secret`, `site`, `redirectUri`,
+   `postLogoutUri`, `backchannelLogoutUri` and any `receiveClaims` setting.
+   Never copy Login's issuer keys or other clients. The check compares
+   local settings only. Confirm separate secrets across environments
+   privately. Record pass or fail and remove the temporary input.
+5. Follow [release and rollback](#release-and-rollback) with ingress closed.
+   Drain pending sign-ins, revoke old sessions and require fresh sign-in.
+   Validate the generated include with `nginx -t`. Check www health, sign-in,
+   sign-out, private logout, literal grant scope and SignBank destinations.
+   The apex server strips credentials and temporarily redirects only GET
+   and HEAD reading links for the directory, Collections, searches and
+   Entries. Verify callbacks, logout, service requests and writes never
+   redirect. Do not migrate cookies or visit state.
+
+For rollback close both hosts, stop services and timers, retire www sessions
+and restore the previous apex client, grants, secrets, telemetry registration,
+units and ingress together. Remove the www selection from the operator shell
+and both environment files. Restore the matching include and release, check
+nginx and repeat the apex checks before reopening. Keep claim delivery off
+and confirm which site owns historical reports before resuming delivery.
 
 ### Ingress
 

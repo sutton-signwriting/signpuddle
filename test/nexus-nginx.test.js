@@ -1,6 +1,10 @@
+import http from 'node:http';
+import { once } from 'node:events';
+import { createApp } from '../dist/app.js';
+import { release } from '../support/release.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { docker } from '../support/service.js';
 
@@ -43,6 +47,7 @@ async function exerciseOrigin(t, frozen, access) {
   for (const stage of [true, false]) {
     const host = stage ? 'test.signpuddle.org' : 'signpuddle.org';
     const base = 'http://' + await docker('port', id, stage ? '3281' : '3280');
+    const send = (path, { headers, method }) => request(base, host, path, method, headers);
     const paths = ['/healthz', '/assets/example', '/media' + media, '/exports' + entry, '/oidc/backchannel-logout'];
     const headers = {
       'cf-connecting-ip': '192.0.2.33', 'cf-access-client-id': 'id', 'cf-access-client-secret': 'secret',
@@ -51,30 +56,113 @@ async function exerciseOrigin(t, frozen, access) {
       cookie: 'CF_Authorization=gate; __Host-signpuddle=abc; __Host-signpuddle-login=xyz',
     };
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
-      const response = await fetch(base + '/en/collections/new', {
+      const response = await send('/en/collections/new', {
         method, headers: { ...headers, 'cf-access-jwt-assertion': 'synthetic' },
       });
       assert.equal(response.status, frozen ? 503 : 200);
       if (frozen) assert.equal(response.headers.get('cache-control'), 'no-store');
       if (stage) assert.equal(response.headers.get('x-robots-tag'), 'noindex, nofollow');
     }
-    const logout = await fetch(base + '/auth/sign-out', {
+    const logout = await send('/auth/sign-out', {
       method: 'POST', headers: { ...headers, 'cf-access-jwt-assertion': 'synthetic' },
     });
     assert.equal(logout.status, 200);
     for (const path of paths) {
-      const anonymous = await fetch(base + path, { headers });
+      const anonymous = await send(path, { headers });
       assert.equal(anonymous.status, stage && access !== 'off' ? 403 : path.startsWith('/oidc') ? 404 : 200);
       if (stage) assert.equal(anonymous.headers.get('x-robots-tag'), 'noindex, nofollow');
-      const response = await fetch(base + path, {
+      const response = await send(path, {
         headers: { ...headers, 'cf-access-jwt-assertion': 'synthetic' },
         method: path.startsWith('/oidc') ? 'POST' : 'GET',
       });
       assert.equal(response.headers.get('x-robots-tag'), stage ? 'noindex, nofollow' : null);
       if (path.startsWith('/oidc')) assert.equal(response.status, 404);
-      else if (path.includes(uuid)) assert.equal(await response.text(), stage ? 'staging' : 'production');
-      else assert.equal(await response.text(), (stage ? '3201' : '3200') +
+      else if (path.includes(uuid)) assert.equal(response.body, stage ? 'staging' : 'production');
+      else assert.equal(response.body, (stage ? '3201' : '3200') +
         '|' + host + '|' + host + '|192.0.2.33|https||||||__Host-signpuddle=abc; __Host-signpuddle-login=xyz|https://' + host);
     }
   }
 }
+
+async function request(base, host, path, method = 'GET', headers = {}) {
+  const req = http.request(base + path, { method, headers: { ...headers, host } });
+  req.end();
+  const [response] = await once(req, 'response');
+  const chunks = [];
+  for await (const chunk of response) chunks.push(chunk);
+  return { status: response.statusCode, headers: new Headers(response.headers), body: Buffer.concat(chunks).toString() };
+}
+
+test('paired nginx keeps apex reading links anonymous and isolates the www service', async t => {
+  const { web, owner, root } = await release(t);
+  await owner.query(await readFile('db/demo.sql', 'utf8'));
+  const origin = 'https://www.signpuddle.org';
+  const env = { SIGNPUDDLE_ORIGIN: origin, OIDC_CLIENT_SECRET: 'synthetic' };
+  const seen = [];
+  const app = createApp(web, env);
+  const server = http.createServer((req, res) => {
+    seen.push(req.headers);
+    app(req, res);
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const reservation = http.createServer().listen(0, '127.0.0.1');
+  await once(reservation, 'listening');
+  const port = reservation.address().port;
+  await reservation[Symbol.asyncDispose]();
+  const conf = root + '/server.conf';
+  await writeFile(conf, execFileSync('deploy/nginx/render', ['production'], {
+    env: { SIGNPUDDLE_ORIGIN: origin, SIGNPUDDLE_PORT: server.address().port, SIGNPUDDLE_ORIGIN_PORT: port },
+  }));
+  const id = await docker('run', '-d', '--network=host', '-v', conf + ':/etc/nginx/conf.d/default.conf:ro', 'nginx:1.28-alpine');
+  t.after(() => docker('rm', '-f', id));
+  await docker('exec', id, 'nginx', '-t');
+  const base = 'http://127.0.0.1:' + port;
+  const apex = (path, method) => request(base, 'signpuddle.org', path, method, {
+    cookie: '__Host-signpuddle=abc; __Host-signpuddle-login=xyz', authorization: 'Bearer private',
+    'cf-access-client-secret': 'private', 'x-forwarded-host': 'wrong.test',
+  });
+  const collection = '/pt-BR/collections/00000000-0000-4000-8000-000000000001';
+  const entry = collection + '/entries/10000000-0000-4000-8000-000000000001';
+  for (const path of ['/', '/ar/?country=BR', collection, collection + '/search?q=Flor&mode=exact', entry]) {
+    for (const method of ['GET', 'HEAD']) {
+      const response = await apex(path, method);
+      assert.equal(response.status, 302, path);
+      assert.equal(response.headers.get('location'), origin + path);
+      assert.equal(response.headers.get('set-cookie'), null);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.equal(seen.at(-1).cookie, undefined);
+      assert.equal(seen.at(-1).authorization, undefined);
+      assert.equal(seen.at(-1)['cf-access-client-secret'], undefined);
+    }
+  }
+  for (const path of ['/auth/callback?code=private', '/auth/sign-in', '/signed-out?state=x', '/account-claims',
+    '/oidc/backchannel-logout', '/en/drafts', collection + '/entries/new', entry + '/edit', '/?%63ode=x', '//wrong.test/']) {
+    const response = await apex(path);
+    assert.equal(response.status, 404, path);
+    assert.equal(response.headers.get('location'), null);
+  }
+  const before = seen.length;
+  for (const path of [entry, '/auth/callback', '/auth/sign-out', '/account-claims', '/oidc/backchannel-logout']) {
+    const response = await apex(path, 'POST');
+    assert.equal(response.status, 405);
+    assert.equal(response.headers.get('location'), null);
+  }
+  for (const host of ['test.signpuddle.org', 'wrong.test', 'www.signpuddle.org:8443']) {
+    assert.equal((await request(base, host, '/healthz')).status, 421);
+  }
+  assert.equal((await request(base, 'www.signpuddle.org', '/oidc/backchannel-logout', 'POST')).status, 404);
+  assert.equal(seen.length, before);
+  assert.equal((await request(base, 'www.signpuddle.org', entry)).status, 200);
+  assert.equal(seen.at(-1).host, 'www.signpuddle.org');
+  const upstream = 'http://127.0.0.1:' + server.address().port;
+  // A stale proxy for another instance must not serve sessions or consume callbacks.
+  for (const path of ['/auth/session', '/auth/callback?code=x', '/signed-out', entry]) {
+    const stale = await request(upstream, 'test.signpuddle.org', path);
+    assert.equal(stale.status, 421);
+    assert.equal(stale.headers.get('location'), null);
+    assert.equal(stale.headers.get('set-cookie'), null);
+  }
+  const legacy = await request(upstream, 'signbank.org', '/sp20/canvas.php?ui=7&sgn=42&sid=1');
+  assert.equal(legacy.headers.get('location'), origin + entry);
+});

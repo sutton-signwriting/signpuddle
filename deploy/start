@@ -2,7 +2,9 @@
 # systemd entry point. Derive the non-secret bindings together from the unit instance.
 set -eu
 . "$(dirname "$0")/instance"
+export PORT="$port" SIGNPUDDLE_ORIGIN="https://$host"
 case "$2" in
+  verify-registration) exec node deploy/verify-registration.mjs ;;
   web) command=server role=web ;;
   worker) command=worker role=worker ;;
   activity) command=report-activity role=activity ;;
@@ -10,7 +12,6 @@ case "$2" in
   migrate) command=migrate role=owner ;;
   *) exit 2 ;;
 esac
-export PORT="$port" SIGNPUDDLE_ORIGIN="https://$host"
 export AUTH_MODE=oidc MEDIA_ROOT="$media_root" PGPORT="$pgport"
 export DATABASE_URL="postgres://${db}_${role}@127.0.0.1:$pgport/$db"
 if [ "$role" = owner ]; then

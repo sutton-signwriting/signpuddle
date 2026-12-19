@@ -115,11 +115,21 @@ test('the timer requires an isolated registration and mode-600 service token, an
   assert.deepEqual(activityRegistration(env), {
     issuer: 'https://login-test.signwriting.org', site: 'test.signpuddle.org', token: registration.token,
   });
+  const www = { ...env, SIGNPUDDLE_ORIGIN: 'https://www.signpuddle.org' };
+  assert.deepEqual(activityRegistration(www), {
+    issuer: 'https://login.signwriting.org', site: 'www.signpuddle.org', token: registration.token,
+  });
+  for (const settings of [
+    { OIDC_SITE: 'signpuddle.org' }, { OIDC_CLIENT_ID: 'signpuddle-test' },
+    { OIDC_ISSUER: 'https://login-test.signwriting.org' }, { OIDC_CLIENT_SECRET: registration.token },
+    { CF_ACCESS_CLIENT_ID: 'id', CF_ACCESS_CLIENT_SECRET: 'secret' },
+  ]) assert.throws(() => activityRegistration({ ...www, ...settings }));
   assert.throws(() => activityRegistration({ ...env, CF_ACCESS_REQUIRED: '1' }), /Access/);
   assert.throws(() => activityRegistration({ ...env, CF_ACCESS_CLIENT_ID: 'synthetic-id' }), /Access/);
   const gated = { ...env, CF_ACCESS_REQUIRED: '1', CF_ACCESS_CLIENT_ID: 'synthetic-id', CF_ACCESS_CLIENT_SECRET: 'synthetic-access' };
   assert.throws(() => activityRegistration({ ...gated, SIGNPUDDLE_ORIGIN: 'https://signpuddle.org' }));
   assert.throws(() => activityRegistration({ ...gated, CF_ACCESS_CLIENT_ID: '' }));
+  assert.throws(() => activityRegistration({ ...gated, CF_ACCESS_CLIENT_SECRET: registration.token }));
   assert.deepEqual(activityRegistration(gated).access, { id: 'synthetic-id', secret: 'synthetic-access' });
   assert.throws(() => activityRegistration({ ...env, OIDC_SITE: 'signpuddle.org' }));
   assert.throws(() => activityRegistration({ ...env, OIDC_ISSUER: 'https://login.signwriting.org' }));

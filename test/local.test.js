@@ -51,9 +51,10 @@ before(async t => {
   `);
 });
 
-test('local auth is explicit and unavailable on either Nexus host', () => {
+test('local auth is explicit and unavailable on any Nexus host', () => {
   assert.doesNotThrow(() => createApp({}, local));
-  for (const origin of ['https://signpuddle.org', 'https://test.signpuddle.org', 'http://offline.test', undefined]) {
+  for (const origin of ['https://signpuddle.org', 'https://test.signpuddle.org', 'https://www.signpuddle.org',
+    'https://www.signpuddle.org.:444', 'http://offline.test', undefined]) {
     assert.throws(() => createApp({}, { ...local, SIGNPUDDLE_ORIGIN: origin }));
   }
   assert.throws(() => createApp({}, { AUTH_MODE: 'automatic' }));

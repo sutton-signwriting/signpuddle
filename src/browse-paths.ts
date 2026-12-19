@@ -360,9 +360,9 @@ export function sessionPath(locale?: Locale) {
   return locale ? '/auth/session?locale=' + locale : '/auth/session';
 }
 
-export function destination(value: unknown, intent: Intent = 'sign-in'): Destination | undefined {
+export function destination(value: unknown, intent: Intent | 'bookmark' = 'sign-in'): Destination | undefined {
   if (value === undefined) value = intent === 'sign-in' ? '/' : '/auth/session';
-  if (intent !== 'sign-in') {
+  if (intent === 'continue' || intent === 'step-up') {
     const locale = locales.find(tag => value === sessionPath(tag));
     if (value === sessionPath(locale)) return { locale, path: value };
   }
@@ -372,9 +372,9 @@ export function destination(value: unknown, intent: Intent = 'sign-in'): Destina
   const locale = supportedLocale(/^\/([^/]+)\//.exec(rawPath)?.[1]);
   const route = locale ? rawPath.slice(locale.length + 1) : rawPath;
   const path = locale ? localized(locale, route) : route;
-  if (locale && query === undefined && protectedReturn(locale, path, intent)) return { locale, path };
+  if (intent !== 'bookmark' && locale && query === undefined && protectedReturn(locale, path, intent)) return { locale, path };
   if (intent === 'step-up' || (intent === 'continue' && (!locale || route !== '/'))) return;
-  if (locale) {
+  if (intent !== 'bookmark' && locale) {
     const tool = /^\/collections\/([^/]+)\/tools\/([^/]+)$/.exec(route);
     if (tool && isUuid(tool[1])) {
       const root = localized(locale, browsePage({ cid: tool[1] }).root);

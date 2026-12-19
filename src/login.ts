@@ -4,6 +4,7 @@ import { isUuid } from './collections.js';
 import * as oidc from 'openid-client';
 
 const nexus = new Map([
+  ['https://www.signpuddle.org', { issuer: 'https://login.signwriting.org', clientId: 'signpuddle-www', logoutPort: 3200 }],
   ['https://signpuddle.org', { issuer: 'https://login.signwriting.org', clientId: 'signpuddle', logoutPort: 3200 }],
   ['https://test.signpuddle.org', { issuer: 'https://login-test.signwriting.org', clientId: 'signpuddle-test', logoutPort: 3201 }],
 ]);
@@ -12,11 +13,15 @@ export function httpsOrigin(value: string | undefined): value is string {
   return !!value && value.startsWith('https://') && URL.canParse(value) && new URL(value).origin === value;
 }
 
+function nexusHost(origin: string) {
+  return nexus.has('https://' + new URL(origin).hostname.replace(/\.+$/, ''));
+}
+
 export function localOrigin(env: NodeJS.ProcessEnv) {
   if (env.AUTH_MODE === undefined || env.AUTH_MODE === 'oidc') return;
   if (env.AUTH_MODE !== 'local') throw Error('Invalid AUTH_MODE');
   const origin = env.SIGNPUDDLE_ORIGIN;
-  if (!httpsOrigin(origin) || nexus.has('https://' + new URL(origin).hostname.replace(/\.$/, ''))) {
+  if (!httpsOrigin(origin) || nexusHost(origin)) {
     throw Error('Local accounts require an independent HTTPS origin');
   }
   return origin;
@@ -25,33 +30,43 @@ export function localOrigin(env: NodeJS.ProcessEnv) {
 export function stagingAccess(env: NodeJS.ProcessEnv) {
   const { CF_ACCESS_CLIENT_ID: id, CF_ACCESS_CLIENT_SECRET: secret } = env;
   if (id === undefined && secret === undefined && env.CF_ACCESS_REQUIRED !== '1') return;
-  if (env.SIGNPUDDLE_ORIGIN !== 'https://test.signpuddle.org' || !id?.trim() || !secret?.trim()) {
+  if (env.SIGNPUDDLE_ORIGIN !== 'https://test.signpuddle.org' || !id?.trim() || !secret?.trim() ||
+      secret === env.OIDC_CLIENT_SECRET) {
     throw Error('Invalid staging Access configuration');
   }
   return { id, secret };
 }
 
-export function activityDestination(env: NodeJS.ProcessEnv) {
-  const origin = env.SIGNPUDDLE_ORIGIN;
-  if (!httpsOrigin(origin)) throw Error('Invalid activity origin');
+function nexusRegistration(origin: string, env: NodeJS.ProcessEnv) {
   const preset = nexus.get(origin);
   const site = new URL(origin).hostname;
-  if (!preset || (env.OIDC_SITE ?? site) !== site || (env.OIDC_ISSUER ?? preset.issuer) !== preset.issuer) {
-    throw Error('Invalid activity registration');
+  if (!preset) {
+    if (nexusHost(origin) || nexus.has('https://' + env.OIDC_SITE)) throw Error('Invalid Login registration');
+    return;
   }
-  return { issuer: preset.issuer, site };
+  if ((env.OIDC_SITE ?? site) !== site || (env.OIDC_ISSUER ?? preset.issuer) !== preset.issuer ||
+      (env.OIDC_CLIENT_ID ?? preset.clientId) !== preset.clientId) {
+    throw Error('Invalid Login registration');
+  }
+  return { ...preset, site };
+}
+
+export function activityDestination(env: NodeJS.ProcessEnv) {
+  const origin = env.SIGNPUDDLE_ORIGIN;
+  const preset = httpsOrigin(origin) && nexusRegistration(origin, env);
+  if (!preset) throw Error('Invalid activity registration');
+  return { issuer: preset.issuer, site: preset.site };
 }
 
 export function configureLogin(env: NodeJS.ProcessEnv) {
   const { SIGNPUDDLE_ORIGIN: origin, OIDC_CLIENT_SECRET: secret } = env;
   if (!env.AUTH_MODE && !origin && !Object.keys(env).some(key => key.startsWith('OIDC_'))) return;
   if (!httpsOrigin(origin) || !secret?.trim()) throw Error('Missing or invalid Login registration');
-  const preset = nexus.get(origin);
+  const preset = nexusRegistration(origin, env);
   const issuer = env.OIDC_ISSUER ?? preset?.issuer;
   const clientId = env.OIDC_CLIENT_ID ?? preset?.clientId;
   const site = env.OIDC_SITE ?? new URL(origin).hostname;
-  if (!httpsOrigin(issuer) || !clientId?.trim() || !site || site !== site.trim() || site === '*' ||
-      (preset && (issuer !== preset.issuer || clientId !== preset.clientId || site !== new URL(origin).hostname))) {
+  if (!httpsOrigin(issuer) || !clientId?.trim() || !site || site !== site.trim() || site === '*') {
     throw Error('Invalid Login registration');
   }
   const access = stagingAccess(env);
@@ -67,6 +82,7 @@ export function configureLogin(env: NodeJS.ProcessEnv) {
   });
   const allowRenewal = env.OIDC_ALLOW_RENEWAL === 'true';
   const tokenKey = partnerKey(env, allowRenewal);
+  if (access && tokenKey?.toString('base64url') === access.secret) throw Error('Invalid staging Access configuration');
   const callback = origin + '/auth/callback';
   const signedOut = origin + '/signed-out';
   let pending: Promise<oidc.Configuration> | undefined;

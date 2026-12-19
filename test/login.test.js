@@ -35,6 +35,10 @@ before(async t => {
   partner = async (provider, options = {}) => {
     const app = express();
     const base = await listen('127.0.0.1', app);
+    if (options.SIGNPUDDLE_ORIGIN) app.use((req, _res, next) => {
+      req.headers.host = new URL(options.SIGNPUDDLE_ORIGIN).host;
+      next();
+    });
     app.use(createApp(db, {
       SIGNPUDDLE_ORIGIN: base, OIDC_ISSUER: provider.issuer, OIDC_SITE: 'synthetic.test',
       OIDC_CLIENT_ID: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-secret', ...options,

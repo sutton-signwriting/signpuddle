@@ -1,5 +1,5 @@
 import { failures } from './monitor.js';
-import { searchQuery } from './browse-paths.js';
+import { destination, searchQuery } from './browse-paths.js';
 import type { RequestHandler } from 'express';
 import type { Pool } from 'pg';
 import nunjucks from 'nunjucks';
@@ -78,6 +78,18 @@ async function resolve(db: Pool, page: string, params: URLSearchParams, origin: 
   const collection = root + 'collections/' + target.id;
   if (tool) return collection + '/tools/' + page.slice(0, -4) + (sid ? '?entry=' + target.entry : '');
   return sid ? collection + '/entries/' + target.entry : collection + suffix;
+}
+
+export function apexBookmarks(origin: string): RequestHandler {
+  return (req, res, next) => {
+    if (req.headers.host !== 'signpuddle.org') return next();
+    res.set('Cache-Control', 'no-store');
+    res.set('Referrer-Policy', 'no-referrer');
+    if (req.method !== 'GET' && req.method !== 'HEAD') return res.status(405).end();
+    const target = destination(req.originalUrl, 'bookmark');
+    if (!target) return res.status(404).end();
+    res.redirect(302, origin + target.path);
+  };
 }
 
 export function bookmarks(db: Pool, origin: string, media: boolean, status = '302'): RequestHandler {

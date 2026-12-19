@@ -12,10 +12,39 @@ const staging = {
 };
 const issuer = 'https://login-test.signwriting.org';
 
+const production = {
+  SIGNPUDDLE_ORIGIN: 'https://www.signpuddle.org', OIDC_CLIENT_SECRET: 'synthetic-production',
+};
+
+test('paired production uses its own literal Login site, audience and browser destinations', () => {
+  const registration = configureLogin(production);
+  assert.equal(registration.site, 'www.signpuddle.org');
+  assert.equal(registration.issuer, 'https://login.signwriting.org');
+  assert.equal(registration.clientId, 'signpuddle-www');
+  assert.equal(registration.callback, 'https://www.signpuddle.org/auth/callback');
+  assert.equal(registration.signedOut, 'https://www.signpuddle.org/signed-out');
+  for (const settings of [
+    { OIDC_SITE: 'signpuddle.org' }, { OIDC_CLIENT_ID: 'signpuddle' },
+    { OIDC_ISSUER: issuer }, { OIDC_CLIENT_ID: 'signpuddle-test' }, { OIDC_CLIENT_SECRET: ' ' },
+  ]) assert.throws(() => configureLogin({ ...production, ...settings }), /Login registration/);
+});
+
+test('a Nexus registration cannot fall back to independent OIDC under another host or port', () => {
+  for (const origin of ['https://www.signpuddle.org:444', 'https://www.signpuddle.org.', 'https://other.test']) {
+    assert.throws(() => configureLogin({
+      ...production, SIGNPUDDLE_ORIGIN: origin, OIDC_SITE: 'www.signpuddle.org',
+      OIDC_ISSUER: 'https://login.signwriting.org', OIDC_CLIENT_ID: 'signpuddle-www',
+    }), /Login registration/);
+  }
+});
+
 test('only the staging registration can use Login Access credentials', () => {
   for (const settings of [
     { SIGNPUDDLE_ORIGIN: 'https://signpuddle.org' },
     { SIGNPUDDLE_ORIGIN: 'https://independent.test', OIDC_ISSUER: issuer, OIDC_CLIENT_ID: 'example' },
+    { SIGNPUDDLE_ORIGIN: production.SIGNPUDDLE_ORIGIN },
+    { CF_ACCESS_CLIENT_SECRET: staging.OIDC_CLIENT_SECRET },
+    { CF_ACCESS_CLIENT_SECRET: 'A'.repeat(43), PARTNER_TOKEN_KEY: 'A'.repeat(43) },
     { CF_ACCESS_CLIENT_SECRET: undefined }, { CF_ACCESS_CLIENT_ID: '' },
   ]) assert.throws(() => configureLogin({ ...staging, ...settings }), /Access/);
 });
@@ -37,6 +66,8 @@ test('staging Login gates discovery, JWKS, exchange, UserInfo, renewal and revoc
     const headers = new Headers(options.headers);
     assert.equal(headers.get('cf-access-client-id'), 'synthetic-id');
     assert.equal(headers.get('cf-access-client-secret'), 'synthetic-access');
+    if (['/exchange', '/revoke'].includes(target.pathname)) assert.match(headers.get('authorization'), /^Basic /);
+    if (target.pathname === '/me') assert.match(headers.get('authorization'), /^Bearer /);
     paths.add(target.pathname);
     return request(local + target.pathname, options);
   });
@@ -54,6 +85,17 @@ test('staging Login gates discovery, JWKS, exchange, UserInfo, renewal and revoc
   assert.deepEqual(paths, new Set(['/.well-known/openid-configuration', '/keys', '/exchange', '/me', '/revoke']));
   provider.metadata.jwks_uri = 'https://login.signwriting.org/keys';
   await assert.rejects(configureLogin(staging).configuration(), /Invalid Login discovery/);
+});
+
+test('a staging Access redirect stops at the trusted issuer', async t => {
+  const destinations = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    destinations.push(String(url));
+    assert.equal(options.redirect, 'manual');
+    return Response.redirect('https://login.signwriting.org/discovery', 307);
+  });
+  await assert.rejects(configureLogin(staging).configuration());
+  assert.deepEqual(destinations, ['https://login-test.signwriting.org/.well-known/openid-configuration']);
 });
 
 test('staging smoke only requests challenges for explicit Access checks', async () => {
@@ -74,7 +116,7 @@ test('only an Access challenge confirms the public gate, including on logout and
 });
 
 test('Nexus logout follows the web listener, including deployment overrides', () => {
-  for (const [host, port] of [['test.signpuddle.org', 3201], ['signpuddle.org', 3200]]) {
+  for (const [host, port] of [['test.signpuddle.org', 3201], ['signpuddle.org', 3200], ['www.signpuddle.org', 3200]]) {
     const env = { SIGNPUDDLE_ORIGIN: 'https://' + host, OIDC_CLIENT_SECRET: 'synthetic' };
     assert.equal(configureLogin(env).logoutPort, port);
     assert.equal(configureLogin({ ...env, SIGNPUDDLE_PORT: '4200' }).logoutPort, 4200);
@@ -85,17 +127,26 @@ test('start binds each service to its instance and rejects incomplete staging Ac
   const dir = await mkdtemp('/tmp/nexus-start-');
   t.after(() => rm(dir, { recursive: true }));
   await writeFile(dir + '/id', '#!/bin/sh\necho "$ACCOUNT"', { mode: 0o755 });
-  await writeFile(dir + '/node', '#!/bin/sh\necho "$PORT $PGPORT $DATABASE_URL $MEDIA_ROOT"', { mode: 0o755 });
+  await writeFile(dir + '/node', '#!/bin/sh\necho "$PORT $PGPORT $DATABASE_URL $MEDIA_ROOT $SIGNPUDDLE_ORIGIN"', { mode: 0o755 });
   const start = (instance, role, settings = {}) => execFileSync('deploy/start', [instance, role], {
     encoding: 'utf8', stdio: 'pipe', env: {
       PATH: dir + ':/usr/bin', PGPASSWORD: 'synthetic',
       ACCOUNT: instance === 'staging' ? 'svc-signpuddle-test' : 'svc-signpuddle', ...settings,
     },
   }).trim();
-  assert.equal(start('production', 'web'), '3200 5432 postgres://signpuddle_web@127.0.0.1:5432/signpuddle /var/lib/svc-signpuddle');
+  assert.equal(start('production', 'web'), '3200 5432 postgres://signpuddle_web@127.0.0.1:5432/signpuddle /var/lib/svc-signpuddle https://signpuddle.org');
   const credentials = { CF_ACCESS_CLIENT_ID: 'id', CF_ACCESS_CLIENT_SECRET: 'secret' };
   for (const role of ['web', 'worker', 'activity']) {
-    const expected = `3201 5432 postgres://signpuddle_test_${role}@127.0.0.1:5432/signpuddle_test /var/lib/svc-signpuddle-test`;
+    assert.equal(start('production', role, { SIGNPUDDLE_ORIGIN: production.SIGNPUDDLE_ORIGIN }),
+      `3200 5432 postgres://signpuddle_${role}@127.0.0.1:5432/signpuddle /var/lib/svc-signpuddle https://www.signpuddle.org`);
+    for (const [instance, settings] of [
+      ['production', { SIGNPUDDLE_ORIGIN: staging.SIGNPUDDLE_ORIGIN }], ['staging', production],
+      ['production', { SIGNPUDDLE_ORIGIN: 'http://www.signpuddle.org' }], ['production', { AUTH_MODE: 'local' }],
+    ]) {
+      assert.throws(() => start(instance, role, settings), /Invalid Nexus/);
+      assert.throws(() => execFileSync('deploy/nginx/render', [instance], { env: settings, stdio: 'pipe' }), /Invalid Nexus/);
+    }
+    const expected = `3201 5432 postgres://signpuddle_test_${role}@127.0.0.1:5432/signpuddle_test /var/lib/svc-signpuddle-test https://test.signpuddle.org`;
     assert.equal(start('staging', role), expected);
     assert.equal(start('staging', role, credentials), expected);
     assert.equal(start('staging', role, { CF_ACCESS_REQUIRED: '1', ...credentials }), expected);
@@ -104,7 +155,7 @@ test('start binds each service to its instance and rejects incomplete staging Ac
     }
   }
   const env = { PGPORT: '5544', SIGNPUDDLE_PORT: '4201', SIGNPUDDLE_ORIGIN_PORT: '4281', MEDIA_ROOT: '/data/test' };
-  assert.equal(start('staging', 'web', env), '4201 5544 postgres://signpuddle_test_web@127.0.0.1:5544/signpuddle_test /data/test');
+  assert.equal(start('staging', 'web', env), '4201 5544 postgres://signpuddle_test_web@127.0.0.1:5544/signpuddle_test /data/test https://test.signpuddle.org');
   const nginx = execFileSync('deploy/nginx/render', ['staging'], { env, encoding: 'utf8' });
   for (const binding of ['listen 127.0.0.1:4281;', 'proxy_pass http://127.0.0.1:4201;',
     'alias /data/test/media/public/;', 'alias /data/test/exports/live/;']) assert.ok(nginx.includes(binding));

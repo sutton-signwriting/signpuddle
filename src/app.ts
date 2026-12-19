@@ -1,4 +1,4 @@
-import { bookmarks, bookmarkFont } from './bookmarks.js';
+import { apexBookmarks, bookmarks, bookmarkFont } from './bookmarks.js';
 import { privateExports } from './private-exports.js';
 import { imports } from './imports.js';
 import { publishMedia, withdrawal } from './media-publication.js';
@@ -83,6 +83,14 @@ function configureAuthentication(db: Pool, env: NodeJS.ProcessEnv) {
   const sessions = new Sessions(db, registration);
   const auth = authentication(db, registration, sessions);
   void sessions.retryClosures();
-  const routes = express.Router().use(backchannelLogout(registration, sessions), auth.routes);
+  const routes = express.Router().use(backchannelLogout(registration, sessions));
+  if (registration.accountOrigin) {
+    if (registration.site === 'www.signpuddle.org') routes.use(apexBookmarks(registration.origin));
+    routes.use((req, res, next) => {
+      if (req.headers.host !== registration.site) return res.status(421).end();
+      next();
+    });
+  }
+  routes.use(auth.routes);
   return { registration, sessions, routes, challenge: auth.challenge };
 }
