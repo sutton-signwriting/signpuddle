@@ -136,7 +136,7 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 030 and grant the web role the following additional permissions.
+migrations through 033 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
@@ -144,7 +144,7 @@ GRANT SELECT, INSERT, DELETE, UPDATE (state_digest, channel, expires_at) ON logi
 GRANT SELECT (id, entry_reference) ON entries TO signpuddle;
 GRANT SELECT, INSERT, UPDATE (locale) ON principals TO signpuddle;
 GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, first_activity, refresh_ciphertext,
-  access_token, access_expires_at, recent_auth_time, additional_sids,
+  access_token, access_expires_at, recent_auth_time, authorization_revision, additional_sids,
   save_entry, save_path, save_confirmation, save_expires_at) ON partner_sessions TO signpuddle;
 GRANT SELECT, INSERT, UPDATE (closing_at, grant_cache) ON partner_session_status TO signpuddle;
 GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON partner_ended_sessions TO signpuddle;
@@ -336,7 +336,7 @@ for the web service and the account CLI. Nexus always requires OIDC.
 An unconfigured development server still supports anonymous browsing.
 A Login outage never switches authentication modes.
 
-Build and migrate through 030. Migration 007 generates a permanent issuer
+Build and migrate through 033. Migration 007 generates a permanent issuer
 for this database. Preserve it on restore and initialize a fresh database
 for each independent installation. In addition to the public views in
 Local development, grant the following permissions to the web role
@@ -355,7 +355,7 @@ GRANT SELECT, INSERT, DELETE ON alphabet_mappings TO signpuddle;
 GRANT UPDATE (content_revision) ON collections TO signpuddle;
 GRANT INSERT ON audit_events TO signpuddle;
 GRANT SELECT ON local_accounts, local_installation, principals TO signpuddle;
-GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, recent_auth_time) ON local_sessions TO signpuddle;
+GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, recent_auth_time, authorization_revision) ON local_sessions TO signpuddle;
 
 GRANT SELECT ON local_installation TO signpuddle_accounts;
 GRANT SELECT (collection_id, principal_id, level) ON collection_grants TO signpuddle_accounts;
@@ -406,7 +406,7 @@ no account sync, legacy claim binding or Activity Telemetry.
 
 ## Writing Entries
 
-For either authentication mode migrate through 032 and grant the web role
+For either authentication mode migrate through 033 and grant the web role
 these additional permissions. Anonymous-only installations still need just
 the public views listed above.
 

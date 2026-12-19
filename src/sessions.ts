@@ -33,6 +33,7 @@ interface SessionRow {
   signed_in_at: Date;
   remembered: boolean;
   recent_auth_time: Date | null;
+  authorization_revision: number;
   last_activity: Date;
   first_activity: Date | null;
   access_token: string;
@@ -130,7 +131,7 @@ export class Sessions extends SessionStore {
       }
       await confirm(false);
       const result = await change(db, {
-        authentication: digest(JSON.stringify([live.recent_auth_time, live.access_token])).toString('base64url'),
+        authorizationRevision: live.authorization_revision,
         mode: 'oidc', grants, canCreateAndRecover: covers(grants, 'admin'), issuer: this.login.issuer,
       }, () => confirm(false));
       await confirm(true);
@@ -388,10 +389,11 @@ export class Sessions extends SessionStore {
       row.last_activity = new Date(at * 1000);
     }
     const { rows: [updated] } = await db.query(`UPDATE partner_sessions SET access_token=$2, access_expires_at=$3,
-      refresh_ciphertext=$4, first_activity=$5, last_activity=$6, additional_sids=$7, recent_auth_time=$8 WHERE id=$1
+      refresh_ciphertext=$4, first_activity=$5, last_activity=$6, additional_sids=$7, recent_auth_time=$8,
+      authorization_revision=authorization_revision+$9 WHERE id=$1
       RETURNING save_expires_at <= clock_timestamp() AS save_expired`,
       [row.id, row.access_token, row.access_expires_at, row.refresh_ciphertext,
-        row.first_activity, row.last_activity, row.additional_sids, row.recent_auth_time]);
+        row.first_activity, row.last_activity, row.additional_sids, row.recent_auth_time, authorization ? 1 : 0]);
     // Even if logout won, commit the successor so it can be revoked.
     if (beforeSave === undefined) return { closing: row.id };
     const checkedAt = Math.max(beforeSave, Math.floor(Date.now() / 1000));

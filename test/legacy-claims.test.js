@@ -933,7 +933,7 @@ test('historical contributor reassignment uses distinct still-owned Entries and 
       FROM entries WHERE sgn=18 AND sid=9`);
   const add = ownerExport(source);
   add(18, 'Old name', 'spml-usr');
-  add(18, 'Alias');
+  add(18, 'Old name ');
   add(18, 'Old name', 'reviewed', 10);
   add(18, 'Old name', 'reviewed', 11);
   add(19, 'Old name');
@@ -947,32 +947,35 @@ test('historical contributor reassignment uses distinct still-owned Entries and 
   const csrf = /name="csrf" value="([^"]+)"/.exec(html)[1];
   const key = name => new RegExp('value="([^"]+)">Historical username · ' + name + '<').exec(html)[1];
   const review = async name => {
+    assert.ok(html.includes('Historical username · ' + name));
     const contributor = key(name);
     const response = await post(path, { csrf, action: 'review', account: recipient.id, contributor });
     assert.equal(response.status, 200);
     const text = await response.text();
     assert.ok(text.includes(name));
-    assert.ok(text.includes(name === 'Alias' ? 'Entries (1)' : 'Entries (2)'));
+    assert.ok(text.includes(name === 'Old name␠' ? 'Entries (1)' : 'Entries (2)'));
     return assignmentConfirmation(text, recipient.id, contributor);
   };
   const both = await review('Old name');
-  const alias = await review('Alias');
+  const alias = await review('Old name␠');
   assert.equal((await post(path, { ...both, contributor: alias.contributor })).status, 409);
   assert.equal((await post(path, both)).status, 303);
   assert.equal((await post(path, alias)).status, 409);
-  assert.doesNotMatch(await (await request(path, cookie)).text(), /Old name|Alias/);
+  assert.doesNotMatch(await (await request(path, cookie)).text(), /Old name/);
   assert.equal((await run('--resume')).owners.transferred, 3);
-  for (const [legacy_username, claim_id] of [['Alias', claimId], ['Old name', thirdId]]) {
+  for (const [legacy_username, claim_id] of [['Old name ', claimId], ['Old name', thirdId]]) {
     assert.equal(await live.deliver(live.sign({ sub, legacy_username, claim_id })), 204);
   }
+  assert.deepEqual((await owner.query('SELECT username FROM claim_bindings ORDER BY username')).rows,
+    [{ username: 'Old name' }, { username: 'Old name ' }]);
   assert.deepEqual((await owner.query(`SELECT p.subject,e.original_credit FROM entries e JOIN collections c ON c.id=e.collection_id
     JOIN principals p ON p.id=e.owner_id ORDER BY legacy_sgn,legacy_sid`)).rows,
-  [secondId, secondId, sub, sub].map(subject => ({ subject, original_credit: 'Imaginary author' })));
+    [secondId, secondId, sub, sub].map(subject => ({ subject, original_credit: 'Imaginary author' })));
   assert.deepEqual((await owner.query('SELECT entry_id FROM legacy_entry_transfers')).rows, [{ entry_id: outside.id }]);
   const { rows: audits } = await owner.query(`SELECT old_policy,new_policy FROM audit_events a
     JOIN entries e ON e.id=(old_policy->>'entry_id')::uuid WHERE action='entry-reassign' ORDER BY legacy_sid`);
   assert.deepEqual(audits, [first, second].map(({ id }, index) => ({
-    old_policy: { entry_id: id, owner_id: null, historical: index ? ['Old name'] : ['Alias', 'Old name'] },
+    old_policy: { entry_id: id, owner_id: null, historical: index ? ['Old name'] : ['Old name', 'Old name '] },
     new_policy: { entry_id: id, owner_id: recipient.id },
   })));
 });

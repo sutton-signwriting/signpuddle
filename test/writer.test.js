@@ -1,7 +1,7 @@
-import { assignmentConfirmation } from '../support/reassignment.js';
+import { assignmentConfirmation, assignmentFields } from '../support/reassignment.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { before, beforeEach, test } from 'node:test';
 import express from 'express';
@@ -34,10 +34,10 @@ before(async t => {
   const app = express();
   origin = await listen('127.0.0.1', app);
   let service;
-  serve = issuer => {
+  serve = (issuer, options = {}) => {
     service = createApp(db, {
       SIGNPUDDLE_ORIGIN: origin, OIDC_ISSUER: issuer.issuer, OIDC_SITE: 'synthetic.test',
-      OIDC_CLIENT_ID: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-secret',
+      OIDC_CLIENT_ID: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-secret', ...options,
     }, id => withdraw(id));
   };
   app.use((req, res) => service(req, res));
@@ -2691,15 +2691,22 @@ async function reviewAssignment(manager, account) {
   return assignmentConfirmation(await response.text(), account);
 }
 
-async function retryAssignment(response, manager, account) {
+async function retryAssignment(response, manager, account, contributor) {
   const html = await response.text();
   assert.doesNotMatch(html, /Confirm reassignment/);
-  const value = key => new RegExp('name="' + key + '" value="([^"]+)"').exec(html)?.[1];
+  const value = assignmentFields(html);
   assert.equal(value('account'), account);
   assert.equal(value('action'), 'review');
-  const retry = await post(reassign, manager, { csrf: value('csrf'), action: value('action'), account });
+  const body = { csrf: value('csrf'), action: value('action'), account };
+  if (contributor) {
+    assert.equal(value('contributor'), contributor);
+    body.contributor = contributor;
+  }
+  const retry = await post(contributor ? contributions : reassign, manager, body);
   assert.equal(retry.status, 200);
-  return assignmentConfirmation(await retry.text(), account);
+  const review = await retry.text();
+  if (contributor) assert.match(review, /Entries \(3\)/);
+  return assignmentConfirmation(review, account, contributor);
 }
 
 test('reassignment moves Mine and View-only editing while preserving credit, grants and the previous owner’s draft', async () => {
@@ -3082,25 +3089,18 @@ test('contributor reassignment stops for a changed set, publication, ownership v
     const before = await ownersByNumber();
     const response = await post(contributions, manager, body);
     assert.equal(response.status, 409);
-    const html = await response.text();
+    const html = await response.clone().text();
     assert.ok(html.includes('Review the contributor, Entries and recipient again.'));
     assert.doesNotMatch(html, /Confirm reassignment|Iris|Flower/);
     assert.deepEqual(await ownersByNumber(), before);
     assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
-    return html;
+    return response;
   };
   await reject({ ...confirmation, account: ids.manager });
   await reject({ ...confirmation, contributor: ids.manager });
   await owner.query('UPDATE entries SET owner_id=$1 WHERE legacy_sid=4', [ids.previous]);
   const changed = await reject(confirmation);
-  const field = key => new RegExp('name="' + key + '" value="([^"]+)"').exec(changed)?.[1];
-  assert.equal(field('action'), 'review');
-  const retry = await post(contributions, manager, Object.fromEntries(
-    ['action', 'account', 'contributor', 'csrf'].map(name => [name, field(name)])));
-  assert.equal(retry.status, 200);
-  const review = await retry.text();
-  assert.match(review, /Entries \(3\)/);
-  const three = assignmentConfirmation(review, ids.recipient, ids.previous);
+  const three = await retryAssignment(changed, manager, ids.recipient, ids.previous);
   await owner.query('UPDATE entries SET owner_id=$1 WHERE legacy_sid=4', [ids.manager]);
   await reject(three);
   await owner.query('UPDATE entries SET owner_id=$1 WHERE legacy_sid=2', [ids.manager]);
@@ -3176,4 +3176,53 @@ test('contributor reassignment rechecks Manage, Site Grants and session revocati
     await owner.query('ROLLBACK');
   }
   await denied(await pending, 401);
+});
+
+test('contributor reassignment clears a vanished choice and keeps the recipient for a new review', async () => {
+  const people = await contributionFixture();
+  const { manager, ids } = people;
+  const confirmation = await reviewContributions(people);
+  await owner.query('UPDATE entries SET owner_id=$1 WHERE legacy_sid IN (1,2)', [ids.manager]);
+  const response = await post(contributions, manager, confirmation);
+  assert.equal(response.status, 409);
+  const html = await response.text();
+  assert.ok(html.includes('Choose a contributor'));
+  assert.ok(html.includes(ids.manager));
+  assert.ok(html.includes(ids.recipient));
+  assert.doesNotMatch(html, new RegExp('Confirm reassignment|' + ids.previous));
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+  assert.deepEqual(await ownersByNumber(), [ids.manager, ids.manager, ids.previous, ids.manager, ids.previous]);
+  const retry = await post(contributions, manager, {
+    csrf: confirmation.csrf, action: 'review', contributor: ids.manager, account: ids.recipient,
+  });
+  assert.equal(retry.status, 200);
+  assert.match(await retry.text(), /Entries \(3\)/);
+});
+
+test('contributor reassignment survives background credential rotation but requires new review after OIDC continuation', async () => {
+  serve(provider, { OIDC_ALLOW_RENEWAL: 'true', PARTNER_TOKEN_KEY: randomBytes(32).toString('base64url') });
+  provider.response.renew = true;
+  const people = await contributionFixture();
+  const { manager, ids } = people;
+  provider.response.renew = false;
+  const stale = await reviewContributions(people);
+  provider.response.invalidToken = true;
+  const challenge = await post(contributions, manager, stale);
+  assert.equal(new URL(location(challenge)).searchParams.get('prompt'), 'none');
+  provider.response.invalidToken = false;
+  const returned = await finish(challenge, manager);
+  assert.equal(location(returned), contributions + '?continued=1');
+  assert.doesNotMatch(await readPage(location(returned), manager), /Confirm reassignment/);
+  assert.equal((await post(contributions, manager, stale)).status, 409);
+  assert.deepEqual(await ownersByNumber(), [ids.previous, ids.previous, ids.previous, ids.manager, ids.previous]);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+
+  const fresh = await reviewContributions(people);
+  const exchanges = provider.exchanges.length;
+  await owner.query("UPDATE partner_sessions SET access_expires_at=now()-interval '1 second' WHERE principal_id=$1", [ids.manager]);
+  const confirmed = await post(contributions, manager, fresh);
+  assert.equal(provider.exchanges.length, exchanges + 1);
+  assert.equal(confirmed.status, 303);
+  assert.deepEqual(await ownersByNumber(), [ids.recipient, ids.recipient, ids.previous, ids.manager, ids.previous]);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 2);
 });

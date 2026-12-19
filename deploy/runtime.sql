@@ -24,7 +24,7 @@ GRANT SELECT, INSERT, DELETE ON saved_entries TO :"web";
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO :"web";
 GRANT SELECT, INSERT, DELETE, UPDATE (state_digest, channel, expires_at) ON login_windows TO :"web";
 GRANT INSERT, UPDATE (locale) ON principals TO :"web";
-GRANT INSERT, DELETE, UPDATE (recent_auth_time, additional_sids, last_activity, first_activity,
+GRANT INSERT, DELETE, UPDATE (recent_auth_time, authorization_revision, additional_sids, last_activity, first_activity,
   refresh_ciphertext, access_token, access_expires_at,
   save_entry, save_path, save_confirmation, save_expires_at) ON partner_sessions TO :"web";
 GRANT INSERT, UPDATE (closing_at, grant_cache) ON partner_session_status TO :"web";

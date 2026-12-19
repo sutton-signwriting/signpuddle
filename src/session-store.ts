@@ -44,7 +44,7 @@ export type Actor = { sessionId: string; id: string; pendingSave?: SaveConfirmat
 type Session = { sessionId: string; locale: Locale; recent: boolean } & (Actor | { id: undefined });
 export type WriteCheck = 'ordinary' | 'site' | 'privileged';
 export type Authority = {
-  authentication: string;
+  authorizationRevision: number;
   mode: 'oidc' | 'local';
   issuer: string;
   canCreateAndRecover: boolean;

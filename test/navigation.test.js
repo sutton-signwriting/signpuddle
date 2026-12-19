@@ -185,6 +185,8 @@ test('ordinary sign-in and step-up share localized pages but allow different ret
     [pages.newEntry(cid), collection + '/entries/new', true, false],
     [pages.entry(cid, eid), entry, true, true],
     [pages.edit(cid, eid), entry + '/edit', true, false],
+    [pages.reassign(cid), collection + '/reassign', true, true],
+    [pages.reassign(cid, eid), entry + '/reassign', true, true],
     [pages.delete(cid, eid), entry + '/delete', true, true],
   ]) {
     assert.equal(path, '/pt-BR' + route);
@@ -209,7 +211,7 @@ test('silent continuation accepts only session, filtered lists and localized wor
   const detail = '/pt' + entry;
   const filtered = '/pt/?country=BR&language=A+%26+B&page=2';
   for (const path of [filtered, '/pt/', '/pt/drafts', '/pt/collections/new', root + '/admin', root + '/recover',
-    root + '/entries/new', detail, detail + '/edit', detail + '/delete', root + '/imports', root + '/imports/' + eid]) {
+    root + '/reassign', detail + '/reassign', root + '/entries/new', detail, detail + '/edit', detail + '/delete', root + '/imports', root + '/imports/' + eid]) {
     assert.deepEqual(navigation.destination(path, 'continue'), { locale: 'pt', path });
   }
   assert.deepEqual(navigation.destination('/auth/session', 'continue'), { locale: undefined, path: '/auth/session' });
@@ -225,6 +227,7 @@ test('all return intents reject malformed protected routes and injected state', 
     for (const path of ['/auth/callback', '/auth/session?', '/auth/session?continued=1', '/fr' + entry,
       '/pt/collections/bad/admin', '/pt/collections/bad/recover', '/pt/collections/new/extra',
       root + '/imports/bad', root + '/imports/' + eid + '/approve', root + '/entries/bad/delete',
+      root + '/reassign?account=' + eid, root + '/reassign/', root + '/reassign#confirm', detail + '/reassign?review=yes',
       detail + '/delete/', detail + '/media', detail + '/sign.png', detail + '/delete?confirm=yes',
       detail + '/delete#confirm', detail + '%2Fdelete', detail + '/delete\n', detail + '\\delete',
       root + '/admin?returnTo=//example.org', '//example.org' + detail, 'https://example.org' + detail,

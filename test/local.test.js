@@ -49,7 +49,7 @@ before(async t => {
     GRANT DELETE, SELECT (principal_id) ON local_sessions TO accounts;
     GRANT INSERT (principal_id, revision, action) ON local_account_events TO accounts;
     GRANT SELECT ON local_accounts, local_installation, principals TO health_probe;
-    GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, recent_auth_time) ON local_sessions TO health_probe;
+    GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, recent_auth_time, authorization_revision) ON local_sessions TO health_probe;
   `);
 });
 
@@ -758,17 +758,24 @@ test('a local reader returns to the selected Saved Entry without moving visit bo
   assert.ok(await page.getByRole('button', { name: 'Remove from this visit' }).isVisible());
 });
 
-test('local reassignment checks the recipient is still enabled at confirmation', async () => {
-  const { id, cookie, csrf } = await operator('Local manager');
-  const first = await operator('Former recipient');
-  const second = await operator('Next recipient');
+async function localAssignmentCollection({ cookie, csrf, id }, count) {
   const created = await post('/en/collections/new', cookie, {
     csrf, name: 'Offline', language: 'ASL', country: 'US',
     kind: 'dictionary', icon: '📘', public_level: '1', registered_level: '1',
   });
+  assert.equal(created.status, 303);
   const root = created.headers.get('location');
+  const cid = root.split('/').at(-1);
   const { rows: [entry] } = await owner.query(`INSERT INTO entries(collection_id,owner_id,sign)
-    VALUES ($1,$2,'L520x520S10000490x490') RETURNING id`, [root.split('/').at(-1), id]);
+    SELECT $1,$2,'L520x520S10000490x490' FROM generate_series(1,$3::integer) RETURNING id`, [cid, id, count]);
+  return { root, cid, entry };
+}
+
+test('local reassignment checks the recipient is still enabled at confirmation', async () => {
+  const { id, cookie, csrf } = await operator('Local manager');
+  const first = await operator('Former recipient');
+  const second = await operator('Next recipient');
+  const { root, entry } = await localAssignmentCollection({ cookie, csrf, id }, 1);
   const path = root + '/entries/' + entry.id + '/reassign';
   const review = async account => {
     const response = await post(path, cookie, { csrf, account, action: 'review' });
@@ -804,4 +811,36 @@ test('local reassignment checks the recipient is still enabled at confirmation',
   assert.equal((await post(path, cookie, await review(second.id))).status, 303);
   assert.deepEqual(await assignments(), [{ recipient: second.id }]);
   assert.equal((await get(root + '/entries/' + entry.id + '/edit', second.cookie)).status, 200);
+});
+
+test('local contributor reassignment requires review again after password confirmation', async () => {
+  const manager = await operator('Offline administrator');
+  const recipient = await operator('Offline recipient');
+  const { id, cookie, csrf } = manager;
+  const { root, cid } = await localAssignmentCollection(manager, 2);
+  const path = root + '/reassign';
+  const review = async () => {
+    const response = await post(path, cookie, { csrf, contributor: id, account: recipient.id, action: 'review' });
+    assert.equal(response.status, 200);
+    return assignmentConfirmation(await response.text(), recipient.id, id);
+  };
+  const stale = await review();
+  await owner.query('UPDATE local_sessions SET recent_auth_time=NULL WHERE principal_id=$1', [id]);
+  const prompt = await post(path, cookie, stale);
+  assert.equal(prompt.status, 200);
+  assert.ok((await prompt.text()).includes('name="returnTo" value="' + path + '"'));
+  const invalid = await post('/auth/step-up', cookie, { csrf, returnTo: path + '?account=hidden', password });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.headers.get('location'), null);
+  const step = await post('/auth/step-up', cookie, { csrf, returnTo: path, password });
+  assert.equal(step.status, 303);
+  assert.equal(step.headers.get('location'), path);
+  assert.equal((await post(path, cookie, stale)).status, 409);
+  const owners = async () => (await owner.query('SELECT owner_id FROM entries WHERE collection_id=$1', [cid])).rows;
+  const audits = async () => (await owner.query("SELECT FROM audit_events WHERE collection_id=$1 AND action='entry-reassign'", [cid])).rowCount;
+  assert.deepEqual(await owners(), [{ owner_id: id }, { owner_id: id }]);
+  assert.equal(await audits(), 0);
+  assert.equal((await post(path, cookie, await review())).status, 303);
+  assert.deepEqual(await owners(), [{ owner_id: recipient.id }, { owner_id: recipient.id }]);
+  assert.equal(await audits(), 2);
 });

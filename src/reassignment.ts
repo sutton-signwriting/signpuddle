@@ -107,7 +107,9 @@ export async function reassignment(pool: Pool, sessions: SessionStore, actor: Ac
       const choosing = !form || form.action === 'confirm';
       if (choices && choosing) return { contributors: choices };
       const contributor = choices?.find(person => person.key === form?.contributor);
-      if (choices && !contributor) throw new AdminError(409);
+      if (choices && !contributor) {
+        return { contributors: choices, staleContributor: true, account: form?.account };
+      }
       const entries = await reviewedEntries(db, target, contributor);
       const entry = target.eid ? entries[0] : undefined;
       if (choosing) return { entry };
@@ -119,7 +121,7 @@ export async function reassignment(pool: Pool, sessions: SessionStore, actor: Ac
       // The server rebuilds the entire ordered set on confirmation. No list
       // of Entry IDs or revisions travels through the form.
       const review = createHmac('sha256', actor.sessionId).update(JSON.stringify([
-        'entry-reassign', actor.id, authority.authentication, item.id, item.policy_revision, contributor?.key, account,
+        'entry-reassign', actor.id, authority.authorizationRevision, item.id, item.policy_revision, contributor?.key, account,
         entries.map(e => [e.id, e.revision, e.owner_id, e.owner_revision, e.historical]),
       ])).digest('base64url');
       if (form.action === 'reassign' && review !== form.review) throw new AdminError(409);

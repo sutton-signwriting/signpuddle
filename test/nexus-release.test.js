@@ -50,9 +50,11 @@ test('owner migrations and runtime grants can be replayed without granting DDL o
     await denied(db.query('INSERT INTO legacy_entry_transfers DEFAULT VALUES'));
     await denied(db.query('SELECT owner_digest FROM migration_items'));
   }
+  await web.query('UPDATE partner_sessions SET authorization_revision=1 WHERE false');
   await web.query('SELECT * FROM unassigned_entry_references');
   await web.query('UPDATE assignable_entries SET owner_id=NULL WHERE false');
   for (const db of [worker, activity, claims]) {
+    await denied(db.query('UPDATE partner_sessions SET authorization_revision=1'));
     await denied(db.query('SELECT * FROM unassigned_entry_references'));
     await denied(db.query('UPDATE assignable_entries SET owner_id=NULL'));
   }

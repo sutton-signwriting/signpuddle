@@ -22,6 +22,14 @@ import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type Session
 const writerActions = ['save', 'publish', 'preview'];
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
+// A native option collapses whitespace. Keep exact historical names
+// distinguishable in the chooser and review without changing the stored name.
+function ownerLabel(name: string) {
+  return JSON.stringify(name).slice(1, -1).replaceAll('␠', '\\u2420')
+    .replace(/ {2,}|^ | $/g, spaces => '␠'.repeat(spaces.length))
+    .replace(/[^\S ]/gu, space => '\\u' + space.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
 // Only identifiers and valid choices may travel through a retry. The comparison
 // POST checks access and all three revisions again before displaying content.
 function comparisonRetry(form: Record<string, string>) {
@@ -165,8 +173,10 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           markReassigned(res, actor.sessionId, eid ?? path, result);
           return res.redirect(303, eid ? cancel : path);
         }
-        return res.status('invalid' in result && result.invalid ? 422 : 200).send(templates.render('reassign.njk', {
-          ...context, ...result, path, csrf, cancel, switches, bulk,
+        const status = 'staleContributor' in result && result.staleContributor ? 409
+          : 'invalid' in result && result.invalid ? 422 : 200;
+        return res.status(status).send(templates.render('reassign.njk', {
+          ...context, ...result, path, csrf, cancel, switches, bulk, ownerLabel,
           completed: bulk && !post && result.item && showReassigned(res, actor.sessionId, path),
         }));
       }

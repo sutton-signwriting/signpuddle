@@ -17,6 +17,7 @@ interface LocalRow {
   signed_in_at: Date;
   last_activity: Date;
   recent_auth_time: Date | null;
+  authorization_revision: number;
   issuer: string;
   operator: boolean;
 }
@@ -110,7 +111,8 @@ export class LocalSessions extends SessionStore {
       const row = await this.lock(db, actor);
       const at = await now(db);
       if (!row || at >= deadline(row) || !recent(verifiedAt, at)) return false;
-      await db.query('UPDATE local_sessions SET recent_auth_time=$2 WHERE id=$1', [row.id, verifiedAt]);
+      await db.query(`UPDATE local_sessions SET recent_auth_time=$2, authorization_revision=authorization_revision+1
+        WHERE id=$1`, [row.id, verifiedAt]);
       return true;
     });
   }
@@ -126,7 +128,7 @@ export class LocalSessions extends SessionStore {
       };
       await recheck();
       const result = await change(db, {
-        authentication: row.recent_auth_time?.toISOString() ?? '',
+        authorizationRevision: row.authorization_revision,
         mode: 'local', grants: [], canCreateAndRecover: row.operator, issuer: row.issuer,
       }, recheck);
       await recheck();

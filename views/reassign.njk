@@ -7,12 +7,13 @@
 <article>
   {% if contributors %}
   <h2><bdi>{{ item.name }}</bdi></h2>
+  {% if staleContributor %}<p role="alert" id="conflict">{{ t.contributionConflict }}</p>{% endif %}
   {% if not contributors.length %}<p role="status">{{ t.noContributors }}</p>{% endif %}
   {% elif bulk and review %}
   <h2><bdi>{{ item.name }}</bdi> · {{ t.entries }} ({{ entries.length }})</h2>
   <dl>
     <dt>{{ t.historicalOwner if contributor.historical else t.currentOwner }}</dt>
-    <dd><bdi>{{ contributor.name }}</bdi></dd>
+    <dd><bdi>{{ ownerLabel(contributor.name) }}</bdi></dd>
     <dt>{{ t.recipient }}</dt>
     <dd><bdi>{{ account }}</bdi></dd>
   </dl>
@@ -29,7 +30,7 @@
   <dl>
     <dt>{{ t.currentOwner }}</dt>
     {% if entry.historical.length %}
-    {% for name in entry.historical %}<dd>{{ t.historicalOwner }} · <bdi>{{ name }}</bdi></dd>{% endfor %}
+    {% for name in entry.historical %}<dd>{{ t.historicalOwner }} · <bdi>{{ ownerLabel(name) }}</bdi></dd>{% endfor %}
     {% else %}
     <dd><bdi>{{ entry.owner_id or t["none"] }}</bdi></dd>
     {% endif %}
@@ -52,10 +53,10 @@
     {% elif entry or contributors.length %}
     {% if bulk %}
     <label class="full">{{ t.contributor }}
-      <select name="contributor" required{% if not invalid and not completed %} autofocus{% endif %}>
+      <select name="contributor" required{% if staleContributor %} aria-describedby="conflict"{% endif %}{% if not invalid and not completed %} autofocus{% endif %}>
         <option value="">{{ t.chooseContributor }}</option>
         {% for person in contributors %}
-        <option value="{{ person.key }}"{% if person.key == contributor %} selected{% endif %}>{{ t.historicalOwner if person.historical else t.currentOwner }} · {{ person.name }}</option>
+        <option value="{{ person.key }}"{% if person.key == contributor %} selected{% endif %}>{{ t.historicalOwner if person.historical else t.currentOwner }} · {{ ownerLabel(person.name) }}</option>
         {% endfor %}
       </select>
     </label>
