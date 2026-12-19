@@ -213,11 +213,11 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
           }
           const body = req.method === 'POST' ? req.body ?? {} : {};
           const value = source?.[field] ?? (typeof body.value === 'string' ? body.value : '');
-          const parseOptions = columns ? columnOptions : styleOptions;
-          const options = parseOptions(body);
+          const { options, fields } = columns ? { options: columnOptions(body), fields: columnOptions({}) } : styleOptions(body);
           const action = body.action ?? 'preview';
           const submitted = !!source || req.method === 'POST';
-          const invalid = !options || !(columns ? ['preview', 'print'] : ['preview', 'print', 'svg', 'png']).includes(action) ||
+          const actions = columns ? ['preview', 'print'] : ['preview', 'svg', 'png', 'print'];
+          const invalid = !options || !actions.includes(action) ||
             (submitted && (preview({ field, value, encoding: 'FSW' }).invalid ||
               ('scale' in options && !fitsImage(value, options))));
           const output = submitted && !invalid ? await renderDisplay(value, options, action) : null;
@@ -228,7 +228,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
           }
           const error = invalid ? t.invalidDisplay : submitted && !output ? t.noImage : null;
           return res.status(invalid ? 422 : error ? 503 : 200).send(templates.render('display.njk', {
-            ...context, root, item, destination, tool: tool.name, field, value, source, options: options ?? parseOptions({}), error,
+            ...context, root, item, entryUrl, destination, tool: tool.name, field, value, source, options: options ?? fields, error,
+            actions: error && actions.includes(action) ? [action, ...actions.filter(a => a !== action)] : actions,
             printing: !error && action === 'print',
             pages: output?.pages, overflow: output?.overflow,
             signIn, switches: switches(),

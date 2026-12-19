@@ -21,10 +21,17 @@ function customize(svg: string, style: Style) {
   const size = imageSize(dimensions(svg), style);
   if (!size) throw new RangeError();
   const { w, h, width, height } = size;
-  const { padding, color, background } = style;
-  const sign = svg.replace('<svg ', `<svg x="${padding}" y="${padding}" fill="${color}" `);
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${w} ${h}">
-    <rect width="100%" height="100%" fill="${background}"/>${sign}</svg>`;
+  const { padding, color, background, match, transparent } = style;
+  const knockout = match && transparent;
+  const fill = knockout ? '#000000' : match ? background : style.fill;
+  const sign = svg.replaceAll('class="sym-fill" fill="#ffffff"', `class="sym-fill" fill="${fill}"`)
+    .replace('<svg ', `<svg x="${padding}" y="${padding}" fill="${knockout ? '#ffffff' : color}" `);
+  const rect = `<rect width="${w}" height="${h}"`;
+  // In paint order, black fills erase previous ink and white strokes restore it.
+  const layers = knockout
+    ? `<mask id="ink">${sign}</mask>${rect} fill="${color}" mask="url(#ink)"/>`
+    : (transparent ? '' : `${rect} fill="${background}"/>`) + sign;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${w} ${h}">${layers}</svg>`;
 }
 
 // Input is canonical FSW only. A single sign spans at most 499 x 499.

@@ -1,10 +1,13 @@
 {% extends "layout.njk" %}
 {% block title %}{{ t[tool] }}{% endblock %}
 {% block content %}
+{% set customizing = tool == "customize" and not printing %}
+{% if customizing %}<div class="customize">{% endif %}
 <div class="display-controls">
   <a href="{{ root }}">{{ item.name }}</a>
+  {% if customizing and source %} · <a href="{{ entryUrl(source.id) }}">{{ t.entry }}</a>{% endif %}
   <h1>{{ t[tool] }}</h1>
-  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  {% if error %}<p role="alert" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
   {% if printing %}<p>{{ t.printHelp }}</p>
   {% else %}
   <form method="post" action="{{ destination }}">
@@ -16,22 +19,38 @@
     <label>{{ t.columnHeight }}<input type="number" name="height" min="64" max="880" required value="{{ options.height }}"></label>
     <label>{{ t.spacing }}<input type="number" name="spacing" min="0" max="64" required value="{{ options.spacing }}"></label>
     {% else %}
-    <label>{{ t.scale }}<input type="number" name="scale" min="0.25" max="4" step="0.01" required value="{{ options.scale }}"></label>
-    <label>{{ t.padding }}<input type="number" name="padding" min="0" max="64" required value="{{ options.padding }}"></label>
+    <div class="sizes">
+    <label>{{ t.scale }} (0.25–4)<input type="number" name="scale" min="0.25" max="4" step="0.01" required value="{{ options.scale }}"></label>
+    <label>{{ t.padding }} (0–64)<input type="number" name="padding" min="0" max="64" required value="{{ options.padding }}"></label>
+    </div>
+    <div class="colors">
     <label>{{ t.color }}<input type="color" name="color" value="{{ options.color }}"></label>
+    <label>{{ t.fillColor }}<input type="color" name="fill" value="{{ options.fill }}"></label>
     <label>{{ t.background }}<input type="color" name="background" value="{{ options.background }}"></label>
+    </div>
+    <label class="toggle"><input type="checkbox" name="match" {% if options.match %}checked{% endif %}>{{ t.matchBackground }}</label>
+    <label class="toggle"><input type="checkbox" name="transparent" {% if options.transparent %}checked{% endif %}>{{ t.transparent }}</label>
+    <div class="actions full">
+    {% for action in actions %}
+      <button name="action" value="{{ action }}">{{ t[action] or action | upper }}</button>
+    {% endfor %}
+    </div>
     {% endif %}
+    {% if not customizing %}
     <button>{{ t.preview }}</button>
-    {% if tool == "customize" %}
-    <button name="action" value="svg">SVG</button>
-    <button name="action" value="png">PNG</button>
-    {% endif %}
     <button name="action" value="print">{{ t.print }}</button>
+    {% endif %}
   </form>
   {% endif %}
   {% if overflow %}<p role="alert">{{ t.overflow }}</p>{% endif %}
 </div>
+{% if customizing and pages %}
+<figure tabindex="-1" autofocus aria-label="{{ t.preview }}">
+  <figcaption class="display-controls">{{ t.preview }}</figcaption>
+{% endif %}
 {% for page in pages %}
 <img class="print-page" src="data:image/svg+xml;base64,{{ page.image }}" alt="{{ t[tool] }} · {{ page.value }}">
 {% endfor %}
+{% if customizing and pages %}</figure>{% endif %}
+{% if customizing %}</div>{% endif %}
 {% endblock %}

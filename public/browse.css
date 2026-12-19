@@ -263,3 +263,38 @@ nav.modes { gap: .5rem; border: 0; margin-block: 1rem .5rem; }
 .notation label:has(textarea) { display: block; flex-basis: 100%; }
 .notation-result button[hidden] { display: none; }
 .notation-result button { margin-top: .75rem; }
+
+.customize .sizes, .customize .colors {
+  flex-basis: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .75rem;
+  align-items: end;
+}
+.customize .colors { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.customize .toggle { display: flex; gap: .6rem; align-items: center; min-height: 44px; cursor: pointer; }
+.customize .toggle input { width: 1.3rem; height: 1.3rem; margin: 0; accent-color: var(--accent); }
+.customize .actions button:not(:first-child) { background: white; color: var(--accent); }
+.customize [role=alert] { color: #912f20; padding: .75rem; background: #fff1ec; }
+@media screen {
+  .customize figure {
+    display: grid;
+    grid-template-rows: auto 1fr;
+    align-items: center;
+    margin: 0;
+    padding: 1rem;
+    min-height: 12rem;
+    background: #f3f2fd;
+    border-radius: 1rem;
+    font-weight: 700;
+  }
+  .customize .print-page {
+    background: conic-gradient(#d0cedc 25%, white 0 50%, #d0cedc 0 75%, white 0) 0 0 / 16px 16px;
+  }
+}
+@media screen and (min-width: 56rem) {
+  .customize:has(figure) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2rem; }
+}
+@media print {
+  .customize figure { margin: 0; }
+}

@@ -275,7 +275,7 @@ test('private Entry print links and downloads recheck the reader’s grant', asy
   await owner.query(`INSERT INTO collection_grants (collection_id,principal_id,level,grantor_id,origin)
     SELECT $1,id,1,id,'manual' FROM principals`, [source]);
   const tools = origin + '/en/collections/' + source + '/tools/';
-  const requests = [['customize', 'svg'], ['customize', 'png'], ['columnmaker', 'print']];
+  const requests = [['customize', 'svg'], ['customize', 'png'], ['customize', 'print'], ['columnmaker', 'print']];
   for (const status of [200, 404]) {
     for (const [tool, action] of requests) {
       const url = tools + tool + '?entry=' + flower;

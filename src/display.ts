@@ -1,14 +1,30 @@
 import { fsw } from '@sutton-signwriting/core/core.js';
 
-export type Style = { scale: number; padding: number; color: string; background: string };
+export type Style = {
+  scale: number;
+  padding: number;
+  color: string;
+  fill: string;
+  background: string;
+  match: boolean;
+  transparent: boolean;
+};
 
-export function styleOptions(body: Record<string, unknown>): Style | undefined {
-  const { scale = '1', padding = '0', color = '#000000', background = '#ffffff' } = body;
+export function styleOptions(body: Record<string, unknown>) {
+  const { scale = '1', padding = '0', color = '#000000', fill = '#ffffff', background = '#ffffff', match, transparent } = body;
   const hex = (value: unknown): value is string => typeof value === 'string' && /^#[\da-fA-F]{6}$/.test(value);
-  if (typeof scale !== 'string' || !/^\d(\.\d{1,2})?$/.test(scale) || +scale < 0.25 || +scale > 4 ||
-      typeof padding !== 'string' || !/^\d{1,2}$/.test(padding) || +padding > 64 ||
-      !hex(color) || !hex(background)) return;
-  return { scale: +scale, padding: +padding, color, background };
+  const numberField = (value: unknown) => typeof value === 'string' && /^-?\d{1,8}(\.\d{1,8})?$/.test(value) ? value : '';
+  const fields = {
+    scale: numberField(scale), padding: numberField(padding),
+    color: hex(color) ? color : '#000000', fill: hex(fill) ? fill : '#ffffff',
+    background: hex(background) ? background : '#ffffff',
+    match: match === 'on', transparent: transparent === 'on',
+  };
+  if (!/^\d(\.\d{1,2})?$/.test(fields.scale) || +fields.scale < 0.25 || +fields.scale > 4 ||
+      !/^\d{1,2}$/.test(fields.padding) || +fields.padding > 64 ||
+      !hex(color) || !hex(fill) || !hex(background) ||
+      (match !== undefined && match !== 'on') || (transparent !== undefined && transparent !== 'on')) return { fields };
+  return { fields, options: { ...fields, scale: +fields.scale, padding: +fields.padding } };
 }
 
 export type Columns = { width: number; height: number; spacing: number };
