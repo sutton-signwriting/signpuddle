@@ -402,3 +402,27 @@ test('Saved frequency removal clears only the removed position on Back', async t
     assert.equal((await get(back, cookie)).status, 200);
   }
 });
+
+test('signing in at a second Saved frequency hit leaves both Back links usable', async t => {
+  const [first, second] = await roses(t, 2);
+  const add = await bookmark(first, undefined, first);
+  const { cookie } = add;
+  assert.equal((await submit(add)).status, 303);
+  assert.equal((await submit(await bookmark(second, cookie, second))).status, 303);
+  const base = collection + '/search?type=symbol&q=100&list=saved';
+  const report = base + '&selected=' + second.split('/').pop() + '&hit=sign-1&frequency=base&returnPage=1' +
+    '&returnSelected=' + first.split('/').pop() + '&returnHit=sign-1&focus=spatial.S100';
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
+  page.setDefaultTimeout(4000);
+  const [name, value] = cookie.split('=');
+  await page.context().addCookies([{ name, value, url: origin, secure: true, httpOnly: true }]);
+  await page.goto(origin + report);
+  await page.getByRole('link', { name: 'Sign in' }).click();
+  assert.equal(page.url().split('?')[0], origin + second);
+  await page.locator('[rel=up]').click();
+  await page.getByRole('link', { name: 'Back to search results' }).click();
+  assert.equal(page.url(), origin + base);
+  assert.match(await page.getByRole('status').innerText(), /No saved Entries/);
+});

@@ -343,3 +343,14 @@ test('Saved preserves a localized search hit through Split without becoming an a
     assert.equal(navigation.destination(invalid), undefined, invalid);
   }
 });
+
+test('signing in directly from a Saved report or Split keeps the focus without a visit-only return selection', () => {
+  const report = 'type=symbol&q=100&list=saved&frequency=base&returnPage=2';
+  const previous = '&returnSelected=' + eid + '&returnHit=sign-1';
+  const focus = '&focus=spatial.S100';
+  for (const prefix of ['/en' + search + '?', '/en' + entry + '?from=search&']) {
+    const target = navigation.destination(prefix + report + previous + focus);
+    assert.equal(navigation.signedInDestination(target, 'pt'), prefix + report + focus);
+    assert.equal(navigation.resolveDestination(target, 'pt'), prefix + report + previous + focus);
+  }
+});

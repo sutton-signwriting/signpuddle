@@ -32,12 +32,17 @@ export function signedInDestination(target: Destination, fallback: Locale) {
   const path = resolveDestination(target, fallback);
   const [base, query] = path.split('?');
   const options = new URLSearchParams(query);
+  if (options.get('list') !== 'saved') return path;
+  // A frequency report may point back to a different visit-only selection.
+  options.delete('returnSelected');
+  options.delete('returnHit');
+  const results = base + '?' + options;
   const selected = options.get('selected');
-  if (options.get('list') !== 'saved' || !selected) return path;
+  if (!selected) return results;
   const cid = base.split('/')[3];
   const entry = protectedPages(target.locale ?? fallback).entry(cid, selected);
   const hit = options.get('hit') ?? undefined;
-  return splitPath(entry, path, hit) + (hit ? '#' + hit : '');
+  return splitPath(entry, results, hit) + (hit ? '#' + hit : '');
 }
 
 function unsafeReturnValue(key: string, data: string) {
