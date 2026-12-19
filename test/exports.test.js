@@ -651,15 +651,19 @@ test('only current readers can stream private CSV and JSON', async () => {
   assert.equal((await get(collection + '/exports/entries.json')).status, 404);
 });
 
+async function assertPrivateDenial(response) {
+  assert.equal(response.status, 404);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  for (const header of ['content-length', 'content-range', 'accept-ranges', 'content-disposition', 'etag']) {
+    assert.equal(response.headers.get(header), null, header);
+  }
+  assert.equal((await response.arrayBuffer()).byteLength, 0);
+}
+
 async function deniedDownload(link, site = { origin, cookie }) {
   for (const method of ['HEAD', 'GET']) {
     const response = await fetch(site.origin + link, { method, headers: { cookie: site.cookie, range: 'bytes=0-11' } });
-    assert.equal(response.status, 404);
-    assert.equal(response.headers.get('cache-control'), 'private, no-store');
-    for (const header of ['content-length', 'content-range', 'accept-ranges', 'content-disposition', 'etag']) {
-      assert.equal(response.headers.get(header), null, header);
-    }
-    assert.equal((await response.arrayBuffer()).byteLength, 0);
+    await assertPrivateDenial(response);
   }
 }
 
@@ -681,11 +685,7 @@ for (const prepared of [false, true]) {
       await waitForBlockedWorker(lock, 2);
       await owner.query('UPDATE partner_session_status SET closing_at=clock_timestamp()');
       await lock.query('COMMIT');
-      for (const response of await Promise.all(requests)) {
-        assert.equal(response.status, 404);
-        assert.equal(response.headers.get('content-range'), null);
-        assert.equal(await response.text(), '');
-      }
+      for (const response of await Promise.all(requests)) await assertPrivateDenial(response);
     } finally {
       await lock.query('ROLLBACK');
       lock.release();
@@ -708,17 +708,21 @@ test('expiry during the session recheck denies the receipt and Range request', a
     await waitForBlockedWorker(sessions, 2);
     await owner.query('UPDATE exports SET expires_at=clock_timestamp()');
     await sessions.query('COMMIT');
-    for (const response of await Promise.all(requests)) {
-      assert.equal(response.status, 404);
-      assert.equal(response.headers.get('content-range'), null);
-      assert.equal(await response.text(), '');
-    }
+    for (const response of await Promise.all(requests)) await assertPrivateDenial(response);
   } finally {
     for (const client of [jobs, sessions]) {
       await client.query('ROLLBACK');
       client.release();
     }
   }
+});
+
+test('a missing prepared file reveals no bytes or size while the receipt is current', async () => {
+  const link = await requestPrivateExport();
+  assert.equal(await work(), true);
+  const { rows: [{ private_file }] } = await owner.query('SELECT private_file FROM exports');
+  await rm(join(root, 'export-private', private_file));
+  await deniedDownload(link);
 });
 
 test('private CSV bytes expire outside public storage and disclose no size', async () => {
