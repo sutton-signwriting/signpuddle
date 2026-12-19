@@ -162,6 +162,7 @@ export default {
   reviewGrant: 'Revisar permissão',
   invalidGrant: 'Escolha outro nível de permissão para uma conta conhecida e revise a alteração.',
   chooseLevel: 'Escolha um novo nível', staleGrant: 'Nada foi alterado. Revise o acesso atual e escolha o nível novamente.',
+  grantCancelled: 'Alteração cancelada.', grantUpdated: 'Permissão da coleção atualizada.',
   confirmGrant: 'Confirmar alteração de permissão',
   grantBefore: 'Antes',
   grantAfter: 'Depois',

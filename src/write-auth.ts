@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg';
-import { AdminError, type CollectionPolicySnapshot, loadPolicy, requireLevel } from './administration.js';
+import { AdminError, type CollectionPolicySnapshot, loadPolicy, requireLevel, requireSiteGrant } from './administration.js';
 import type { Target } from './drafts.js';
-import { covers, levels } from './policy.js';
+import { levels } from './policy.js';
 import type { Actor, Authority, Change, SessionStore } from './session-store.js';
 
 export type EntryTarget = Target & { mid?: string };
@@ -35,10 +35,6 @@ function hasDrift(previous: CollectionPolicySnapshot, item: CollectionPolicySnap
     (contentRevision !== undefined && item.content_revision !== contentRevision) ||
     item.policy_revision !== previous.policy_revision || item.require_site_grant !== previous.require_site_grant ||
     item.country !== previous.country || item.region !== previous.region;
-}
-
-function requireSiteGrant(item: CollectionPolicySnapshot, authority: Authority, role: Exclude<Access['role'], 'recover'>) {
-  if (item.require_site_grant && !covers(authority.grants, role === 'writer-edit' ? 'edit' : role, item)) throw new AdminError(403);
 }
 
 async function lockCollection(db: PoolClient, actor: string, cid: string, role: Access['role'], target?: EntryTarget) {

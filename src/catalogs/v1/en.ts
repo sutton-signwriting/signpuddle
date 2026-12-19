@@ -162,6 +162,7 @@ export default {
   reviewGrant: 'Review grant',
   invalidGrant: 'Choose a different grant level for one known account and review the change.',
   chooseLevel: 'Choose a new level', staleGrant: 'Nothing changed. Review the current access and choose a level again.',
+  grantCancelled: 'Grant change cancelled.', grantUpdated: 'Collection Grant updated.',
   confirmGrant: 'Confirm grant change',
   grantBefore: 'Before',
   grantAfter: 'After',

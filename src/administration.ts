@@ -2,7 +2,7 @@ import { replaceMapping } from './alphabet.js';
 import type { Actor, Authority, SessionStore } from './session-store.js';
 import { uuidPattern } from './collections.js';
 import type { Pool, PoolClient } from 'pg';
-import { levels, validPlace } from './policy.js';
+import { covers, levels, validPlace } from './policy.js';
 
 export class AdminError extends Error {
   constructor(readonly status: number, readonly conflict?: 'lastAdmin' | 'selfGrant') { super(); }
@@ -71,7 +71,7 @@ export async function loadPolicy(db: Pool | PoolClient, cid: string, actor: stri
 const memberPageSize = 12;
 type Member = { account: string; level: number; self: boolean; disabled: boolean };
 
-export function accountSource(authority: Authority) {
+export function accountSource(authority: Pick<Authority, 'mode'>) {
   const local = authority.mode === 'local';
   return {
     session: local ? 'local_session' : 'partner_session',
@@ -107,19 +107,29 @@ export async function memberAccess(db: PoolClient, authority: Authority, cid: st
   return selected;
 }
 
-export async function memberPolicy(db: PoolClient, actor: string, cid: string) {
-  // Serialize with grant changes, then check Admin before any account lookup.
-  await db.query('SELECT id FROM collections WHERE id=$1 FOR SHARE', [cid]);
-  const item = await loadPolicy(db, cid, actor);
-  if (!item) throw new AdminError(404);
-  requireLevel(item, levels.admin);
-  return item;
+export function requireSiteGrant(item: CollectionPolicySnapshot, authority: Authority, role: keyof typeof levels | 'writer-edit') {
+  if (item.require_site_grant && !covers(authority.grants, role === 'writer-edit' ? 'edit' : role, item)) throw new AdminError(403);
 }
 
-export function inspectMembers(sessions: SessionStore, actor: Actor, cid: string, page: number, member?: string) {
-  return sessions.write(actor, 'recent', async (db, authority, recheck) => {
-    const item = await memberPolicy(db, actor.id, cid);
+export async function withMemberPolicy<T>(pool: Pool, sessions: SessionStore, actor: Actor, cid: string,
+  read: (db: PoolClient, authority: Authority, item: CollectionPolicySnapshot) => Promise<T>) {
+  const previous = await loadPolicy(pool, cid, actor.id);
+  if (!previous) throw new AdminError(404);
+  requireLevel(previous, levels.admin);
+  return sessions.write(actor, previous.require_site_grant ? 'privileged' : 'recent', async (db, authority, recheck) => {
+    // Serialize with grant changes, then check Admin before any account lookup.
+    await db.query('SELECT id FROM collections WHERE id=$1 FOR SHARE', [cid]);
+    const item = await loadPolicy(db, cid, actor.id);
+    if (!item) throw new AdminError(404);
+    requireLevel(item, levels.admin);
+    requireSiteGrant(item, authority, 'admin');
     await recheck();
+    return read(db, authority, item);
+  });
+}
+
+export function inspectMembers(pool: Pool, sessions: SessionStore, actor: Actor, cid: string, page: number, member?: string) {
+  return withMemberPolicy(pool, sessions, actor, cid, async (db, authority, item) => {
     const { account, accounts, disabled } = accountSource(authority);
     const { rows: [roster] } = await db.query<{ members: Member[]; total: number }>(`
       WITH roster AS (

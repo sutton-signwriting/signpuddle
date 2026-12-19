@@ -136,7 +136,7 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 033 and grant the web role the following additional permissions.
+migrations through 034 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
@@ -154,6 +154,8 @@ GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, ac
 GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region,
   public_level, registered_level, policy_revision, archived_at) ON collections TO signpuddle;
 GRANT INSERT, UPDATE, DELETE ON collection_grants TO signpuddle;
+GRANT SELECT, INSERT, DELETE ON grant_reviews TO signpuddle;
+GRANT SELECT (collection_id, owner_id, deleted_at) ON entries TO signpuddle;
 GRANT SELECT, INSERT, DELETE ON alphabet_mappings TO signpuddle;
 GRANT UPDATE (content_revision) ON collections TO signpuddle;
 GRANT INSERT ON audit_events TO signpuddle;
@@ -219,18 +221,25 @@ Recovery requires a separate grant to yourself before private content opens.
 Open **Collection settings** to edit descriptive details at manage level.
 Admins can change location and access or archive the Collection. Confirm
 recent sign-in and open **Members** to inspect a Collection Grant and the
-defaults that apply. Choose a member or enter an exact **Global Account UUID**
+defaults that apply. Choose a member or use **Add person** with the exact **Global Account UUID**
 from the recipient’s **My session** page. Independent local installations
 use the **Local account ID**. Only accounts already known to this installation
 and issuer can be selected. On Nexus, **Site privileges in Login** opens the
 paired Login. SignPuddle cannot look up another person’s Site Grants.
 
-You can grant, change or revoke another person’s access. Your own grant is
-read-only. If you are the only Admin, grant another person Admin first and
-ask them to change your access.
+Choose a new level or **Revoke**, then select **Review grant**. Check the
+person and Collection, compare effective access and choose **Confirm grant
+change** or **Cancel**. A public Collection can still allow access through
+its defaults. Entry Owners with View can still edit their own Entries.
+
+Your own grant is read-only. If you are the only Admin, grant another
+person Admin first and ask them to change your access. SignPuddle keeps
+the proposal in your session through renewed sign-in. Review it again
+before confirming. If access changed, review the latest levels first.
+
 The browser may display global admin links for up to 45 seconds after a
-change. Every administrative submission checks fresh UserInfo. If Login
-requests reauthorization, review the form and submit again.
+change. SignPuddle checks fresh UserInfo before applying the change in
+OIDC mode.
 
 The web role can append audit events. Review them as the schema owner.
 The optional third argument to `createApp` can withdraw additional public
@@ -344,7 +353,7 @@ for the web service and the account CLI. Nexus always requires OIDC.
 An unconfigured development server still supports anonymous browsing.
 A Login outage never switches authentication modes.
 
-Build and migrate through 033. Migration 007 generates a permanent issuer
+Build and migrate through 034. Migration 007 generates a permanent issuer
 for this database. Preserve it on restore and initialize a fresh database
 for each independent installation. In addition to the public views in
 Local development, grant the following permissions to the web role
@@ -359,6 +368,8 @@ GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, ac
 GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region,
   public_level, registered_level, policy_revision, archived_at) ON collections TO signpuddle;
 GRANT INSERT, UPDATE, DELETE ON collection_grants TO signpuddle;
+GRANT SELECT, INSERT, DELETE ON grant_reviews TO signpuddle;
+GRANT SELECT (collection_id, owner_id, deleted_at) ON entries TO signpuddle;
 GRANT SELECT, INSERT, DELETE ON alphabet_mappings TO signpuddle;
 GRANT UPDATE (content_revision) ON collections TO signpuddle;
 GRANT INSERT ON audit_events TO signpuddle;
@@ -414,7 +425,7 @@ no account sync, legacy claim binding or Activity Telemetry.
 
 ## Writing Entries
 
-For either authentication mode migrate through 033 and grant the web role
+For either authentication mode migrate through 034 and grant the web role
 these additional permissions. Anonymous-only installations still need just
 the public views listed above.
 

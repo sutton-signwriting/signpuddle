@@ -9,11 +9,18 @@ import { grantReview, proposeGrant } from './grant-review.js';
 import { writeCollection } from './write-auth.js';
 import { isUuid } from './collections.js';
 import { languages, locales, uiContext } from './catalogs/v1/index.js';
-import type { Challenge } from './auth.js';
+import { parseCookie } from 'cookie';
+import { cookie, type Challenge } from './auth.js';
 import { levels, roles } from './policy.js';
-import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type SessionStore } from './session-store.js';
+import { digest, AuthorizationRequired, ConfirmationRequired, SessionEnded, type SessionStore } from './session-store.js';
 
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
+
+const grantNotice = '__Host-signpuddle-grant';
+
+function noticeMarker(session: string, destination: string, action: string) {
+  return digest(['grant', session, destination, action].join(':')).toString('base64url');
+}
 
 export function administration(db: Pool, login: { origin: string; issuer?: string; isNexus?: boolean }, sessions: SessionStore, start: Challenge, withdraw: Withdraw, publishCollectionMedia: (cid: string) => Promise<void>, exportsEnabled: boolean) {
   const routes = Router({ caseSensitive: true, strict: true });
@@ -82,35 +89,41 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
       return fail(503);
     }
     if (!actor) return fail(401);
-    if (!actor.id) return write ? start(res, path, 'continue', actor.sessionId) : fail(401);
     try {
+      if (members && cid && write) {
+        const { action, member: input, level, revision, page: requestedPage } = req.body;
+        const { page, member } = memberPage({ member: input, page: requestedPage });
+        if (action !== 'review' || !member || typeof level !== 'string' || !/^[0-5]$/.test(level) ||
+            typeof revision !== 'string' || !/^[1-9]\d{0,9}$/.test(revision) || Number(revision) > 2147483647 ||
+            Object.keys(req.body).some(key => !['csrf', 'action', 'member', 'level', 'revision', 'page'].includes(key))) return fail(422);
+        const result = await proposeGrant(db, sessions, actor, cid, { member, level: Number(level), revision, page },
+          login.issuer ? 'oidc' : 'local');
+        if ('challenge' in result) return start(res, links.grantReview(cid, result.id), result.challenge, actor.sessionId);
+        if (result.id) return res.redirect(303, links.grantReview(cid, result.id));
+        return showReview(result, result.stale ? 409 : 422, links.members(cid, page, member));
+      }
+      if (!actor.id) return write ? start(res, path, 'continue', actor.sessionId) : fail(401);
       if (cid && reviewId) {
         if (write && (!['confirm', 'cancel'].includes(req.body.action) || typeof req.body.review !== 'string' ||
             Object.keys(req.body).some(key => !['csrf', 'action', 'review'].includes(key)))) return fail(422);
         const result = await grantReview(db, sessions, actor, cid, reviewId, write ? req.body : undefined);
-        if (write && !result.stale) return res.redirect(303, links.members(cid, result.proposal.page, result.person.account));
-        return showReview(result, result.stale ? 409 : 200, path);
-      }
-      if (members && cid && write) {
-        const { action, member, level, revision, page = '1' } = req.body;
-        if (action !== 'review' || typeof member !== 'string' || !isUuid(member) ||
-            typeof level !== 'string' || !/^[0-5]$/.test(level) ||
-            typeof revision !== 'string' || !/^[1-9]\d{0,9}$/.test(revision) || Number(revision) > 2147483647 ||
-            typeof page !== 'string' || !/^[1-9]\d{0,7}$/.test(page) ||
-            Object.keys(req.body).some(key => !['csrf', 'action', 'member', 'level', 'revision', 'page'].includes(key))) return fail(422);
-        const result = await proposeGrant(sessions, actor, cid, { member, level: Number(level), revision, page: Number(page) });
-        if (result.id) {
-          const review = links.grantReview(cid, result.id);
-          return result.stepUp ? start(res, review, 'step-up', actor.sessionId) : res.redirect(303, review);
+        if (write && !result.stale) {
+          const destination = links.members(cid, result.proposal.page, result.person.account);
+          res.cookie(grantNotice, noticeMarker(actor.sessionId, destination, req.body.action), { ...cookie, maxAge: 60_000 });
+          return res.redirect(303, destination);
         }
-        return showReview(result, result.stale ? 409 : 422, links.members(cid, Number(page), member));
+        return showReview(result, result.stale ? 409 : 200, path);
       }
       if (members && cid && actor.recent) {
         const { page, member, invalid, correction } = memberPage(req.query);
-        const result = await inspectMembers(sessions, actor, cid, page, member);
+        const result = await inspectMembers(db, sessions, actor, cid, page, member);
         const destination = links.members(cid, page, result.selected?.account);
+        const marker = parseCookie(req.headers.cookie ?? '')[grantNotice];
+        const notice = marker && (marker === noticeMarker(actor.sessionId, destination, 'confirm') ? t.grantUpdated
+          : marker === noticeMarker(actor.sessionId, destination, 'cancel') ? t.grantCancelled : undefined);
+        if (notice) res.clearCookie(grantNotice, cookie);
         res.status(invalid ? 422 : 200).send(templates.render('members.njk', {
-          ...context, ...result, cid, roles, csrf, local: !login.issuer, switches: switchesFor(destination),
+          ...context, ...result, cid, roles, csrf, notice, local: !login.issuer, switches: switchesFor(destination),
           privileges: login.isNexus && login.issuer + localized(locale, '/admin/grants'),
           onPage: result.members.some(person => person.account === member),
           page, invalid, correction: result.selected ? '' : correction, missing: member !== undefined && !result.selected,

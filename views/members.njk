@@ -40,6 +40,7 @@
   {% if selected %}
   <article class="member-access">
     <h2 tabindex="-1" autofocus><bdi dir="ltr">{{ selected.account }}</bdi></h2>
+    {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
     <a href="{{ links.members(cid, page) }}#member-{{ selected.account if onPage else 'search' }}">{{ t.backToMembers }}</a>
     {% if selected.disabled %}<p>{{ t.disabledAccount }} · {{ t.disabledAccess }}</p>{% endif %}
     {% if selected.self %}<p>{{ t.selfGrant }}</p>{% endif %}

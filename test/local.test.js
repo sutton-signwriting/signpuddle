@@ -359,7 +359,25 @@ test('a disabled admin cannot count as the last remaining Collection administrat
     const review = grantConfirmation(html);
     return post(url, creator.cookie, { csrf: creator.csrf, action: 'confirm', review });
   };
-  assert.equal((await grant(backup.id, '5', '1')).status, 303);
+  await owner.query('UPDATE local_sessions SET recent_auth_time=NULL WHERE principal_id=$1', [creator.id]);
+  const challenge = await post(path + '/members', creator.cookie, {
+    csrf: creator.csrf, action: 'review', member: backup.id, level: 5, revision: 1,
+  });
+  assert.equal(challenge.status, 200);
+  const prompt = await challenge.text();
+  assert.ok(!prompt.includes(backup.id));
+  const returnTo = /name="returnTo" value="([^"]+)"/.exec(prompt)[1];
+  assert.ok(returnTo.startsWith(path + '/reviews/'));
+  const resumed = await post('/auth/step-up', creator.cookie, { password, csrf: creator.csrf, returnTo });
+  assert.equal(resumed.headers.get('location'), returnTo);
+  const html = await (await get(returnTo, creator.cookie)).text();
+  assert.match(html, /Explicit grant.*None.*Admin/s);
+  assert.ok(html.includes(backup.id));
+  assert.equal((await get(path, backup.cookie)).status, 404);
+  assert.equal((await post(returnTo, creator.cookie, {
+    csrf: creator.csrf, action: 'confirm', review: grantConfirmation(html),
+  })).status, 303);
+  assert.equal((await get(path, backup.cookie)).status, 200);
   assert.equal(cli(['disable', 'Deputy']), 0);
   const disabledAccess = await (await get(path + '/members?member=' + backup.id, creator.cookie)).text();
   assert.match(disabledAccess, /Disabled account.*Explicit grant.*Admin.*Collection access.*None/s);

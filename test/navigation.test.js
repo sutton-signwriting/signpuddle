@@ -179,6 +179,7 @@ test('ordinary sign-in and step-up share localized pages but allow different ret
     [pages.drafts, '/drafts', true, false],
     [pages.newCollection, '/collections/new', false, true],
     [pages.admin(cid), collection + '/admin', false, true],
+    [pages.grantReview(cid, eid), collection + '/admin/reviews/' + eid, false, true],
     [pages.recover(cid), collection + '/recover', false, true],
     [pages.imports(cid), collection + '/imports', true, false],
     [pages.imports(cid, eid), collection + '/imports/' + eid, true, true],
@@ -210,7 +211,7 @@ test('silent continuation accepts only session, filtered lists and localized wor
   const root = '/pt' + collection;
   const detail = '/pt' + entry;
   const filtered = '/pt/?country=BR&language=A+%26+B&page=2';
-  for (const path of [filtered, '/pt/', '/pt/drafts', '/pt/collections/new', root + '/admin', root + '/recover',
+  for (const path of [filtered, '/pt/', '/pt/drafts', '/pt/collections/new', root + '/admin', root + '/admin/reviews/' + eid, root + '/recover',
     root + '/reassign', detail + '/reassign', root + '/entries/new', detail, detail + '/edit', detail + '/delete', root + '/imports', root + '/imports/' + eid]) {
     assert.deepEqual(navigation.destination(path, 'continue'), { locale: 'pt', path });
   }
@@ -226,6 +227,8 @@ test('all return intents reject malformed protected routes and injected state', 
   for (const intent of ['sign-in', 'step-up', 'continue']) {
     for (const path of ['/auth/callback', '/auth/session?', '/auth/session?continued=1', '/fr' + entry,
       '/pt/collections/bad/admin', '/pt/collections/bad/recover', '/pt/collections/new/extra',
+      root + '/admin/reviews/bad', root + '/admin/reviews/' + eid + '/confirm',
+      root + '/admin/reviews/' + eid + '?level=5', root + '/admin/reviews/' + eid + '#confirm',
       root + '/imports/bad', root + '/imports/' + eid + '/approve', root + '/entries/bad/delete',
       root + '/reassign?account=' + eid, root + '/reassign/', root + '/reassign#confirm', detail + '/reassign?review=yes',
       detail + '/delete/', detail + '/media', detail + '/sign.png', detail + '/delete?confirm=yes',

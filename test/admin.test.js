@@ -462,7 +462,9 @@ test('confirmation checks the fresh Admin Site Grant and hides private membershi
   assert.equal((await get(pending.url, actor.cookie)).status, 200);
   assert.equal((await get(path, person.cookie)).status, 404);
   provider.response.profile.site_grants = [{ ...globalAdmin, scope: 'country', country: 'BR' }];
-  for (const denied of [await pending.send(), await get(pending.url, actor.cookie)]) {
+  for (const denied of [await pending.send(), await get(pending.url, actor.cookie),
+    await get(admin + '/members?member=' + person.sub, actor.cookie),
+    await propose(admin, actor, person.sub, 4, '2'), await propose(admin, actor, person.sub, 0)]) {
     assert.equal(denied.status, 403);
     assert.ok(!(await denied.text()).includes(person.sub));
   }
@@ -565,6 +567,32 @@ test('a hidden grant review is indistinguishable from an absent Collection befor
       assert.doesNotMatch(await response.text(), new RegExp(actor.sub + '|New signs'));
     }
   }
+});
+
+test('silent continuation preserves a proposal and its member page without applying the grant', async () => {
+  const { actor, admin, path } = await createPrivate();
+  const person = await signIn();
+  provider.response.claims = { sub: actor.sub };
+  provider.response.profile.sub = actor.sub;
+  await owner.query("UPDATE partner_sessions SET access_expires_at=now()-interval '1 minute' WHERE principal_id=$1", [actor.id]);
+  const challenge = await post(admin + '/members', actor.cookie, {
+    csrf: actor.csrf, action: 'review', member: person.sub, level: 2, page: 2, revision: 1,
+  });
+  assert.equal(new URL(location(challenge)).searchParams.get('prompt'), 'none');
+  assert.ok(!decodeURIComponent(location(challenge)).includes(person.sub));
+  const url = location(await finish(challenge, actor.cookie));
+  assert.ok(url.startsWith(admin + '/reviews/') && url.endsWith('?continued=1'));
+  const response = await get(url, actor.cookie);
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.ok(html.includes(person.sub));
+  assert.match(html, /Explicit grant.*None.*Add.*Confirm grant change/s);
+  assert.equal((await get(path, person.cookie)).status, 404);
+  const saved = await post(url.split('?')[0], actor.cookie, {
+    action: 'confirm', csrf: actor.csrf, review: grantConfirmation(html),
+  });
+  assert.equal(location(saved), admin + '/members?page=2&member=' + person.sub);
+  assert.equal((await get(path, person.cookie)).status, 200);
 });
 
 test('only a current Admin can inspect same-issuer members by Global Account UUID', async () => {
@@ -762,8 +790,13 @@ test('delegation is cumulative, local, revisioned and protects the last admin', 
   const other = await confirmed();
   assert.equal((await propose(admin, actor, actor.sub, 4)).status, 409);
   assert.equal((await propose(admin, actor, actor.sub, 0)).status, 409);
-  assert.equal((await propose(admin, actor, other.sub, 6)).status, 422);
-  assert.equal((await propose(admin, actor, other.sub, 1, 'bad')).status, 422);
+  for (const denied of [await propose(admin, actor, other.sub, 6), await propose(admin, actor, other.sub, 1, 'bad')]) {
+    assert.equal(denied.status, 422);
+    assert.doesNotMatch(await denied.text(), new RegExp([actor.sub, other.sub, 'New signs'].join('|')));
+    assert.equal((await get(path, other.cookie)).status, 404);
+    assert.equal(revisionOf(await (await get(admin, actor.cookie)).text()), '1');
+    assert.deepEqual((await owner.query('SELECT action FROM audit_events')).rows, [{ action: 'create' }]);
+  }
   await applyGrant(admin, actor, other, 1);
   assert.equal((await propose(admin, actor, other.sub, 0, '1')).status, 409);
   for (let level = 1; level <= 5; level++) {
@@ -1185,10 +1218,10 @@ test('Split A keeps the member page, selection and localized focus with or witho
           page.getByRole('link', { name: language, exact: true }).tap()]);
         await page.goBack();
         assert.equal(page.url(), detail);
-        const [review, confirm, cancel, view, add, revoke, warning, stale] = {
-          en: ['Review grant', 'Confirm grant change', 'Cancel', 'View', 'Add', 'Revoke', 'lose access', 'Review the current access'],
-          'pt-BR': ['Revisar permissão', 'Confirmar alteração de permissão', 'Cancelar', 'Ver', 'Adicionar', 'Revogar', 'perderá o acesso', 'Revise o acesso atual'],
-          ar: ['مراجعة الصلاحية', 'تأكيد تغيير الصلاحية', 'إلغاء', 'عرض', 'إضافة', 'إلغاء الصلاحية', 'سيفقد هذا الشخص', 'راجع الوصول الحالي'],
+        const [review, confirm, cancel, view, add, revoke, warning, stale, cancelled, changed] = {
+          en: ['Review grant', 'Confirm grant change', 'Cancel', 'View', 'Add', 'Revoke', 'lose access', 'Review the current access', 'Grant change cancelled.', 'Collection Grant updated.'],
+          'pt-BR': ['Revisar permissão', 'Confirmar alteração de permissão', 'Cancelar', 'Ver', 'Adicionar', 'Revogar', 'perderá o acesso', 'Revise o acesso atual', 'Alteração cancelada.', 'Permissão da coleção atualizada.'],
+          ar: ['مراجعة الصلاحية', 'تأكيد تغيير الصلاحية', 'إلغاء', 'عرض', 'إضافة', 'إلغاء الصلاحية', 'سيفقد هذا الشخص', 'راجع الوصول الحالي', 'تم إلغاء التغيير.', 'تم تحديث صلاحية المجموعة.'],
         }[locale];
         const button = name => page.getByRole('button', { name, exact: true });
         const choose = async label => {
@@ -1205,6 +1238,7 @@ test('Split A keeps the member page, selection and localized focus with or witho
         assert.ok(await page.getByText(warning).isVisible());
         await Promise.all([page.waitForURL(detail), button(cancel).tap()]);
         assert.equal(await page.locator(':focus').innerText(), person.sub);
+        assert.equal(await page.getByRole('status').innerText(), cancelled);
         const before = adding ? view : add;
         const after = adding ? add : view;
         await choose(after);
@@ -1219,7 +1253,9 @@ test('Split A keeps the member page, selection and localized focus with or witho
         }
         await Promise.all([page.waitForURL(detail), button(confirm).tap()]);
         assert.equal(await page.locator(':focus').innerText(), person.sub);
+        assert.equal(await page.getByRole('status').innerText(), changed);
         await page.reload();
+        assert.equal(await page.getByRole('status').count(), 0);
         assert.equal(await page.getByRole('definition').first().innerText(), after);
         adding = !adding;
       }

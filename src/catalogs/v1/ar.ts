@@ -162,6 +162,7 @@ export default {
   reviewGrant: 'مراجعة الصلاحية',
   invalidGrant: 'اختر مستوى صلاحية مختلفًا لحساب معروف وراجع التغيير.',
   chooseLevel: 'اختر مستوى جديدًا', staleGrant: 'لم يتغيّر شيء. راجع الوصول الحالي واختر المستوى مجددًا.',
+  grantCancelled: 'تم إلغاء التغيير.', grantUpdated: 'تم تحديث صلاحية المجموعة.',
   confirmGrant: 'تأكيد تغيير الصلاحية',
   grantBefore: 'قبل',
   grantAfter: 'بعد',
