@@ -28,14 +28,14 @@
     {% set label = t.importFields[job.error_field] or t[job.error_field] %}
     {% if label %}({{ label }}){% endif %}
   {% else %}{{ t.conflict }}{% endif %}
+  {% if key %}{{ t.reselectFile }}{% endif %}
 </p>
 {% endif %}
 {% if job.total %}
 <p>{{ t.insertions }} {{ job.total if job.mode == 'create' else 0 }} · {{ t.updates }} {{ job.total if job.mode == 'update' else 0 }}</p>
 {% endif %}
 {% if job.status == 'running' and job.digest %}<p>{{ t.importRow }} {{ job.progress }}</p>{% endif %}
-{% if job.status == 'preview' or job.status == 'paused' or job.status == 'retryable' %}
-{% if job.digest %}
+{% if samples %}
 <h3>{{ t.importSample }}</h3>
 <ol class="import-sample">{% for row in samples %}
   <li>
@@ -51,6 +51,7 @@
 <p>{{ t.importRevision }} {{ job.revision }} · {{ t.policyRevision }} {{ job.policy_revision }}</p>
 <p>SHA-256 <code dir="ltr">{{ job.digest }}</code></p>
 {% endif %}
+{% if samples or job.status == 'retryable' %}
 <form method="post" action="{{ path }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   {% if job.digest %}
@@ -63,11 +64,12 @@
 </form>
 {% endif %}
 <nav><a href="{{ path }}">{{ t.jobStatus }}</a><a href="{{ links.imports(item.id) }}">{{ t.imports }}</a></nav>
-{% else %}
+{% endif %}
+{% if key %}
 <p>{{ t.privateImport }}</p>
 <p>{{ t.importHelp }}</p>
 {% if feedback %}<p class="settings-feedback" role="alert" tabindex="-1" autofocus>{{ feedback }} {{ t.reselectFile }}</p>{% endif %}
-<form class="filters import-upload" method="post" action="{{ path }}" enctype="multipart/form-data">
+<form class="filters import-upload" method="post" action="{{ links.imports(item.id) }}" enctype="multipart/form-data">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="key" value="{{ key }}">
   <label>{{ t.importMode }}<select name="mode">

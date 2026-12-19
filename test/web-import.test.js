@@ -766,7 +766,16 @@ for (const [reason, change, status] of [
   ['session expiry', "UPDATE partner_sessions SET last_activity=now()-interval '3 hours'", 401],
 ]) {
   test(reason + ' during upload leaves no input or job', async () => {
-    await assertUploadRejected(await duringUpload(change), status);
+    const denied = await duringUpload(change);
+    await assertUploadRejected(denied, status);
+    assert.doesNotMatch(await denied.text(), /Jardim|Orchid|Collection settings/);
+  });
+
+  if (status !== 409) test(reason + ' also protects correction of a rejected upload', async () => {
+    const oversized = () => upload(Buffer.alloc(50_000_001));
+    const denied = await changeWhileBlocked('import_inputs', 'SHARE', oversized, change);
+    await assertUploadRejected(denied, status);
+    assert.doesNotMatch(await denied.text(), /Jardim|Collection settings|Preview/);
   });
 }
 
@@ -840,6 +849,24 @@ test('sign-in links identify the imports list and valid jobs without reflecting 
   assert.doesNotMatch(await invalid.text(), /returnTo=/);
 });
 
+const uploadLabels = {
+  en: {
+    mode: 'Operation', encoding: 'Encoding', format: 'File format', submit: 'Preview',
+    invalid: 'Check the file', received: 'Upload received', status: 'Check import status',
+    review: 'Review import', count: 'Updates 1', row: 'Row 1',
+  },
+  'pt-BR': {
+    mode: 'Operação', encoding: 'Codificação', format: 'Formato do arquivo', submit: 'Pré-visualizar',
+    invalid: 'Confira o arquivo', received: 'Arquivo recebido', status: 'Verificar importação',
+    review: 'Revisar importação', count: 'Atualizações 1', row: 'Linha 1',
+  },
+  ar: {
+    mode: 'العملية', encoding: 'الترميز', format: 'صيغة الملف', submit: 'معاينة',
+    invalid: 'تحقق من الملف', received: 'تم استلام الملف', status: 'تحقق من حالة الاستيراد',
+    review: 'مراجعة الاستيراد', count: 'التحديثات 1', row: 'الصف 1',
+  },
+};
+
 for (const javaScriptEnabled of [false, true]) {
   test('localized private upload and review ' + (javaScriptEnabled ? 'with' : 'without') + ' JavaScript', async t => {
     const browser = await chromium.launch();
@@ -860,28 +887,32 @@ for (const javaScriptEnabled of [false, true]) {
     const file = screen.getByLabel(/UTF-8/);
     for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
       await screen.setViewportSize({ width, height });
-      for (const [locale, mode, encoding, format, submit, invalid, received, status, review, count] of [
-        ['en', 'Operation', 'Encoding', 'File format', 'Preview', 'Check the file', 'Upload received',
-          'Check import status', 'Review import', 'Updates 1'],
-        ['pt-BR', 'Operação', 'Codificação', 'Formato do arquivo', 'Pré-visualizar', 'Confira o arquivo', 'Arquivo recebido',
-          'Verificar importação', 'Revisar importação', 'Atualizações 1'],
-        ['ar', 'العملية', 'الترميز', 'صيغة الملف', 'معاينة', 'تحقق من الملف', 'تم استلام الملف',
-          'تحقق من حالة الاستيراد', 'مراجعة الاستيراد', 'التحديثات 1'],
-      ]) {
+      for (const [locale, labels] of Object.entries(uploadLabels)) {
         const url = origin + path.replace('/en/', '/' + locale + '/');
         assert.equal((await screen.goto(url)).status(), 200);
         assert.equal(await screen.evaluate(() => document.dir), locale === 'ar' ? 'rtl' : 'ltr');
-        const options = [[mode, 'update'], [encoding, 'SWU'], [format, 'json']];
+        const options = [[labels.mode, 'update'], [labels.encoding, 'SWU'], [labels.format, 'json']];
         for (const [label, value] of options) await screen.getByLabel(label).selectOption(value);
-        const button = screen.getByRole('button', { name: submit });
+        const button = screen.getByRole('button', { name: labels.submit });
         assert.ok(await button.evaluate(node => node.getBoundingClientRect().height >= 44));
         assert.ok(await fits());
         const selectFile = buffer => file.setInputFiles({ name: 'batch.json', mimeType: 'application/json', buffer });
-        await selectFile(Buffer.alloc(0));
-        if (width === 390) await button.tap();
-        else await button.press('Enter');
+        const link = screen.getByRole('link', { name: labels.status });
         const alert = screen.getByRole('alert');
-        assert.ok((await alert.innerText()).includes(invalid));
+        if (width === 768) {
+          await selectFile(Buffer.from(bytes.toString().replace(id, 'private-id')));
+          await button.press('Enter');
+          await link.waitFor();
+          await work();
+          await link.press('Enter');
+          assert.ok((await alert.innerText()).includes(labels.row));
+          assert.doesNotMatch(await screen.getByRole('main').innerText(), /private-id|Orquídea/);
+        } else {
+          await selectFile(Buffer.alloc(0));
+          if (width === 390) await button.tap();
+          else await button.press('Enter');
+        }
+        assert.ok((await alert.innerText()).includes(labels.invalid));
         assert.ok(await focused(alert));
         for (const [label, value] of options) assert.equal(await screen.getByLabel(label).inputValue(), value);
         await selectFile(bytes);
@@ -890,16 +921,15 @@ for (const javaScriptEnabled of [false, true]) {
         assert.ok(await focused(button));
         await screen.keyboard.press('Enter');
         const receipt = screen.getByRole('status');
-        assert.ok((await receipt.innerText()).includes(received));
+        assert.ok((await receipt.innerText()).includes(labels.received));
         assert.ok(await fits());
-        const link = screen.getByRole('link', { name: status });
         assert.ok(await focused(link));
         await work();
         await link.press('Enter');
-        const heading = screen.getByRole('heading', { name: review });
+        const heading = screen.getByRole('heading', { name: labels.review });
         assert.ok(await focused(heading));
         const sample = await screen.getByRole('main').innerText();
-        assert.ok(sample.includes(count) && sample.includes('Orquídea') && sample.includes(sign));
+        assert.ok(sample.includes(labels.count) && sample.includes('Orquídea') && sample.includes(sign));
         assert.ok(await fits());
         const job = screen.url();
         const language = locale === 'ar' ? 'English' : 'العربية';

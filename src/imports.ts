@@ -69,8 +69,16 @@ export function imports(db: Pool, login: { origin: string; issuer?: string }, se
       }
       if (!actor?.id || !csrf) return fail(id ? 404 : 401);
       sessionId = actor.sessionId;
-      const item = await loadPolicy(db, cid, actor.id);
-      if (item?.level !== levels.admin) return fail(!id && item?.level ? 403 : 404);
+      const requireAdmin = async () => {
+        const item = await loadPolicy(db, cid, actor.id);
+        if (item?.level !== levels.admin) throw new AdminError(!id && item?.level ? 403 : 404);
+        return item;
+      };
+      const recheckSession = async () => {
+        const current = await sessions.use(req, 'poll');
+        if (current?.id !== actor.id || current.sessionId !== actor.sessionId) throw new AdminError(id ? 404 : 401);
+      };
+      const item = await requireAdmin();
       const render = (fields: object, destination = path) => res.send(templates.render('imports.njk', {
         ...context, item, csrf, path, ...fields,
         switches: locales.map(tag => ({ tag, name: languages[tag], href: switchLocale({ locale, path: destination }, tag) })),
@@ -83,8 +91,11 @@ export function imports(db: Pool, login: { origin: string; issuer?: string }, se
           return render({ location }, location);
         } catch (error) {
           if (!(error instanceof UploadError)) throw error;
+          // A malformed or oversized upload never reached the enqueue authorization.
+          const current = await requireAdmin();
+          await recheckSession();
           res.status(error.status);
-          return render({ key: randomUUID(), choices: error.choices,
+          return render({ item: current, key: randomUUID(), choices: error.choices,
             feedback: error.status === 413 ? t.formTooLarge : t.invalidImport });
         }
       }
@@ -101,8 +112,8 @@ export function imports(db: Pool, login: { origin: string; issuer?: string }, se
         await approveImport(sessions, actor, job, req.body, item);
         return res.redirect(303, path);
       }
-      const current = await sessions.use(req, 'poll');
-      if (current?.id !== actor.id || current.sessionId !== actor.sessionId) return fail(404);
+      await recheckSession();
+      if (job.status === 'failed' && !job.digest) return render({ job, key: randomUUID(), choices: job });
       render({ job, samples: job.samples?.map((payload: string) => JSON.parse(payload)) });
     } catch (error) {
       if (error instanceof AuthorizationRequired && !id) return fail(401);
