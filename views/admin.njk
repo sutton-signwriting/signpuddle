@@ -1,55 +1,22 @@
 {% extends "layout.njk" %}
-{% set heading = t.settings if settings else (t.recover if recover else t.createCollection) %}
+{% from "collection-fields.njk" import details, policyFields with context %}
 {% macro binding() %}
   <input type="hidden" name="csrf" value="{{ csrf }}">
   {% if revision %}<input type="hidden" name="revision" value="{{ revision }}">{% endif %}
 {% endmacro %}
-{% macro policyFields() %}
-  <p class="full">{{ t.privateHelp }}</p>
-  <label>{{ t.country }} (US)<input name="country" value="{{ item.country or '' }}" maxlength="2" required></label>
-  <label>{{ t.region }} (US-CA)<input name="region" value="{{ item.region or '' }}" maxlength="6"></label>
-  {% for field, max in [['public_level',levels.view],['registered_level',levels.edit]] %}
-  <label>{{ t[field] }}<select name="{{ field }}">
-    <option value="0">{{ t['none'] }}</option>
-    {% for role in roles %}{% if loop.index <= max %}
-    <option value="{{ loop.index }}"{% if item[field] == loop.index %} selected{% endif %}>{{ t[role] }}</option>
-    {% endif %}{% endfor %}
-  </select></label>
-  {% endfor %}
-{% endmacro %}
-{% block title %}{{ heading }}{% endblock %}
+{% block title %}{{ t.settings }}{% endblock %}
 {% block content %}
-<h1>{{ heading }}</h1>
-{% if settings and item.level == levels.admin %}<nav>{% if recent %}<a href="{{ links.members(item.id) }}">{{ t.members }}</a>{% endif %}<a href="{{ links.imports(item.id) }}">{{ t.imports }}</a></nav>{% endif %}
-{% if settings %}<p><a href="{{ links.collection(item.id) }}"><bdi>{{ item.name }}</bdi></a></p>{% endif %}
-{% if recover %}<p>{{ t.collectionId }} <bdi>{{ cid }}</bdi></p>{% endif %}
+<h1>{{ t.settings }}</h1>
+{% if item.level == levels.admin %}<nav>{% if recent %}<a href="{{ links.members(item.id) }}">{{ t.members }}</a>{% endif %}<a href="{{ links.imports(item.id) }}">{{ t.imports }}</a></nav>{% endif %}
+<p><a href="{{ links.collection(item.id) }}"><bdi>{{ item.name }}</bdi></a></p>
 <article>
 <form method="post" action="{{ path }}">
   {{ binding() }}
   {% if not recent %}
   <button>{{ t.confirm }}</button>
-  {% elif recover %}
-  <button name="action" value="recover">{{ t.recover }}</button>
   {% else %}
-  <label>{{ t.name }}<input name="name" maxlength="200" value="{{ item.name or '' }}" required></label>
-  <label>{{ t.language }}<input name="language" maxlength="100" value="{{ item.language or '' }}" required></label>
-  <label>{{ t.kind }}<select name="kind">
-    {% for kind in kinds %}
-    <option value="{{ kind }}"{% if item.kind == kind %} selected{% endif %}>{{ t[kind] }}</option>
-    {% endfor %}
-  </select></label>
-  <label>{{ t.icon }}<select name="icon">
-    {% for icon in icons %}
-    <option{% if item.icon == icon %} selected{% endif %}>{{ icon }}</option>
-    {% endfor %}
-  </select></label>
-  <label class="full">{{ t.description }}<textarea name="description" maxlength="4000">{{ item.description or '' }}</textarea></label>
-  {% if settings %}
+  {{ details() }}
   <button name="action" value="metadata">{{ t.saveDetails }}</button>
-  {% else %}
-  {{ policyFields() }}
-  <button>{{ heading }}</button>
-  {% endif %}
   {% endif %}
 </form>
 </article>
@@ -62,7 +29,7 @@
   <button name="action" value="refresh">{{ t.refreshExports }}</button>
 </form>
 {% endif %}
-{% if settings and recent and item.level == levels.admin %}
+{% if recent and item.level == levels.admin %}
 <h2>{{ t.alphabet }}</h2>
 <article>
   <form method="post" action="{{ path }}">
@@ -91,13 +58,6 @@
 <form method="post" action="{{ path }}">
   {{ binding() }}
   <button name="action" value="archive">{{ t.archive }}</button>
-</form>
-{% endif %}
-{% if not recover and not settings %}
-<h2>{{ t.recover }}</h2>
-<form method="get" action="{{ path }}">
-  <label>{{ t.collectionId }}<input name="recover" required></label>
-  <button>{{ t.next }}</button>
 </form>
 {% endif %}
 {% endblock %}

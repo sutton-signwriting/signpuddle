@@ -3,8 +3,9 @@ import { Router, urlencoded } from 'express';
 import nunjucks from 'nunjucks';
 import type { Pool } from 'pg';
 import {
-  type Withdraw, administer, requireLevel, AdminError, createCollection, changeGrant, icons, kinds, loadPolicy, inspectMembers,
+  type Withdraw, administer, requireLevel, AdminError, icons, kinds, loadPolicy, inspectMembers,
 } from './administration.js';
+import { collectionCreation, recoverAdministration } from './collection-setup.js';
 import { grantReview, proposeGrant } from './grant-review.js';
 import { writeCollection } from './write-auth.js';
 import { isUuid } from './collections.js';
@@ -65,9 +66,13 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
       const message = messages[status] ?? t.unavailable;
       res.status(status).send(templates.render('error.njk', {
         ...context, message,
-        recovery: retryReview ?? (reviewId && (status === 503 || status === 422) ? path
+        recovery: retryReview ?? (recover && status === 404 ? links.newCollection + '#recover'
+          : recover && [409, 422, 503].includes(status) ? './recover'
+          : !cid && status === 503 ? links.newCollection
+          : reviewId && (status === 503 || status === 422) ? path
           : members && cid && status === 422 ? links.members(cid) : undefined),
-        recoveryLabel: retryReview || reviewId ? t.reviewGrant : t.members,
+        recoveryLabel: !settings ? (status === 404 ? t.recoverById : t.tryAgain)
+          : retryReview || reviewId ? t.reviewGrant : t.members,
         signIn: status === 401 && '/auth/sign-in',
       }));
     };
@@ -105,6 +110,36 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
         if (result.id) return res.redirect(303, links.grantReview(cid, result.id));
         return showReview(result, result.stale ? 409 : 422, links.members(cid, page, member));
       }
+      if (!cid || recover) {
+        const showSetup = (status: number, fields: object = {}) =>
+          res.status(status).send(templates.render('collection-setup.njk', {
+            ...context, csrf, path, cid, roles, levels, kinds, icons, switches: switchesFor(path), ...fields,
+          }));
+        if (actor.id && (!actor.recent || selection !== undefined) && !await sessions.canCreateAndRecover(actor)) {
+          return fail(cid ? 404 : 403);
+        }
+        if (selection !== undefined) {
+          if (!actor.id) return fail(401);
+          if (recoveryPath && Object.keys(req.query).length === 1) return res.redirect(recoveryPath);
+          const correction = typeof selection === 'string' && /^[a-z0-9-]{1,36}$/i.test(selection) ? selection : '';
+          return showSetup(422, { correction, selectionError: true, switches: switchesFor(links.newCollection) });
+        }
+        if (!actor.recent && !write) return actor.id ? showSetup(200) : fail(401);
+        if (cid) {
+          if (!actor.id) throw new AuthorizationRequired();
+          if (!actor.recent) throw new ConfirmationRequired();
+          if (write && (req.body.action !== 'recover' || typeof req.body.review !== 'string' ||
+              Object.keys(req.body).some(key => !['csrf', 'action', 'review'].includes(key)))) return fail(422);
+          const review = await recoverAdministration(db, sessions, actor, cid, write ? req.body.review : undefined);
+          return write ? res.redirect(303, links.collection(cid)) : showSetup(200, { review });
+        }
+        if (write && Object.values(req.body).some(value => typeof value !== 'string' || value.includes('\0'))) return fail(422);
+        const result = await collectionCreation(db, sessions, actor, login.issuer ? 'oidc' : 'local', write ? req.body : undefined);
+        if (result.id !== undefined) return res.redirect(303, links.collection(result.id));
+        return showSetup(result.status, {
+          ...result, feedback: result.status === 409 ? t.confirmCreation : result.status === 422 ? t.invalidCollection : undefined,
+        });
+      }
       if (!actor.id) return write ? start(res, path, 'continue', actor.sessionId) : fail(401);
       if (cid && reviewId) {
         if (write && (!['confirm', 'cancel'].includes(req.body.action) || typeof req.body.review !== 'string' ||
@@ -133,44 +168,34 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
         }));
         return;
       }
-      if (!settings && (!write || !actor.recent) && !await sessions.canCreateAndRecover(actor)) return fail(cid ? 404 : 403);
-      if (selection !== undefined) return recoveryPath ? res.redirect(recoveryPath) : fail(422);
-      const previous = cid ? await loadPolicy(db, cid, actor.id, settings && !write && actor.recent) : undefined;
-      // Even a missing target must pass through the same fresh global check
-      // as a hidden one, including during a UserInfo outage.
-      if (cid && !previous && !(recover && write && actor.recent)) return fail(404);
-      if (settings && previous) requireLevel(previous, members ? levels.admin : levels.manage);
-      if (settings && !exportsEnabled && req.body?.action === 'refresh') return fail(404);
+      const previous = await loadPolicy(db, cid, actor.id, !write && actor.recent);
+      if (!previous) return fail(404);
+      requireLevel(previous, members ? levels.admin : levels.manage);
+      if (!exportsEnabled && req.body?.action === 'refresh') return fail(404);
       if (!write) {
-        const build = settings && exportsEnabled && previous?.public_level && actor.recent &&
+        const build = exportsEnabled && previous.public_level && actor.recent &&
           (await db.query(`SELECT x.status, x.failure, x.progress FROM exports x JOIN collection_access($1) a
             ON x.collection_id=a.id WHERE a.level>=$2 AND a.id=$3 AND x.actor_id IS NULL`,
             [actor.id, levels.manage, cid])).rows[0];
         res.send(templates.render('admin.njk', {
           ...context, csrf, recent: actor.recent, roles, levels, kinds, icons,
-          item: settings ? previous : {}, path, settings,
-          recover, cid, build, revision: previous && previous.policy_revision,
+          item: previous, path, cid, build, revision: previous.policy_revision,
         }));
         return;
       }
       if (!actor.recent) throw new ConfirmationRequired();
-      if (cid && !/^[1-9]\d{0,9}$/.test(req.body.revision)) return fail(422);
-      if (recover && req.body.action !== 'recover') return fail(422);
+      if (!/^[1-9]\d{0,9}$/.test(req.body.revision)) return fail(422);
       if (Object.values(req.body).some(value => typeof value !== 'string' || value.includes('\0'))) return fail(422);
-      const id = cid ? await writeCollection(sessions, actor, {
+      const id = await writeCollection(sessions, actor, {
         previous, revision: req.body.revision,
-        role: recover ? 'recover' : ['metadata', 'refresh'].includes(req.body.action) ? 'manage' : 'admin',
-        async commit({ db, item, authority }) {
-          if (recover) await changeGrant(db, item, actor.id, actor.id, levels.admin, 'recover', authority);
-          else await administer(db, item, actor.id, req.body, withdraw);
+        role: ['metadata', 'refresh'].includes(req.body.action) ? 'manage' : 'admin',
+        async commit({ db, item }) {
+          await administer(db, item, actor.id, req.body, withdraw);
           return item.id;
         },
-      }) : await sessions.privileged(actor, async (client, authority) => {
-        if (!authority.canCreateAndRecover) throw new AdminError(403);
-        return createCollection(client, actor.id, req.body);
       });
-      if (settings && req.body.action === 'policy' && req.body.public_level === '1' && !previous?.public_level) await publishCollectionMedia(id);
-      const archived = settings && req.body.action === 'archive';
+      if (req.body.action === 'policy' && req.body.public_level === '1' && !previous.public_level) await publishCollectionMedia(id);
+      const archived = req.body.action === 'archive';
       res.redirect(303, archived ? localized(locale, '/') : links.collection(id));
     } catch (error) {
       if (error instanceof ConfirmationRequired) {

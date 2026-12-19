@@ -1,7 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { lockAccount } from './local-accounts.js';
 import type { Pool } from 'pg';
-import { accountSource, AdminError, changeGrant, loadPolicy, memberAccess, withMemberPolicy, requireLevel } from './administration.js';
+import { accountSource, AdminError, changeGrant, loadPolicy, lockGrant, memberAccess, withMemberPolicy, requireLevel } from './administration.js';
 import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type Actor, type SessionStore } from './session-store.js';
 import { levels } from './policy.js';
 import { writeCollection } from './write-auth.js';
@@ -70,10 +70,7 @@ export async function grantReview(pool: Pool, sessions: SessionStore, actor: Act
           if (!account) throw new AdminError(404);
           await lockAccount(db, account.login);
         }
-        // Lock an existing grant before computing the comparison. The Collection
-        // lock serializes inserts when the person has no grant yet.
-        await db.query('SELECT FROM collection_grants WHERE collection_id=$1 AND principal_id=$2 FOR UPDATE',
-          [cid, proposal.target]);
+        await lockGrant(db, cid, proposal.target);
         const person = await memberAccess(db, authority, cid, actor.id, proposal.account, proposal.level);
         if (person?.id !== proposal.target) throw new AdminError(404);
         if (person.self) throw new AdminError(409, 'selfGrant');

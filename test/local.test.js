@@ -265,6 +265,12 @@ test('password confirmation is session-bound, lasts 15 minutes and preserves bot
   assert.match(await expired.text(), /href="\/auth\/sign-in"/);
 });
 
+async function createCollection(cookie, fields) {
+  const url = '/en/collections/new';
+  const review = grantConfirmation(await (await get(url, cookie)).text());
+  return post(url, cookie, { ...fields, review });
+}
+
 async function operator(name) {
   assert.equal(cli(['create', name, '--operator'], password), 0);
   const cookie = cookieFor(await signIn(name));
@@ -276,7 +282,7 @@ async function operator(name) {
 test('only explicit grants open private content, even for recovery and an identical OIDC subject', async () => {
   const creator = await operator('Creator');
   const recovery = await operator('Recovery');
-  const created = await post('/en/collections/new', creator.cookie, {
+  const created = await createCollection(creator.cookie, {
     csrf: creator.csrf, name: 'Private', language: 'ASL', country: 'US',
     kind: 'dictionary', icon: '📘', public_level: '0', registered_level: '0',
   });
@@ -284,7 +290,7 @@ test('only explicit grants open private content, even for recovery and an identi
   const path = created.headers.get('location');
   assert.equal((await get(path, recovery.cookie)).status, 404);
   assert.equal((await post(path + '/recover', recovery.cookie, {
-    csrf: recovery.csrf, revision: '1', action: 'recover',
+    csrf: recovery.csrf, review: grantConfirmation(await (await get(path + '/recover', recovery.cookie)).text()), action: 'recover',
   })).status, 303);
   assert.equal((await get(path, recovery.cookie)).status, 200);
 
@@ -341,7 +347,7 @@ test('only explicit grants open private content, even for recovery and an identi
 test('a disabled admin cannot count as the last remaining Collection administrator', async () => {
   const creator = await operator('Maintainer');
   const backup = await operator('Deputy');
-  const created = await post('/en/collections/new', creator.cookie, {
+  const created = await createCollection(creator.cookie, {
     csrf: creator.csrf, name: 'Private', language: 'ASL', country: 'US',
     kind: 'dictionary', icon: '📘', public_level: '0', registered_level: '0',
   });
@@ -384,19 +390,21 @@ test('a disabled admin cannot count as the last remaining Collection administrat
   assert.doesNotMatch(disabledAccess, /Site Grants|Login/);
   assert.equal((await get(path + '/members', backup.cookie)).status, 401);
   assert.equal((await grant(creator.id, '0', '2')).status, 409);
+  const replacement = await operator('Replacement');
+  const collection = created.headers.get('location');
+  const reviewRecovery = async () => grantConfirmation(await (await get(collection + '/recover', replacement.cookie)).text());
+  const stale = await reviewRecovery();
   assert.equal((await grant(backup.id, '0', '2')).status, 303);
   const disabled = runAccount(['disable', 'Maintainer']);
   assert.equal(disabled.status, 0);
   assert.match(disabled.stderr, /recover/i);
   assert.equal((await get(path, creator.cookie)).status, 401);
-  const replacement = await operator('Replacement');
-  const collection = created.headers.get('location');
-  const recover = revision => post(collection + '/recover', replacement.cookie, {
-    csrf: replacement.csrf, action: 'recover', revision,
+  const recover = review => post(collection + '/recover', replacement.cookie, {
+    csrf: replacement.csrf, action: 'recover', review,
   });
-  assert.equal((await recover('2')).status, 409);
+  assert.equal((await recover(stale)).status, 409);
   assert.equal((await get(collection, replacement.cookie)).status, 404);
-  assert.equal((await recover('3')).status, 303);
+  assert.equal((await recover(await reviewRecovery())).status, 303);
   assert.equal((await get(path, replacement.cookie)).status, 200);
   const { rows } = await owner.query(`SELECT g.principal_id, g.grantor_id, g.level, e.actor_id, e.revision
     FROM collection_grants g JOIN audit_events e USING (collection_id)
@@ -450,7 +458,7 @@ test('waiting on a database lock cannot refresh a stale password confirmation', 
 
 test('a local writer can resume a private draft after logout and confirm deletion with a password', async () => {
   const creator = await operator('Draft owner');
-  const created = await post('/en/collections/new', creator.cookie, {
+  const created = await createCollection(creator.cookie, {
     csrf: creator.csrf, name: 'Writing', language: 'ASL', country: 'US',
     kind: 'dictionary', icon: '📘', public_level: '0', registered_level: '0',
   });
@@ -484,7 +492,7 @@ test('a local writer can resume a private draft after logout and confirm deletio
 
 test('local attachment removal returns to the Entry after a password challenge', async () => {
   const creator = await operator('Photo editor');
-  const created = await post('/en/collections/new', creator.cookie, {
+  const created = await createCollection(creator.cookie, {
     csrf: creator.csrf, name: 'Photos', language: 'ASL', country: 'US',
     kind: 'dictionary', icon: '📘', public_level: '0', registered_level: '0',
   });
@@ -513,7 +521,7 @@ test('local attachment removal returns to the Entry after a password challenge',
 
 test('a local admin can review, confirm and approve a private import without JS', async t => {
   const admin = await operator('Importer');
-  const created = await post('/en/collections/new', admin.cookie, {
+  const created = await createCollection(admin.cookie, {
     csrf: admin.csrf, name: 'Import example', language: 'ASL', country: 'US',
     kind: 'dictionary', icon: '📘', public_level: '0', registered_level: '0',
   });
@@ -803,7 +811,7 @@ test('a local reader returns to the selected Saved Entry without moving visit bo
 });
 
 async function localAssignmentCollection({ cookie, csrf, id }, count) {
-  const created = await post('/en/collections/new', cookie, {
+  const created = await createCollection(cookie, {
     csrf, name: 'Offline', language: 'ASL', country: 'US',
     kind: 'dictionary', icon: '📘', public_level: '1', registered_level: '1',
   });
@@ -887,4 +895,51 @@ test('local contributor reassignment requires review again after password confir
   assert.equal((await post(path, cookie, await review())).status, 303);
   assert.deepEqual(await owners(), [{ owner_id: recipient.id }, { owner_id: recipient.id }]);
   assert.equal(await audits(), 2);
+});
+
+test('local password renewal restores creation fields and the selected recovery without granting access', async () => {
+  const creator = await operator('Local gardener');
+  const deputy = await operator('Local deputy');
+  const create = '/pt-BR/collections/new';
+  const review = async (url, actor) => grantConfirmation(await (await get(url, actor.cookie)).text());
+  async function renew(url, actor, fields) {
+    const { cookie, csrf, id } = actor;
+    const form = { csrf, review: await review(url, actor), ...fields };
+    await owner.query('UPDATE local_sessions SET recent_auth_time=NULL WHERE principal_id=$1', [id]);
+    const prompt = await post(url, cookie, form);
+    assert.equal(prompt.status, 200);
+    const html = await prompt.text();
+    assert.ok(html.includes('value="' + url + '"'));
+    assert.doesNotMatch(html, /Private orchard|BR-SP/);
+    const confirmed = await post('/auth/step-up', cookie, { csrf, password, returnTo: url });
+    assert.equal(confirmed.headers.get('location'), url);
+    assert.equal((await post(url, cookie, form)).status, 409);
+    return post.bind(null, url, cookie, { ...form, review: await review(url, actor) });
+  }
+  const submit = await renew(create, creator, {
+    name: 'Private orchard', country: 'BR', region: 'BR-SP', language: 'Libras',
+    kind: 'literature', icon: '📚', public_level: '0', registered_level: '0',
+  });
+  assert.doesNotMatch(await (await get(create, deputy.cookie)).text(), /Private orchard|BR-SP/);
+  assert.match(await (await get(create, creator.cookie)).text(), /Private orchard.*BR-SP/s);
+  const saved = await submit();
+  assert.equal(saved.status, 303);
+  const path = saved.headers.get('location');
+  const cid = path.split('/').at(-1);
+  const selected = await get(create + '?recover=' + cid, deputy.cookie);
+  assert.equal(selected.headers.get('location'), path + '/recover');
+  const confirm = await renew(path + '/recover', deputy, { action: 'recover' });
+  assert.doesNotMatch(await (await get(path + '/recover', deputy.cookie)).text(), /Private orchard|BR-SP|Libras/);
+  assert.equal((await get(path, deputy.cookie)).status, 404);
+  const grants = async () => (await owner.query(`
+    SELECT g.principal_id, g.level, g.origin, e.actor_id, e.action, e.revision
+    FROM collection_grants g JOIN audit_events e ON e.collection_id=g.collection_id AND e.actor_id=g.principal_id
+    WHERE g.collection_id=$1 ORDER BY e.revision`, [cid])).rows;
+  const initial = { principal_id: creator.id, level: 5, origin: 'creation', actor_id: creator.id, action: 'create', revision: 1 };
+  assert.deepEqual(await grants(), [initial]);
+  assert.equal((await confirm()).headers.get('location'), path);
+  assert.match(await (await get(path, deputy.cookie)).text(), /Private orchard/);
+  assert.deepEqual(await grants(), [initial, {
+    principal_id: deputy.id, level: 5, origin: 'recover', actor_id: deputy.id, action: 'recover', revision: 2,
+  }]);
 });

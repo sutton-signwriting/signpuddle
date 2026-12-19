@@ -33,6 +33,7 @@ GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region, 
   registered_level, policy_revision, archived_at, media_generation) ON collections TO :"web";
 GRANT INSERT, UPDATE, DELETE ON collection_grants TO :"web";
 GRANT SELECT, INSERT, DELETE ON grant_reviews TO :"web";
+GRANT SELECT, INSERT, UPDATE (fields), DELETE ON collection_creation_forms TO :"web";
 GRANT INSERT, DELETE ON alphabet_mappings TO :"web";
 GRANT SELECT, INSERT, UPDATE, DELETE ON drafts, draft_recoveries TO :"web";
 GRANT INSERT (entry_id, object_key, mime, size, sha256, filename, uploader, position),

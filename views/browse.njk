@@ -5,7 +5,12 @@
   {% if deleted %}<p role="status" tabindex="-1" autofocus>{{ t.entryDeleted }}</p>{% endif %}
   {% if cid %}<a href="{{ home }}">{{ t.browse }}</a>{% endif %}
   {% if not cid %}<h1>{{ t.collections }} ({{ total }})</h1>
-  {% if canCreate %}<p><a href="{{ links.newCollection }}">{{ t.createCollection }}</a></p>{% endif %}
+  {% if canCreate %}
+  <nav>
+    <a href="{{ links.newCollection }}">{{ t.createCollection }}</a>
+    <a href="{{ links.newCollection }}#recover">{{ t.recoverById }}</a>
+  </nav>
+  {% endif %}
   <form class="filters" method="get" action="{{ home }}">
     {% for control in controls %}
     <label>{{ t[control.field] }}

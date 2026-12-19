@@ -1,0 +1,29 @@
+{% macro policyFields() %}
+  <p class="full">{{ t.privateHelp }}</p>
+  <label>{{ t.country }} (US)<input name="country" dir="ltr" value="{{ item.country or '' }}" maxlength="2" required></label>
+  <label>{{ t.region }} (US-CA)<input name="region" dir="ltr" value="{{ item.region or '' }}" maxlength="6"></label>
+  {% for field, max in [['public_level',levels.view],['registered_level',levels.edit]] %}
+  <label>{{ t[field] }}<select name="{{ field }}">
+    <option value="0">{{ t['none'] }}</option>
+    {% for role in roles %}{% if loop.index <= max %}
+    <option value="{{ loop.index }}"{% if item[field] == loop.index %} selected{% endif %}>{{ t[role] }}</option>
+    {% endif %}{% endfor %}
+  </select></label>
+  {% endfor %}
+{% endmacro %}
+
+{% macro details() %}
+  <label>{{ t.name }}<input name="name" maxlength="200" value="{{ item.name or '' }}" required></label>
+  <label>{{ t.language }}<input name="language" maxlength="100" value="{{ item.language or '' }}" required></label>
+  <label>{{ t.kind }}<select name="kind">
+    {% for kind in kinds %}
+    <option value="{{ kind }}"{% if item.kind == kind %} selected{% endif %}>{{ t[kind] }}</option>
+    {% endfor %}
+  </select></label>
+  <label>{{ t.icon }}<select name="icon">
+    {% for icon in icons %}
+    <option{% if item.icon == icon %} selected{% endif %}>{{ icon }}</option>
+    {% endfor %}
+  </select></label>
+  <label class="full">{{ t.description }}<textarea name="description" maxlength="4000">{{ item.description or '' }}</textarea></label>
+{% endmacro %}

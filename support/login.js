@@ -199,6 +199,7 @@ export async function grantCollectionAccess(owner) {
     GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region, public_level, registered_level, policy_revision, archived_at) ON collections TO health_probe;
     GRANT INSERT, UPDATE, DELETE ON collection_grants TO health_probe;
     GRANT SELECT, INSERT, DELETE ON grant_reviews TO health_probe;
+    GRANT SELECT, INSERT, UPDATE (fields), DELETE ON collection_creation_forms TO health_probe;
     GRANT INSERT ON audit_events TO health_probe;
     GRANT SELECT, INSERT ON activity_events TO health_probe;
     GRANT SELECT, INSERT, UPDATE ON activity_reports TO health_probe;

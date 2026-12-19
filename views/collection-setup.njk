@@ -1,0 +1,45 @@
+{% extends "layout.njk" %}
+{% from "collection-fields.njk" import details, policyFields with context %}
+{% set heading = t.recoverById if cid or selectionError else t.createCollection %}
+{% block title %}{{ heading }}{% endblock %}
+{% block content %}
+<h1{% if not feedback and not selectionError %} tabindex="-1" autofocus{% endif %}>{{ heading }}</h1>
+{% if not selectionError %}
+<article class="collection-setup">
+  {% if feedback %}<p role="alert" tabindex="-1" autofocus>{{ feedback }}</p>{% endif %}
+  {% if cid %}
+  <p>{{ t.collectionId }} <strong><bdi dir="ltr">{{ cid }}</bdi></strong></p>
+  <p>{{ t.recoveryHelp }}</p>
+  {% else %}
+  <p>{{ t.creationHelp }}</p>
+  {% endif %}
+  <form method="post" action="{{ path }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if review %}<input type="hidden" name="review" value="{{ review }}">{% endif %}
+    {% if not review %}
+    <button>{{ t.confirm }}</button>
+    {% elif cid %}
+    <button name="action" value="recover">{{ t.recover }}</button>
+    {% else %}
+    {{ details() }}
+    <h2 class="full">{{ t.access }}</h2>
+    {{ policyFields() }}
+    <button>{{ t.createCollection }}</button>
+    {% endif %}
+    <a href="{{ links.newCollection + '#recover' if cid else home }}">{{ t.cancel }}</a>
+  </form>
+</article>
+{% endif %}
+{% if not cid %}
+<section class="collection-setup filters">
+  {% if not selectionError %}<h2>{{ t.recoverById }}</h2>{% endif %}
+  <p>{{ t.idHelp }}</p>
+  {% if selectionError %}<p role="alert" tabindex="-1" autofocus>{{ t.invalidCollectionId }}</p>{% endif %}
+  <form method="get" action="{{ links.newCollection }}">
+    <label>{{ t.collectionId }}<input id="recover" name="recover" dir="ltr" required maxlength="36" value="{{ correction or '' }}"></label>
+    <button>{{ t.next }}</button>
+    {% if selectionError %}<a href="{{ links.newCollection }}">{{ t.cancel }}</a>{% endif %}
+  </form>
+</section>
+{% endif %}
+{% endblock %}

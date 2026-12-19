@@ -17,7 +17,7 @@ export function metadata(form: Form) {
   const name = form.name?.trim();
   const language = form.language?.trim();
   const { kind, icon, description = '' } = form;
-  if (!name || name.length > 200 || !language || language.length > 100 || /\p{Cc}/u.test(language) ||
+  if (!name || name.length > 200 || /\p{Cc}/u.test(name) || !language || language.length > 100 || /\p{Cc}/u.test(language) ||
       description.length > 4000 || !kinds.includes(kind) ||
       !icons.includes(icon)) throw new AdminError(422);
   return { name, description, kind, icon, language };
@@ -144,6 +144,14 @@ export function inspectMembers(pool: Pool, sessions: SessionStore, actor: Actor,
     const selected = member === undefined ? undefined : await memberAccess(db, authority, cid, actor.id, member);
     return { item, ...roster, hasNext: page * memberPageSize < roster.total, selected };
   });
+}
+
+// The Collection lock serializes inserts when the person has no grant yet.
+export async function lockGrant(db: PoolClient, cid: string, target: string) {
+  const { rows: [grant] } = await db.query<{ level: number }>(`
+    SELECT level FROM collection_grants WHERE collection_id=$1 AND principal_id=$2 FOR UPDATE
+  `, [cid, target]);
+  return grant?.level;
 }
 
 export async function changeGrant(db: PoolClient, item: CollectionPolicySnapshot, actor: string,

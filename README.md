@@ -136,7 +136,7 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 034 and grant the web role the following additional permissions.
+migrations through 035 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
@@ -155,6 +155,7 @@ GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region,
   public_level, registered_level, policy_revision, archived_at) ON collections TO signpuddle;
 GRANT INSERT, UPDATE, DELETE ON collection_grants TO signpuddle;
 GRANT SELECT, INSERT, DELETE ON grant_reviews TO signpuddle;
+GRANT SELECT, INSERT, UPDATE (fields), DELETE ON collection_creation_forms TO signpuddle;
 GRANT SELECT (collection_id, owner_id, deleted_at) ON entries TO signpuddle;
 GRANT SELECT, INSERT, DELETE ON alphabet_mappings TO signpuddle;
 GRANT UPDATE (content_revision) ON collections TO signpuddle;
@@ -210,13 +211,21 @@ forms and omit these links.
 
 ### Collection administration
 
-An applicable global admin can choose **Create a Collection** from the
-browse page. Confirm recent sign-in with Login and enter a two-letter
-country code and optional full subdivision code (for example, BR and BR-SP).
-Both defaults start at **None** for a private Collection. Creation grants
-the creator explicit admin access. To recover administration, use the
-Collection ID from its URL in the recovery form on the creation page.
-Recovery requires a separate grant to yourself before private content opens.
+A global administrator for this site or an independent local operator can
+choose **Create a Collection** from the directory. Confirm recent sign-in
+and enter a two-letter country code and an optional matching subdivision
+code (for example, BR and BR-SP). Both access levels start at **None** for
+a private Collection. Creation grants the creator explicit Admin access.
+
+To recover administration, choose **Recover administration by ID**. Enter
+the Collection ID from its URL. Check the ID again before granting yourself
+Admin access. Private details stay hidden until the grant succeeds. Recovery
+cannot reopen archived Collections. Both actions record the grant and actor
+in the audit log.
+
+If sign-in needs renewal, confirm the action again when you return.
+SignPuddle keeps the last interrupted creation form in the same browser
+session until creation succeeds or the session is deleted.
 
 Open **Collection settings** to edit descriptive details at manage level.
 Admins can change location and access or archive the Collection. Confirm
@@ -353,7 +362,7 @@ for the web service and the account CLI. Nexus always requires OIDC.
 An unconfigured development server still supports anonymous browsing.
 A Login outage never switches authentication modes.
 
-Build and migrate through 034. Migration 007 generates a permanent issuer
+Build and migrate through 035. Migration 007 generates a permanent issuer
 for this database. Preserve it on restore and initialize a fresh database
 for each independent installation. In addition to the public views in
 Local development, grant the following permissions to the web role
@@ -369,6 +378,7 @@ GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region,
   public_level, registered_level, policy_revision, archived_at) ON collections TO signpuddle;
 GRANT INSERT, UPDATE, DELETE ON collection_grants TO signpuddle;
 GRANT SELECT, INSERT, DELETE ON grant_reviews TO signpuddle;
+GRANT SELECT, INSERT, UPDATE (fields), DELETE ON collection_creation_forms TO signpuddle;
 GRANT SELECT (collection_id, owner_id, deleted_at) ON entries TO signpuddle;
 GRANT SELECT, INSERT, DELETE ON alphabet_mappings TO signpuddle;
 GRANT UPDATE (content_revision) ON collections TO signpuddle;
@@ -425,7 +435,7 @@ no account sync, legacy claim binding or Activity Telemetry.
 
 ## Writing Entries
 
-For either authentication mode migrate through 034 and grant the web role
+For either authentication mode migrate through 035 and grant the web role
 these additional permissions. Anonymous-only installations still need just
 the public views listed above.
 

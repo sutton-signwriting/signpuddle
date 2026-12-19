@@ -526,3 +526,14 @@ main:has(> .access-title) { max-width: 34rem; margin: clamp(1rem, 6vh, 4rem) aut
 .grant-review td:last-child { font-weight: 800; color: #413192; }
 .grant-review form { margin-top: 1.25rem; }
 .grant-review button[value=cancel] { background: white; color: var(--accent); }
+
+.collection-setup { max-width: 52rem; margin-inline: auto; }
+.collection-setup h2 { margin: 0; font-size: 1.25rem; }
+.collection-setup form { margin-block: 1rem 0; }
+.collection-setup form a { display: inline-flex; align-items: center; min-height: 44px; }
+.collection-setup [role=alert] { padding: .75rem; color: #912f20; background: #fff2ee; }
+.collection-setup label { flex-basis: 45%; }
+.collection-setup input, .collection-setup select, .collection-setup button { min-height: 44px; max-width: 100%; }
+@media (max-width: 40rem) {
+  .collection-setup label { flex-basis: 100%; }
+}

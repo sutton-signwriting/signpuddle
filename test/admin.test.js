@@ -141,12 +141,13 @@ test('a global admin confirms recent authentication and creates a private Collec
   const step = await post(create, cookie, { csrf, ...creation });
   assert.equal(new URL(location(step)).searchParams.get('max_age'), '900');
   assert.equal(location(await finish(step, cookie)), create);
+  const review = grantConfirmation(await (await get(create, cookie)).text());
   assert.match(await (await get(create, cookie)).text(), /name="country"/);
-  assert.equal((await post(create, cookie, { csrf, ...creation, region: 'BR-SP' })).status, 422);
-  assert.equal((await post(create, cookie, { csrf, ...creation, registered_level: '1' })).status, 422);
+  assert.equal((await post(create, cookie, { csrf, review, ...creation, region: 'BR-SP' })).status, 422);
+  assert.equal((await post(create, cookie, { csrf, review, ...creation, registered_level: '1' })).status, 422);
   assert.equal((await post(create, cookie, { ...creation, csrf: 'invalid' })).status, 403);
-  assert.equal((await post(create, cookie, { csrf, ...creation }, 'https://other.test')).status, 403);
-  const response = await post(create, cookie, { csrf, ...creation });
+  assert.equal((await post(create, cookie, { csrf, review, ...creation }, 'https://other.test')).status, 403);
+  const response = await post(create, cookie, { csrf, review, ...creation });
   assert.equal(response.status, 303);
   const path = location(response);
   assert.match(path, /^\/en\/collections\/[0-9a-f-]{36}$/);
@@ -167,11 +168,55 @@ async function confirmed() {
   return actor;
 }
 
+test('creation keeps safe corrections and rejects invalid details, geography and access before any grant', async () => {
+  provider.response.profile.site_grants = [globalAdmin];
+  const { cookie, csrf } = await confirmed();
+  const review = grantConfirmation(await (await get(create, cookie)).text());
+  for (const change of [
+    { country: 'ZZ' }, { region: 'BR-SP' }, { region: 'US-XX' }, { kind: 'unknown' }, { icon: 'other' },
+    { name: '  ' }, { name: 'New\nsigns' }, { language: '' }, { description: 'x'.repeat(4001) },
+    { public_level: '2' }, { registered_level: '1' }, { public_level: '1', registered_level: '4' },
+    { action: 'recover' },
+  ]) {
+    const rejected = await post(create, cookie, { ...creation, csrf, review, ...change });
+    assert.equal(rejected.status, 422);
+    const html = await rejected.text();
+    assert.match(html, /Check the Collection fields/);
+    if (!change.name) assert.ok(html.includes(creation.name));
+    if (!change.description) assert.ok(html.includes(creation.description));
+  }
+  assert.equal((await owner.query('SELECT FROM collections WHERE legacy_sgn IS NULL')).rowCount, 0);
+  assert.equal((await owner.query('SELECT FROM collection_grants')).rowCount, 0);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+});
+
+test('a late creation returns to private form values and needs a new confirmation', async () => {
+  provider.response.profile.site_grants = [globalAdmin];
+  const { cookie, csrf } = await confirmed();
+  const review = grantConfirmation(await (await get(create, cookie)).text());
+  const fields = { csrf, review, ...creation, kind: 'encyclopedia', icon: '🌐' };
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=NULL');
+  const step = await post(create, cookie, fields);
+  assert.equal(new URL(location(step)).searchParams.get('max_age'), '900');
+  assert.ok(!decodeURIComponent(location(step)).includes(creation.description));
+  assert.equal(location(await finish(step, cookie)), create);
+  const html = await (await get(create, cookie)).text();
+  assert.match(html, /New signs.*My dictionary.*US-CA/s);
+  assert.equal((await post(create, cookie, fields)).status, 409);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+  assert.equal((await owner.query('SELECT FROM collection_grants')).rowCount, 0);
+  const saved = await post(create, cookie, { ...fields, review: grantConfirmation(html) });
+  assert.equal(saved.status, 303);
+  assert.doesNotMatch(await (await get(create, cookie)).text(), /New signs/);
+  assert.match(await (await get(location(saved), cookie)).text(), /New signs/);
+});
+
 test('fresh UserInfo overrides warm navigation, defers on outage and reauthorizes only an invalid token', async () => {
   const response = provider.response;
   response.profile.site_grants = [globalAdmin];
   const { cookie, csrf, sub } = await confirmed();
-  const submit = () => post(create, cookie, { csrf, ...creation });
+  const review = grantConfirmation(await (await get(create, cookie)).text());
+  const submit = () => post(create, cookie, { csrf, review, ...creation });
   assert.equal((await get(create, cookie)).status, 200);
   for (const grants of [[], [{ ...globalAdmin, site: 'other.test' }], [{ ...globalAdmin, role: 'manage' }],
     [{ ...globalAdmin, scope: 'country', country: 'US' }]]) {
@@ -200,6 +245,55 @@ test('fresh UserInfo overrides warm navigation, defers on outage and reauthorize
 
 const hidden = collection.slice(0, -1) + '3';
 const revisionOf = html => /name="revision" value="(\d+)"/.exec(html)?.[1];
+test('recovery confirmation belongs to one Collection and one recent authorization', async () => {
+  provider.response.profile.site_grants = [globalAdmin];
+  const { cookie, csrf } = await confirmed();
+  const path = hidden + '/recover';
+  const form = await (await get(path, cookie)).text();
+  const fields = { csrf, action: 'recover', review: grantConfirmation(form) };
+  const swapped = await post(collection + '/recover', cookie, fields);
+  assert.equal(swapped.status, 409);
+  assert.doesNotMatch(await swapped.text(), /Jardim|Libras/);
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=NULL');
+  const challenge = await post(path, cookie, fields);
+  assert.equal(new URL(location(challenge)).searchParams.get('max_age'), '900');
+  assert.equal(location(await finish(challenge, cookie)), path);
+  assert.equal((await post(path, cookie, fields)).status, 409);
+  assert.equal((await get(hidden, cookie)).status, 404);
+  assert.equal((await owner.query('SELECT FROM collection_grants')).rowCount, 0);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+});
+
+test('ID selection allows correction and never grants access to absent, archived or unpublished Collections', async () => {
+  provider.response.profile.site_grants = [globalAdmin];
+  const { cookie, csrf } = await confirmed();
+  const cid = hidden.split('/').at(-1);
+  for (const query of ['recover=abc-123', 'recover=' + cid + '&recover=' + cid, 'recover=' + cid + '&page=2']) {
+    const rejected = await get(create + '?' + query, cookie);
+    assert.equal(rejected.status, 422);
+    const html = await rejected.text();
+    assert.match(html, /Enter one complete Collection ID/);
+    assert.doesNotMatch(html, /Private garden|Libras/);
+  }
+  const review = grantConfirmation(await (await get(hidden + '/recover', cookie)).text());
+  for (const suffix of ['4', '5', '6']) {
+    const target = hidden.slice(0, -1) + suffix;
+    const selected = await get(create + '?recover=' + target.split('/').at(-1), cookie);
+    assert.equal(location(selected), target + '/recover');
+    for (const response of [await get(location(selected), cookie),
+      await post(location(selected), cookie, { csrf, review, action: 'recover' })]) {
+      assert.equal(response.status, 404);
+      const html = await response.text();
+      assert.doesNotMatch(html, /garden|Libras/);
+      assert.ok(html.includes(create + '#recover'));
+    }
+    assert.equal((await get(target, cookie)).status, 404);
+  }
+  assert.equal((await owner.query('SELECT FROM collections WHERE legacy_sgn=45 AND archived_at IS NOT NULL')).rowCount, 1);
+  assert.equal((await owner.query('SELECT FROM collection_grants')).rowCount, 0);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+});
+
 test('global recovery requires an explicit fresh self-grant before any private content is disclosed', async () => {
   const grants = provider.response.profile;
   grants.site_grants = [{ ...globalAdmin, country: 'BR', scope: 'country' }];
@@ -213,17 +307,17 @@ test('global recovery requires an explicit fresh self-grant before any private c
   assert.equal((await get(hidden + '/admin', cookie)).status, 404);
   const prompt = await (await get(path, cookie)).text();
   assert.doesNotMatch(prompt, /Private garden/);
-  const revision = revisionOf(prompt);
-  assert.equal(revision, '1');
+  assert.equal(revisionOf(prompt), undefined);
+  const review = grantConfirmation(prompt);
   // A confirmation form left open in another tab is never consent to self-grant.
-  assert.equal((await post(path, cookie, { csrf, revision })).status, 422);
+  assert.equal((await post(path, cookie, { csrf, review })).status, 422);
   assert.equal((await get(hidden, cookie)).status, 404);
   grants.site_grants = [];
-  assert.equal((await post(path, cookie, { csrf, revision, action: 'recover' })).status, 404);
+  assert.equal((await post(path, cookie, { csrf, review, action: 'recover' })).status, 404);
   grants.site_grants = [globalAdmin];
-  assert.equal((await post(path, cookie, { csrf, revision, action: 'recover' })).status, 303);
+  assert.equal((await post(path, cookie, { csrf, review, action: 'recover' })).status, 303);
   assert.match(await (await get(hidden, cookie)).text(), /Private garden/);
-  assert.equal((await post(path, cookie, { csrf, revision, action: 'recover' })).status, 409);
+  assert.equal((await post(path, cookie, { csrf, review, action: 'recover' })).status, 409);
   const { rows: [event] } = await owner.query('SELECT * FROM audit_events');
   assert.equal(event.action, 'recover');
   assert.equal(event.new_policy.grant.principal_id, id);
@@ -232,7 +326,8 @@ test('global recovery requires an explicit fresh self-grant before any private c
 async function createPrivate() {
   provider.response.profile.site_grants = [globalAdmin];
   const actor = await confirmed();
-  const result = await post(create, actor.cookie, { csrf: actor.csrf, ...creation });
+  const review = grantConfirmation(await (await get(create, actor.cookie)).text());
+  const result = await post(create, actor.cookie, { csrf: actor.csrf, review, ...creation });
   assert.equal(result.status, 303);
   provider.response.profile.site_grants = [];
   const path = location(result);
@@ -254,6 +349,43 @@ async function waitForCollectionLock() {
     await new Promise(resolve => setTimeout(resolve, 10));
   }
 }
+
+test('recovery rechecks policy and the previous grant after waiting and audits only the confirmed change', async () => {
+  provider.response.profile.site_grants = [globalAdmin];
+  const { cookie, csrf, id } = await confirmed();
+  const cid = hidden.split('/').at(-1);
+  const path = hidden + '/recover';
+  const reviewRecovery = async () => grantConfirmation(await (await get(path, cookie)).text());
+  const confirm = review => post(path, cookie, { csrf, action: 'recover', review });
+  const first = await reviewRecovery();
+  provider.response.onUserInfo = () => owner.query('UPDATE collections SET policy_revision=2 WHERE id=$1', [cid]);
+  const stale = await confirm(first);
+  assert.equal(stale.status, 409);
+  assert.doesNotMatch(await stale.text(), /Private garden|Libras/);
+  assert.equal((await get(hidden, cookie)).status, 404);
+  delete provider.response.onUserInfo;
+  await owner.query(`INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
+    VALUES ($1,$2,1,$2,'manual')`, [cid, id]);
+  const review = await reviewRecovery();
+  let changing;
+  await owner.query('BEGIN');
+  try {
+    await owner.query('UPDATE collection_grants SET level=2 WHERE collection_id=$1', [cid]);
+    changing = confirm(review);
+    await waitForCollectionLock();
+    await owner.query('COMMIT');
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+  assert.equal((await changing).status, 409);
+  assert.equal((await get(hidden + '/admin', cookie)).status, 403);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+  assert.equal(location(await confirm(await reviewRecovery())), hidden);
+  assert.deepEqual((await owner.query('SELECT actor_id,revision,old_policy,new_policy FROM audit_events')).rows, [{
+    actor_id: id, revision: 3, old_policy: { grant: { principal_id: id, level: 2 } },
+    new_policy: { grant: { principal_id: id, level: 5 } },
+  }]);
+});
 
 test('direct grant posts cannot bypass review', async () => {
   const { actor, admin, submit, path } = await createPrivate();
@@ -964,7 +1096,7 @@ test('an outage during recovery does not distinguish hidden from absent, and log
   const { actor, path } = await createPrivate();
   const { cookie, csrf } = actor;
   provider.response.userInfoUnavailable = true;
-  const recover = url => post(url + '/recover', cookie, { csrf, revision: 1, action: 'recover' });
+  const recover = url => post(url + '/recover', cookie, { csrf, review: 'unverified', action: 'recover' });
   const missing = await recover('/en/collections/' + randomUUID());
   const secret = await recover(hidden);
   assert.equal(secret.status, missing.status);
@@ -1071,9 +1203,10 @@ test('recovery and administration resume at the selected form without replaying 
   const challenge = await post(recovery, cookie, fields);
   const resumed = await finish(challenge, cookie);
   assert.equal(location(resumed), recovery);
-  assert.ok((await (await get(recovery, cookie)).text()).includes('action="' + recovery + '"'));
+  const review = grantConfirmation(await (await get(recovery, cookie)).text());
   assert.equal((await get(hidden, cookie)).status, 404);
-  assert.equal(location(await post(recovery, cookie, fields)), hidden);
+  assert.equal((await post(recovery, cookie, fields)).status, 422);
+  assert.equal(location(await post(recovery, cookie, { csrf, review, action: 'recover' })), hidden);
   const revision = revisionOf(await (await get(admin, cookie)).text());
   await owner.query('UPDATE partner_sessions SET recent_auth_time=NULL');
   const change = await post(admin, cookie, { ...metadata, csrf, revision, action: 'metadata', returnTo: recovery });
@@ -1281,5 +1414,123 @@ test('Split A keeps the member page, selection and localized focus with or witho
         adding = !adding;
       }
     }
+  }
+});
+
+test('localized creation and ID recovery work by keyboard and touch with scripts off and on', async t => {
+  provider.response.profile.site_grants = [globalAdmin];
+  const creator = await confirmed();
+  const operator = await confirmed();
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const javaScriptEnabled of [false, true]) {
+    const page = await browser.newPage({ javaScriptEnabled, hasTouch: true, ignoreHTTPSErrors: true });
+    page.setDefaultTimeout(5000);
+    const use = async actor => {
+      provider.response.profile.sub = actor.sub;
+      await page.context().addCookies([{ name: '__Host-signpuddle', value: actor.cookie.split('=')[1], url: origin }]);
+    };
+    const checkWidth = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const focus = () => page.locator(':focus').innerText();
+    const button = name => page.getByRole('button', { name, exact: true });
+    for (const [locale, createLabel, name, language, kind, icon, country, region, invalid, recoverLabel, idLabel, invalidId, confirm] of [
+      ['en', 'Create a Collection', 'Name', 'Sign language', 'Type', 'Icon', 'Country', 'Region', 'Check the Collection fields',
+        'Recover administration by ID', 'Collection ID', 'Enter one complete', 'Grant myself admin access'],
+      ['pt-BR', 'Criar coleção', 'Nome', 'Língua de sinais', 'Tipo', 'Ícone', 'País', 'Região', 'Verifique os campos',
+        'Recuperar administração por ID', 'ID da coleção', 'Digite um único', 'Conceder acesso administrativo à minha conta'],
+      ['ar', 'إنشاء مجموعة', 'الاسم', 'لغة الإشارة', 'النوع', 'الأيقونة', 'البلد', 'المنطقة', 'تحقّق من الحقول',
+        'استعادة الإدارة بالمعرّف', 'معرّف المجموعة', 'أدخل معرّف', 'منح حسابي صلاحية المسؤول'],
+    ]) {
+      const directory = origin + '/' + locale + '/';
+      const setup = directory + 'collections/new';
+      for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+        await page.setViewportSize({ width, height });
+        await use(creator);
+        await page.goto(directory);
+        await Promise.all([page.waitForURL(setup), page.getByRole('link', { name: createLabel }).tap()]);
+        assert.equal(await focus(), createLabel);
+        assert.equal(await page.locator('html').getAttribute('dir'), locale === 'ar' ? 'rtl' : 'ltr');
+        const privateName = 'Private-' + randomUUID() + 'Jardim'.repeat(20);
+        await page.getByLabel(name, { exact: true }).fill(privateName);
+        await page.getByLabel(language).fill('Libras');
+        await page.getByLabel(kind).selectOption('encyclopedia');
+        await page.getByLabel(icon).selectOption('🌐');
+        await page.getByLabel(country).fill('BR');
+        await page.getByLabel(region).fill('US-CA');
+        await button(createLabel).focus();
+        await Promise.all([page.waitForResponse(r => r.url() === setup && r.status() === 422), page.keyboard.press('Enter')]);
+        await page.getByRole('alert').waitFor();
+        assert.ok((await focus()).includes(invalid));
+        assert.equal(await page.getByLabel(name, { exact: true }).inputValue(), privateName);
+        assert.equal(await page.getByLabel(kind).inputValue(), 'encyclopedia');
+        assert.equal(await page.getByLabel(icon).inputValue(), '🌐');
+        await checkWidth();
+        await page.getByLabel(region).fill('BR-SP');
+        await Promise.all([page.waitForURL(url => url.href !== setup), button(createLabel).tap()]);
+        const target = page.url();
+        const cid = target.split('/').at(-1);
+        assert.ok((await page.getByRole('main').innerText()).includes(privateName));
+        assert.equal((await get(new URL(target).pathname, operator.cookie)).status, 404);
+        await use(operator);
+        await page.goto(directory);
+        await Promise.all([page.waitForURL(setup + '#recover'), page.getByRole('link', { name: recoverLabel }).tap()]);
+        const input = page.getByLabel(idLabel);
+        assert.ok(await input.evaluate(el => el === document.activeElement));
+        await input.fill('abc-123');
+        await Promise.all([page.waitForURL(setup + '?recover=abc-123'), input.press('Enter')]);
+        assert.ok((await focus()).includes(invalidId));
+        assert.equal(await input.inputValue(), 'abc-123');
+        await checkWidth();
+        await input.fill(cid);
+        await Promise.all([page.waitForURL(target + '/recover'), input.press('Enter')]);
+        assert.equal(await focus(), recoverLabel);
+        const prompt = await page.getByRole('main').innerText();
+        assert.ok(prompt.includes(cid) && !prompt.includes(privateName));
+        assert.doesNotMatch(prompt, /Libras|BR-SP/);
+        assert.ok((await button(confirm).boundingBox()).height >= 44);
+        await checkWidth();
+        const otherLocale = locale === 'ar' ? 'en' : 'ar';
+        await Promise.all([page.waitForURL(target.replace('/' + locale + '/', '/' + otherLocale + '/') + '/recover'),
+          page.getByRole('link', { name: otherLocale === 'ar' ? 'العربية' : 'English' }).tap()]);
+        await page.goBack();
+        assert.equal(page.url(), target + '/recover');
+        assert.equal((await get(new URL(target).pathname, operator.cookie)).status, 404);
+        await button(confirm).focus();
+        await Promise.all([page.waitForURL(target), page.keyboard.press('Enter')]);
+        assert.ok((await page.getByRole('main').innerText()).includes(privateName));
+      }
+    }
+    await page.close();
+  }
+});
+
+test('regional authority, issuer failure and logout during the final check prevent creation and recovery', async () => {
+  const regional = { ...globalAdmin, scope: 'region', country: 'US', region: 'US-CA' };
+  await owner.query("UPDATE collections SET country='US', region='US-CA' WHERE legacy_sgn=44");
+  for (const path of [create, hidden + '/recover']) {
+    provider.response.profile.site_grants = [globalAdmin];
+    const { cookie, csrf } = await confirmed();
+    const review = grantConfirmation(await (await get(path, cookie)).text());
+    const submit = () => post(path, cookie, { csrf, review, ...path === create ? creation : { action: 'recover' } });
+    provider.response.profile.site_grants = [regional];
+    for (const rejected of [await get(path, cookie), await submit()]) {
+      assert.equal(rejected.status, path === create ? 403 : 404);
+      assert.doesNotMatch(await rejected.text(), /Private garden|Libras|US-CA|New signs/);
+    }
+    provider.response.profile.site_grants = [globalAdmin];
+    provider.response.userInfoUnavailable = true;
+    const outage = await submit();
+    assert.equal(outage.status, 503);
+    assert.doesNotMatch(await outage.text(), /Private garden|Libras|US-CA|New signs/);
+    provider.response.userInfoUnavailable = false;
+    provider.response.onUserInfo = () => post('/auth/sign-out', cookie, { csrf });
+    const ended = await submit();
+    delete provider.response.onUserInfo;
+    assert.equal(ended.status, 401);
+    assert.doesNotMatch(await ended.text(), /Private garden|Libras|US-CA|New signs/);
+    assert.equal((await get(hidden, cookie)).status, 404);
+    assert.equal((await owner.query('SELECT FROM collections WHERE legacy_sgn IS NULL')).rowCount, 0);
+    assert.equal((await owner.query('SELECT FROM collection_grants')).rowCount, 0);
+    assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
   }
 });
