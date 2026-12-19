@@ -10,7 +10,7 @@ import { Client, Pool } from 'pg';
 import { startDatabase } from '../support/service.js';
 import express from 'express';
 import { chromium } from 'playwright';
-import { grantCollectionAccess, grantWebAccess, httpsFixture, login } from '../support/login.js';
+import { checkSessionLayout, grantCollectionAccess, grantWebAccess, httpsFixture, login } from '../support/login.js';
 
 let origin, listen;
 let visitor = 0;
@@ -166,6 +166,15 @@ test('an offline operator confirms a password and administers a private Collecti
   await login('Admin');
   await click('link', 'Create a Collection');
   await click('button', 'Confirm recent sign-in');
+  await click('button', 'Português (Brasil)');
+  await page.getByLabel('Senha').fill(password);
+  const [change] = await Promise.all([
+    page.waitForRequest(req => req.method() === 'POST'), click('button', 'English'),
+  ]);
+  const data = new URLSearchParams(change.postData());
+  assert.equal(data.get('returnTo'), '/en/collections/new');
+  assert.ok(!data.has('password') && !data.has('action'));
+  assert.equal(await page.getByLabel('Password').inputValue(), '');
   await page.getByLabel('Password').fill(password);
   await click('button', 'Confirm recent sign-in');
   await page.getByLabel('Name').fill('Offline dictionary');
@@ -614,7 +623,7 @@ test('a failed local sign-in keeps a safe username and tool source for correctio
   const source = '/pt-BR/collections/00000000-0000-4000-8000-000000000001/tools/signtext?entry=10000000-0000-4000-8000-000000000001';
   const start = await get(path + '?returnTo=' + encodeURIComponent(source));
   const binding = start.headers.get('set-cookie').split(';')[0];
-  const username = 'A & B';
+  const username = 'A & B' + 'e\u0301'.repeat(65);
   assert.equal(cli(['create', username], password), 0);
   const data = { username, returnTo: source, password: 'wrong synthetic password', csrf: token(await start.text()) };
   const denied = await post(path, binding, data);
@@ -622,7 +631,7 @@ test('a failed local sign-in keeps a safe username and tool source for correctio
   assert.equal(denied.headers.get('set-cookie'), null);
   const html = await denied.text();
   assert.match(html, /Verifique o nome de usuário e a senha/);
-  assert.ok(html.includes('A &amp; B') && html.includes(source));
+  assert.ok(html.includes(username.replace('&', '&amp;')) && html.includes(source));
   assert.ok(!html.includes(data.password));
   const corrected = await post(path, binding, { ...data, csrf: token(html), password });
   assert.equal(corrected.headers.get('location'), source);
@@ -652,22 +661,14 @@ test('local session controls support keyboard correction, confirmation and sign-
         remote.push(route.request().url());
         return route.abort();
       });
-      async function checkScreen() {
-        assert.equal(await page.locator('html').getAttribute('lang'), locale);
-        assert.equal(await page.locator('html').getAttribute('dir'), locale === 'ar' ? 'rtl' : 'ltr');
-        for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
-          await page.setViewportSize({ width, height });
-          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-        }
-      }
       const button = name => page.getByRole('button', { name, exact: true });
       const secret = page.locator('input[type=password]');
       const sessionUrl = origin + '/auth/session?locale=' + locale;
       assert.equal((await page.goto(sessionUrl)).status(), 401);
-      await checkScreen();
+      await checkSessionLayout(page, locale);
       await page.getByRole('link', { name: signInLabel, exact: true }).tap();
       await secret.waitFor();
-      await checkScreen();
+      await checkSessionLayout(page, locale);
       await page.goBack();
       assert.equal(page.url(), sessionUrl);
       await page.getByRole('link', { name: signInLabel, exact: true }).press('Enter');
@@ -676,7 +677,7 @@ test('local session controls support keyboard correction, confirmation and sign-
       await button(signInLabel).press('Enter');
       await page.getByRole('link', { name: sessionLabel, exact: true }).tap();
       await page.waitForURL(sessionUrl);
-      await checkScreen();
+      await checkSessionLayout(page, locale);
       await button(confirm).press('Enter');
       await secret.fill('wrong synthetic password');
       await button(confirm).press('Enter');
@@ -684,14 +685,14 @@ test('local session controls support keyboard correction, confirmation and sign-
       assert.ok((await alert.innerText()).includes(retry));
       assert.ok(await alert.evaluate(el => el === document.activeElement));
       assert.equal(await secret.inputValue(), '');
-      await checkScreen();
+      await checkSessionLayout(page, locale);
       await page.keyboard.press('Tab');
       assert.ok(await secret.evaluate(el => el === document.activeElement));
       await secret.fill(password);
       await button(confirm).press('Enter');
       assert.equal(page.url(), sessionUrl);
       assert.equal(await page.getByRole('status').innerText(), confirmed);
-      await checkScreen();
+      await checkSessionLayout(page, locale);
       await button(logout).tap();
       await page.waitForURL(origin + '/' + locale + '/');
       assert.equal((await page.goto(sessionUrl)).status(), 401);

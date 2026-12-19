@@ -10,7 +10,7 @@ import { before, test } from 'node:test';
 import express from 'express';
 import { Client, Pool } from 'pg';
 import { startDatabase } from '../support/service.js';
-import { httpsFixture, login, grantWebAccess } from '../support/login.js';
+import { checkSessionLayout, httpsFixture, login, grantWebAccess } from '../support/login.js';
 import { createApp } from '../dist/app.js';
 
 const renewal = { OIDC_ALLOW_RENEWAL: 'true', PARTNER_TOKEN_KEY: randomBytes(32).toString('base64url') };
@@ -109,7 +109,9 @@ test('a browser without JavaScript returns to its Collection and Login locale ap
   assert.match(await page.locator('main').innerText(), /[a-f0-9-]{36}/);
   await page.getByRole('button', { name: 'Confirmar início de sessão recente' }).click();
   await page.getByText('Início de sessão confirmado.').waitFor();
+  const logout = page.waitForRequest(request => request.url().startsWith(primary.metadata.end_session_endpoint));
   await page.getByRole('button', { name: 'Sair' }).click();
+  assert.equal(new URL((await logout).url()).searchParams.get('ui_locales'), 'pt-BR');
   await page.waitForURL(origin + '/pt-BR/');
   assert.equal((await page.context().cookies(origin)).length, 0);
   assert.ok(await page.getByRole('link', { name: 'Entrar' }).isVisible());
@@ -1080,9 +1082,8 @@ test('OIDC session challenges ignore posted pages and consume invalid workflow r
 
 test('silent Login errors require the original session and issuer and preserve the explicit locale and idle deadline', async t => {
   startClock(t);
-  const base = await partner(primary);
+  const { base, cookie: other, token } = await renewableSession();
   const cookie = sessionCookie(await (await authorize(base)).finish());
-  const other = sessionCookie(await (await authorize(base)).finish());
   t.mock.timers.tick(7100000);
   const page = await fetch(base + '/auth/session?locale=ar', { headers: { cookie } });
   const html = await page.text();
@@ -1117,7 +1118,12 @@ test('silent Login errors require the original session and issuer and preserve t
     assert.equal(location(response), null);
     assert.match(await response.text(), /lang="ar" dir="rtl"/);
   }
+  const exchanges = primary.exchanges.length;
   assert.equal((await denied(undefined, other)).status, 403);
+  assert.equal(primary.exchanges.length, exchanges);
+  assert.ok(primary.renewals.has(token));
+  assert.equal((await session(base, other)).status, 200);
+  assert.equal(primary.exchanges.at(-1).refresh_token, token);
   const result = await denied();
   assert.equal(location(result), '/auth/session?locale=ar&continued=1&failed=1');
   const fallback = await fetch(base + location(result), { headers: { cookie } });
@@ -1165,11 +1171,7 @@ test('Chromium continues the same session in the chosen language without refresh
       assert.equal((await page.goto(sessionUrl)).status(), 401);
       assert.ok(!(await page.locator('main').innerText()).includes(id));
       const button = page.getByRole('button', { name: label, exact: true });
-      for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
-        await page.setViewportSize({ width, height });
-        assert.ok((await button.boundingBox()).height >= 44);
-        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-      }
+      await checkSessionLayout(page, locale);
       await page.keyboard.press('Tab');
       assert.ok(await button.evaluate(el => el === document.activeElement));
       await page.keyboard.press('Enter');
@@ -1183,4 +1185,20 @@ test('Chromium continues the same session in the chosen language without refresh
       await page.close();
     }
   }
+});
+
+test('cancelling step-up returns once to the localized session without fresh confirmation', async () => {
+  const base = await partner(primary);
+  const cookie = sessionCookie(await (await authorize(base)).finish());
+  const csrf = csrfOf(await (await session(base, cookie)).text());
+  const flow = await follow(await post(base, cookie, 'step-up?locale=ar', csrf), cookie);
+  flow.callback.searchParams.delete('code');
+  flow.callback.searchParams.set('error', 'access_denied');
+  const cancelled = await flow.finish();
+  assert.equal(location(cancelled), '/auth/session?locale=ar&failed=1');
+  assert.equal((await flow.finish()).status, 400);
+  const page = await fetch(base + location(cancelled), { headers: { cookie } });
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /تعذر إكمال الطلب/);
+  assert.doesNotMatch(await (await session(base, cookie)).text(), /Início de sessão confirmado/);
 });

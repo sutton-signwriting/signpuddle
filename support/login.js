@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:https';
@@ -7,6 +8,17 @@ import { join } from 'node:path';
 import tls from 'node:tls';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import express from 'express';
+
+export async function checkSessionLayout(page, locale) {
+  assert.equal(await page.locator('html').getAttribute('lang'), locale);
+  assert.equal(await page.locator('html').getAttribute('dir'), locale === 'ar' ? 'rtl' : 'ltr');
+  for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.ok(await page.getByRole('button').evaluateAll(buttons =>
+      buttons.every(button => button.getBoundingClientRect().height >= 44)));
+  }
+}
 
 export async function httpsFixture(t) {
   const dir = await mkdtemp(join(tmpdir(), 'signpuddle-'));

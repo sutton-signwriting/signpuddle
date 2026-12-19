@@ -30,10 +30,12 @@ header > a::before {
   border-radius: .52em;
   background: white url(orbit/mark.svg) center/77% no-repeat;
 }
+header nav form { gap: .25rem; width: 100%; }
+header nav button { border: 0; background: transparent; padding-block: 0; min-height: 44px; }
 header nav { gap: .25rem; padding: .25rem; border-radius: 1rem; background: #241966dc; }
-header nav a { padding-inline: .75rem; border-radius: .8rem; color: white; font-size: .9375rem; }
-header nav :is(a:hover, [aria-current]) { background: white; color: var(--accent); }
-header a:focus-visible { outline-color: white; }
+header nav :is(a, button) { padding-inline: .75rem; border-radius: .8rem; color: white; font-size: .9375rem; }
+header nav :is(a:hover, button:hover, [aria-current]) { background: white; color: var(--accent); }
+header :is(a, button):focus-visible { outline-color: white; }
 a { color: var(--accent); text-underline-offset: .2em; }
 a:hover { text-decoration: underline; }
 :focus-visible { outline: 3px solid #893800; outline-offset: 3px; }
@@ -59,7 +61,7 @@ main > [role=status] { margin-top: 1rem; padding: 1rem; border-inline-start: 4px
   :root { background-size: 185% 100%; }
   header { gap: .75rem; padding-block: 1rem; }
   header nav { width: 100%; justify-content: center; }
-  header nav a { flex: 1 1 42%; justify-content: center; padding-inline: .25rem; }
+  header nav :is(a, button) { flex: 1 1 42%; justify-content: center; padding-inline: .25rem; }
   .filters label { flex-basis: 100%; }
 }
 form { align-items: end; }

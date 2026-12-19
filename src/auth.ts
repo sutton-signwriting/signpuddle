@@ -89,7 +89,7 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
   const { routes, throttle, form, protect, unavailable } = browserRoutes(login, sessions, async locale => {
     const config = await login.configuration();
     return oidc.buildEndSessionUrl(config, {
-      client_id: login.clientId, post_logout_redirect_uri: login.signedOut, ...(locale && { state: locale }),
+      client_id: login.clientId, post_logout_redirect_uri: login.signedOut, ...(locale && { state: locale, ui_locales: locale }),
     }).href;
   });
   routes.get('/auth/sign-in', throttle, async (req, res) => {
@@ -166,8 +166,7 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     }
     if (params.has('error')) {
       if (!transaction.session_id || !params.get('error') || params.has('code')) return failure(res, 400);
-      const current = await sessions.use(req, 'background');
-      if (current?.sessionId !== transaction.session_id) return failure(res, 403);
+      if (!await sessions.isCurrent(req, transaction.session_id)) return failure(res, 403);
       return resume(sessionPath(target.locale), true);
     }
     if (!params.get('code')) return failure(res, 400);

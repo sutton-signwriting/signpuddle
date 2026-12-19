@@ -263,6 +263,25 @@ export class Sessions extends SessionStore {
     setTimeout(() => this.retryClosures(), 60_000).unref();
   }
 
+  private async liveSnapshot(value: string) {
+    const { rows: [row] } = await this.db.query<SessionRow & { at: Date }>(`
+      SELECT s.id, s.principal_id, p.locale, s.signed_in_at, s.remembered, s.last_activity,
+        s.access_expires_at, s.recent_auth_time, clock_timestamp() AS at
+      FROM partner_sessions s JOIN partner_session_status st ON st.session_id=s.id, principals p
+      WHERE ${matchesSession} AND st.closing_at IS NULL
+    `, this.binding(value));
+    if (!row) return;
+    const at = Math.max(seconds(row.at), Math.floor(Date.now() / 1000));
+    if (at >= deadline(row)) return;
+    return { row, at };
+  }
+
+  // An issuer error must not rotate or retire the browser's current credentials.
+  async isCurrent(req: Request, sessionId: string) {
+    const value = handle(req);
+    return !!value && (await this.liveSnapshot(value))?.row.id === sessionId;
+  }
+
   async use(req: Request, activity: Activity = interactive(req) ? 'user' : 'background',
     continuation?: { sessionId: string; authorization: Authorization }) {
     const value = handle(req);
@@ -270,15 +289,9 @@ export class Sessions extends SessionStore {
     // During a long privileged write a status read can use the committed
     // session snapshot. Credential rotation still takes the normal lock.
     if (activity === 'poll' && !continuation) {
-      const { rows: [row] } = await this.db.query<SessionRow & { at: Date }>(`
-        SELECT s.id, s.principal_id, p.locale, s.signed_in_at, s.remembered, s.last_activity,
-          s.access_expires_at, s.recent_auth_time, clock_timestamp() AS at
-        FROM partner_sessions s JOIN partner_session_status st ON st.session_id=s.id, principals p
-        WHERE ${matchesSession} AND st.closing_at IS NULL
-      `, this.binding(value));
-      if (!row) return;
-      const at = Math.max(seconds(row.at), Math.floor(Date.now() / 1000));
-      if (at >= deadline(row)) return;
+      const snapshot = await this.liveSnapshot(value);
+      if (!snapshot) return;
+      const { row, at } = snapshot;
       if (at < seconds(row.access_expires_at)) {
         return { sessionId: row.id, id: row.principal_id, locale: row.locale, recent: recent(row.recent_auth_time, at) };
       }

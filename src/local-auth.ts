@@ -5,6 +5,7 @@ import nunjucks from 'nunjucks';
 import { browserRoutes, cookie, failure, type Challenge } from './auth.js';
 import { destination, localized, resolveDestination, sessionPath, signInLink, switchLocale } from './browse-paths.js';
 import { languages, locales, uiContext } from './catalogs/v1/index.js';
+import { loginName } from './local-accounts.js';
 import type { LocalSessions } from './local-sessions.js';
 import { digest, sessionName } from './session-store.js';
 
@@ -17,8 +18,11 @@ function passwordForm(res: Response, target: NonNullable<ReturnType<typeof desti
   const failed = res.statusCode === 401;
   res.send(templates.render('local-auth.njk', {
     ...context, path: target.path, csrf, confirm,
-    switches: !confirm && locales.map(tag => ({ tag, name: languages[tag], href: signInLink(switchLocale(target, tag)) })),
-    username: failed && typeof username === 'string' && username.length <= 128 ? username : '',
+    switches: locales.map(tag => {
+      const path = switchLocale(target, tag);
+      return { tag, name: languages[tag], href: confirm ? path : signInLink(path) };
+    }),
+    username: failed && loginName(username) ? username : '',
     message: failed && (confirm ? context.t.invalidPassword : context.t.invalidCredentials),
   }));
 }
