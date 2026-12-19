@@ -1,3 +1,4 @@
+import { entryTopic } from './collections.js';
 import { randomBytes } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { AdminError } from './administration.js';
@@ -7,7 +8,7 @@ import { digest, type Actor, type SessionStore } from './session-store.js';
 
 export type Target = { owner: string; cid: string; eid: string | null };
 export const limits = { sign: 4096, signtext: 4096, terms: 4096, text: 8000, source: 2000, detail: 4000, attribution: 200 };
-export type Fields = Record<keyof typeof limits, string>;
+export type Fields = Record<keyof typeof limits, string> & { topic?: string };
 export type Draft = { id: string; revision: number; base_revision: number | null; payload: Fields };
 export type Binding = {
   id: string; owner_id: string; draft_id: string | null; draft_revision: number | null; base_revision: number | null;
@@ -15,10 +16,14 @@ export type Binding = {
 
 export function fields(body: Partial<Fields>) {
   const result = {} as Fields;
-  for (const key of Object.keys(limits) as (keyof Fields)[]) {
+  for (const key of Object.keys(limits) as (keyof typeof limits)[]) {
     const value = body[key] ?? '';
     if (typeof value !== 'string' || value.includes('\0') || value.length > limits[key]) throw new AdminError(422);
     result[key] = value.replace(/\r\n?/g, '\n');
+  }
+  if (body.topic != null) {
+    result.topic = entryTopic(body.topic);
+    if (result.topic === undefined) throw new AdminError(422);
   }
   return result;
 }
@@ -47,7 +52,7 @@ export async function prepareTarget(db: PoolClient, target: Target, binding?: Bi
   const { cid, eid, owner } = target;
   type StoredEntry = Omit<Fields, 'terms'> & { created_by: string | null; revision: number; terms: string[] };
   const { rows: [row] } = await db.query<StoredEntry>(`
-    SELECT e.created_by, e.revision, e.sign, e.signtext, e.text, e.source, e.detail, e.attribution,
+    SELECT e.created_by, e.revision, e.topic, e.sign, e.signtext, e.text, e.source, e.detail, e.attribution,
       ARRAY(SELECT term FROM terms WHERE entry_id=e.id ORDER BY ordinal) AS terms
     FROM entries e WHERE e.collection_id=$1 AND e.id=$2 AND deleted_at IS NULL FOR UPDATE
   `, [cid, eid]);

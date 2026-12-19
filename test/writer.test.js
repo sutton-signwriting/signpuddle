@@ -84,14 +84,19 @@ test('a no-JS writer previews validated FSW, publishes ordered terms and edits t
   const submit = name => page.getByRole('button', { name, exact: true }).click();
   const fill = (field, value) => page.locator('[name=' + field + ']').fill(value);
   await fill('sign', sign + 'junk');
+  await fill('topic', '  Birds & trees  ');
   await fill('terms', 'Arvore\nÁrvore');
   await fill('attribution', 'Synthetic artist');
   await submit('Publish');
   assert.match(await page.getByRole('alert').innerText(), /Invalid/);
   assert.equal(await page.locator("[aria-invalid=true]").getAttribute("name"), "sign");
+  assert.equal(await page.getByLabel('Topic').inputValue(), 'Birds & trees');
+  await submit('Save draft');
+  assert.equal(await page.getByLabel('Topic').inputValue(), 'Birds & trees');
   await fill('sign', sign);
   await fill('signtext', sign + ' S38700463x496');
   await submit('Preview');
+  assert.ok(await page.getByText('Birds & trees', { exact: true }).isVisible());
   assert.equal(await page.locator('img[src^="data:"]').count(), 2);
   assert.doesNotMatch(await (await fetch(origin + collection)).text(), /Arvore/);
   await submit('Publish');
@@ -108,10 +113,13 @@ test('a no-JS writer previews validated FSW, publishes ordered terms and edits t
   await page.reload();
   await page.getByText('Edit Entry').click();
   assert.equal(await page.locator('[name=terms]').inputValue(), 'Arvore\nÁrvore');
+  assert.equal(await page.getByLabel('Topic').inputValue(), 'Birds & trees');
   await fill('terms', 'Tree');
   await submit('Publish');
   assert.equal(page.url(), url);
-  assert.match(await (await fetch(url)).text(), /Tree/);
+  const edited = await (await fetch(url)).text();
+  assert.match(edited, /Tree/);
+  assert.match(edited, /Birds &amp; trees/);
   await page.getByText('My drafts').click();
   assert.equal(await page.getByText(/Jardim/).count(), 0);
 });
@@ -143,6 +151,65 @@ async function form(path, cookie) {
   const value = field => new RegExp('name="' + field + '" value="([^"]*)"').exec(html)?.[1];
   return { csrf: value('csrf'), binding: value('binding') };
 }
+
+test('a writer publishes a topic visible on the Entry', async () => {
+  const cookie = await signIn();
+  const result = await post(create, cookie, {
+    ...await form(create, cookie), action: 'publish', sign, topic: 'Garden birds',
+  });
+  assert.equal(result.status, 303);
+  assert.match(await (await get(location(result))).text(), /Garden birds/);
+  for (const reader of ['', cookie]) {
+    const browse = await (await get(collection + '?topic=Garden+birds', reader)).text();
+    assert.match(browse, /Entries \(1\)/);
+    assert.ok(browse.includes(location(result)));
+    assert.doesNotMatch(browse, /Flower/);
+  }
+});
+
+test('only an explicit current edit can replace or clear a topic', async () => {
+  await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+  const cookie = await signIn();
+  const stale = await form(edit, cookie);
+  const submit = async (changes, binding) => post(edit, cookie, {
+    ...(binding ?? await form(edit, cookie)), action: 'publish', sign, ...changes,
+  });
+  const topic = '森'.repeat(100);
+  assert.equal((await submit({ topic })).status, 303);
+  assert.equal((await submit({ topic: 'Earlier' }, stale)).status, 409);
+  assert.ok((await (await get(entry)).text()).includes(topic));
+  assert.equal((await submit({ text: 'New notes' })).status, 303);
+  for (const bad of [topic + 'x', 'Two\nlines', 'Bad\0topic']) {
+    assert.equal((await submit({ topic: bad })).status, 422);
+  }
+  const visible = await (await get(entry)).text();
+  assert.ok(visible.includes(topic));
+  assert.match(visible, /New notes/);
+  assert.doesNotMatch(visible, /Earlier/);
+  assert.equal((await submit({ topic: '  ' })).status, 303);
+  assert.ok(!(await (await get(entry)).text()).includes(topic));
+});
+
+test('revoking private access hides topic choices and blocks a previously opened edit', async () => {
+  const cookie = await signIn();
+  await owner.query(`
+    UPDATE collections SET public_level=0, registered_level=0 WHERE legacy_sgn=42;
+    INSERT INTO collection_grants (collection_id,principal_id,level,grantor_id,origin)
+      SELECT c.id,p.id,3,p.id,'manual' FROM collections c, principals p WHERE legacy_sgn=42;
+    UPDATE entries SET topic='Private plants' WHERE legacy_sid=1
+  `);
+  const open = await form(edit, cookie);
+  assert.match(await (await get(collection, cookie)).text(), /Private plants/);
+  await owner.query('DELETE FROM collection_grants');
+  const denied = await post(edit, cookie, { ...open, action: 'publish', sign, topic: 'Rejected edit' });
+  assert.equal(denied.status, 404);
+  assert.doesNotMatch(await denied.text(), /Private plants/);
+  const hidden = await get(collection, cookie);
+  assert.equal(hidden.status, 404);
+  assert.doesNotMatch(await hidden.text(), /Private plants|Rejected edit/);
+  await owner.query('UPDATE collections SET public_level=1 WHERE legacy_sgn=42');
+  assert.match(await (await get(entry, cookie)).text(), /Private plants/);
+});
 
 test('a late form deposits exactly once without a session and only the returning writer can recover it', async t => {
   const page = await browserPage(t);
@@ -230,12 +297,14 @@ test('autosave is visible, serialized with publish, and never extends idle time'
   await page.goto(origin + create);
   await owner.query("UPDATE partner_sessions SET last_activity=now()-interval '1 hour', signed_in_at=now()-interval '2 hours'");
   await page.locator('[name=sign]').fill(sign);
+  await page.getByLabel('Topic').fill('Autosaved topic');
   const status = page.getByRole('status');
   assert.match(await status.innerText(), /Unsaved/);
   await page.getByText('Draft saved', { exact: true }).waitFor();
   assert.equal((await owner.query("SELECT 1 FROM partner_sessions WHERE last_activity<now()-interval '55 minutes'")).rowCount, 1);
   await page.reload();
   assert.equal(await page.locator('[name=sign]').inputValue(), sign);
+  assert.equal(await page.getByLabel('Topic').inputValue(), 'Autosaved topic');
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   await page.route('**/entries/new', async route => {
@@ -245,11 +314,15 @@ test('autosave is visible, serialized with publish, and never extends idle time'
   await page.locator('[name=text]').fill('in flight');
   await page.getByText('Saving…', { exact: true }).waitFor();
   await page.locator('[name=text]').fill('last change');
+  await page.getByLabel('Topic').fill('Final topic');
   await page.getByRole('button', { name: 'Publish' }).click();
   assert.equal(await page.locator('[name=text]').isEditable(), false);
+  assert.equal(await page.getByLabel('Topic').isEditable(), false);
   release();
   await page.waitForURL(/entries\/[a-f0-9-]{36}$/);
-  assert.match(await (await fetch(page.url())).text(), /last change/);
+  const published = await (await fetch(page.url())).text();
+  assert.match(published, /last change/);
+  assert.match(published, /Final topic/);
 });
 
 test('conflicting tabs keep both versions and require explicit discard of the selected revision', async t => {

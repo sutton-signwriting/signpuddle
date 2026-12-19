@@ -40,6 +40,7 @@
 {% if images.length %}
 <article>
   <h2>{{ t.preview }}</h2>
+  {% if payload.topic %}<p>{{ t.topic }} · <bdi>{{ payload.topic }}</bdi></p>{% endif %}
   {% for image in images %}
     {% if image.data %}<img src="data:image/svg+xml;base64,{{ image.data }}" alt="{{ t[image.field] }}">
     {% else %}<p>{{ t.noImage }}</p>{% endif %}
@@ -53,6 +54,9 @@
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="binding" value="{{ binding }}">
   <p class="full">{{ t.entryHelp }} {{ t.termHelp }}</p>
+  <label class="full">{{ t.topic }}
+    <input type="text" name="topic" maxlength="{{ topicLimit }}" dir="auto" value="{{ payload.topic or '' }}">
+  </label>
   {% for field, limit in limits %}
   <label class="full">{{ t[field] }}{% if field in ["sign", "signtext"] %} (FSW){% endif %}
     <textarea name="{{ field }}"{% if field in ["sign","signtext"] %} data-compose="{{ field }}"{% endif %}{% if invalid == field %} autofocus aria-invalid="true" aria-describedby="invalid-field"{% endif %} maxlength="{{ limit }}" dir="{{ 'ltr' if field in ['sign','signtext'] else 'auto' }}">

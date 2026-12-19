@@ -279,3 +279,21 @@ test('reading layouts and Split return through localized destinations with valid
     assert.equal(navigation.destination(path), undefined, path);
   }
 });
+
+test('Collection topics and sorting survive paging, language switches, Split and sign-in', () => {
+  const options = 'spoken=pt&topic=Ch%C3%A1+%26+caf%C3%A9&sort=desc';
+  const cards = navigation.browsePage({ cid, params: { spoken: 'pt', topic: 'Chá & café', sort: 'desc' } });
+  assert.equal(cards.path(2), collection + '?' + options + '&page=2');
+  for (const path of ['/ar' + cards.path(2), '/ar' + entry + '?from=browse&' + options + '&page=2&layout=reader']) {
+    const afterLogin = new URL(navigation.signInLink(path), 'https://example.org').searchParams.get('returnTo');
+    const target = navigation.destination(afterLogin);
+    assert.deepEqual(target, { locale: 'ar', path });
+    assert.equal(navigation.switchLocale(target, 'pt-BR'), '/pt-BR' + path.slice(3));
+  }
+  for (const query of ['sort=bad', 'sort=asc&sort=desc', 'topic=bird&topic=tree', 'topic=%0A', 'topic=' + 'a'.repeat(101)]) {
+    assert.equal(navigation.destination(collection + '?' + query), undefined);
+  }
+  for (const path of ['/', entry, collection + '/tools/signmaker']) {
+    assert.equal(navigation.destination(path + '?topic=Birds'), undefined);
+  }
+});

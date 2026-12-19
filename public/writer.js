@@ -1,5 +1,5 @@
 const editor = document.getElementById('editor');
-const fields = editor.querySelectorAll('textarea');
+const fields = editor.querySelectorAll('textarea, input[type=text]');
 const versionForms = document.querySelectorAll('form[data-version]');
 const statusLine = editor.querySelector('[role=status]');
 const labels = statusLine.dataset;

@@ -44,6 +44,7 @@
         {% if termLanguages.length %}
         <dt>{{ t.spoken }}</dt><dd>{{ termLanguages | join(" · ") }}</dd>
         {% endif %}
+        {% if entry.topic %}<dt>{{ t.topic }}</dt><dd dir="auto">{{ entry.topic }}</dd>{% endif %}
         {% if entry.detail %}<dt>{{ t.notes }}</dt><dd dir="auto">{{ entry.detail }}</dd>{% endif %}
         {% if entry.source %}<dt>{{ t.source }}</dt><dd dir="auto">{{ entry.source }}</dd>{% endif %}
         {% for key in ["created_at", "updated_at"] %}

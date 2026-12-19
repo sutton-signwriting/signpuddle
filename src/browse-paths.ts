@@ -3,7 +3,7 @@ import { frequencyParams, frequencyQuery } from './frequency.js';
 import { signParams, signQuery } from './sign-search.js';
 import { matchAnchor } from './signwriting.js';
 import { wordQuery } from './word-search.js';
-import { fields, isUuid, type Filters } from './collections.js';
+import { fields, isUuid, entryTopic, termLanguage, sorts, type Filters, type Sort } from './collections.js';
 import { locales, uiContext, type Locale } from './catalogs/v1/index.js';
 
 type Destination = { locale: Locale | undefined; path: string };
@@ -38,6 +38,7 @@ export function signInLink(path: string) {
 
 export const layouts = ['cards', 'reader', 'columns'] as const;
 const readingKeys = ['spoken', 'selected', 'page', 'layout'];
+const collectionKeys = [...readingKeys, 'topic', 'sort'];
 const searchKeys = [...signParams, ...frequencyParams, ...readingKeys, 'hit'];
 
 function readingOptions(params: Record<string, unknown>) {
@@ -51,17 +52,7 @@ function readingOptions(params: Record<string, unknown>) {
 }
 
 function browseKeys(cid?: string, eid?: string) {
-  return eid ? [] : cid ? readingKeys : [...fields, 'page'];
-}
-
-export function termLanguage(value: unknown) {
-  if (typeof value !== 'string' || value.length > 100) return;
-  try {
-    const tag = new Intl.Locale(value);
-    if (tag.baseName === tag.toString()) return tag.baseName;
-  } catch {
-    return;
-  }
+  return eid ? [] : cid ? collectionKeys : [...fields, 'page'];
 }
 
 type BrowseRequest = { cid?: string; eid?: string; params?: Record<string, unknown> };
@@ -70,15 +61,18 @@ export function browsePage({ cid, eid, params = {} }: BrowseRequest) {
   const selected = Object.fromEntries(browseKeys(cid, eid).map(key => [key, params[key]]));
   const state = parseBrowseQuery(selected);
   const { spoken, selection, layout, invalid } = readingOptions(selected);
-  if (invalid) state.invalid = true;
+  const topic = entryTopic(selected.topic);
+  const sort = sorts.find(option => option === selected.sort) ?? 'featured';
+  if (invalid || (selected.topic !== undefined && topic === undefined) ||
+      (selected.sort !== undefined && sort !== selected.sort)) state.invalid = true;
   const resource = (id: string) => isUuid(id) ? id : 'missing';
   const root = cid ? '/collections/' + resource(cid) : '/';
   function path(page = state.page, entry = page === state.page ? selection : undefined, view = layout) {
     if (eid) return root + '/entries/' + resource(eid);
-    const values = readingParams(state.filters, { page, spoken, entry, layout: view });
+    const values = readingParams(state.filters, { page, spoken, topic, sort, entry, layout: view });
     return values.size ? root + '?' + values : root;
   }
-  return { ...state, spoken, selection, layout, root, path };
+  return { ...state, spoken, topic: topic || undefined, sort, selection, layout, root, path };
 }
 
 export const browseLanguage = /^[^\\\p{Cc}]{1,100}$/u;
@@ -106,14 +100,18 @@ function parseBrowseQuery(params: Record<string, unknown>) {
 type ReadingOptions = {
   page: number;
   spoken?: string;
+  topic?: string;
+  sort?: Sort;
   entry?: string;
   layout: typeof layouts[number];
   hit?: string;
 };
 
-function readingParams(criteria: Filters | URLSearchParams, { page, spoken, entry, layout, hit }: ReadingOptions) {
+function readingParams(criteria: Filters | URLSearchParams, { page, spoken, topic, sort, entry, layout, hit }: ReadingOptions) {
   const params = new URLSearchParams(criteria);
   if (spoken) params.set('spoken', spoken);
+  if (topic) params.set('topic', topic);
+  if (sort && sort !== 'featured') params.set('sort', sort);
   if (entry) params.set('selected', entry);
   if (page > 1) params.set('page', String(page));
   if (layout !== 'cards') params.set('layout', layout);
@@ -267,7 +265,7 @@ export function missingPageQuery(path: string, tool?: ReturnType<typeof toolPage
 export function splitContext(cid: string, eid: string, params: Record<string, unknown>) {
   const { from, ...options } = params;
   if (from !== 'search' && from !== 'browse') return;
-  const keys = from === 'search' ? searchKeys : readingKeys;
+  const keys = from === 'search' ? searchKeys : collectionKeys;
   if (Object.keys(options).some(key => key === 'selected' || !keys.includes(key))) return;
   const selected = { ...options, selected: eid };
   const results = from === 'search' ? searchPage(cid, selected) : browsePage({ cid, params: selected });
@@ -316,7 +314,7 @@ export function destination(value: unknown, intent: Intent = 'sign-in'): Destina
   if (!search && route !== '/' && (!cid || !isUuid(cid) || (eid && !isUuid(eid)))) return;
 
   if (!search && !eid && value.length > 2048) return;
-  const allowed = new Set<string>(search ? searchKeys : eid ? ['from', ...searchKeys]
+  const allowed = new Set<string>(search ? searchKeys : eid ? ['from', ...searchKeys, ...collectionKeys]
     : browseKeys(cid, eid));
   // URLSearchParams silently replaces malformed UTF-8 and accepts stray percent signs.
   if (query) {

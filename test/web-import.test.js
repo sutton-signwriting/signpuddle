@@ -521,6 +521,7 @@ test('expired previews lose their approval controls and cannot be replayed', asy
 
 test('a CSV update keeps the Entry identity and replaces its terms and search projections', async () => {
   const eid = '10000000-0000-4000-8000-000000000001';
+  await owner.query("UPDATE entries SET topic='Garden plants' WHERE id=$1", [eid]);
   const csv = 'version,encoding,id,legacy_sid,sign,signtext,terms,text,source,detail,attribution,created_at,updated_at,media\n' +
     `1,FSW,${eid},23,R520x520S10011490x490,,"[""Lily"",""Lírio""]","line 1\nline 2",,,,,,[]\n`;
   const job = (await upload(csv, { format: 'csv', mode: 'update' })).headers.get('location');
@@ -530,6 +531,7 @@ test('a CSV update keeps the Entry identity and replaces its terms and search pr
   await work();
   assert.match(await page(job), /Import complete/);
   const entry = await page(collection + '/entries/' + eid);
+  assert.match(entry, /Garden plants/);
   assert.match(entry, /Lily[\s\S]*Lírio/);
   assert.doesNotMatch(entry, /Flower/);
   assert.doesNotMatch(await page(collection + '/search?q=flower'), new RegExp(eid));

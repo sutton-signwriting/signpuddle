@@ -7,7 +7,7 @@ import type { Pool } from 'pg';
 import { AdminError, type Withdraw } from './administration.js';
 import type { Challenge } from './auth.js';
 import { locales, uiContext } from './catalogs/v1/index.js';
-import { isUuid } from './collections.js';
+import { isUuid, topicLimit } from './collections.js';
 import { preflightCollection, writeCollection } from './write-auth.js';
 import { InvalidField, deleteEntry, publish, validateEntry } from './publication.js';
 import { render } from './render.js';
@@ -155,6 +155,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           }
           const binding = await issueForm(db, target, csrf, entry?.revision ?? null, draft);
           const payload = copy?.payload ?? draft?.payload ?? fields(entry ?? {});
+          payload.topic ??= entry?.topic ?? '';
           if (transfer) {
             const value = passage(await translation(db, cid, req.body.tool, req.body, owner));
             payload.signtext = [payload.signtext, value].filter(Boolean).join(' ');
@@ -174,7 +175,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         }
       }
       res.status(invalid ? 422 : 200).send(templates.render('writer.njk', {
-        ...context, ...editor, searchForm, root: collection, path, limits, csrf, cancel, eid, images, preview, transfer, invalid,
+        ...context, ...editor, searchForm, root: collection, path, limits, topicLimit, csrf, cancel, eid, images, preview, transfer, invalid,
       }));
     } catch (error) {
       if (actor && error instanceof ConfirmationRequired) return start(res, path, 'step-up', actor.sessionId);

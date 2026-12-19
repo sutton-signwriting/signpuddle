@@ -147,8 +147,8 @@ export async function grantCollectionAccess(owner) {
     GRANT SELECT, INSERT ON activity_events TO health_probe;
     GRANT SELECT, INSERT, UPDATE ON activity_reports TO health_probe;
     GRANT SELECT ON iswa_symbols, case_folds TO health_probe;
-    GRANT SELECT, INSERT (sign, signtext, text, source, detail, attribution, created_by, updated_by, collection_id),
-      UPDATE (sign, signtext, text, source, detail, attribution,
+    GRANT SELECT, INSERT (sign, signtext, text, source, detail, attribution, topic, created_by, updated_by, collection_id),
+      UPDATE (sign, signtext, text, source, detail, attribution, topic,
       updated_by, updated_at, revision, deleted_at) ON entries TO health_probe;
     GRANT SELECT, INSERT, DELETE ON terms, alphabet_mappings TO health_probe;
     GRANT UPDATE (content_revision) ON collections TO health_probe;

@@ -9,14 +9,14 @@ import { rateLimit } from 'express-rate-limit';
 import { searchWords } from './word-search.js';
 import { levels } from './policy.js';
 import {
-  tools, toolPage, toolLink, signText, termLanguage, browseLanguage, browsePage, supportedLocale, localized, switchLocale,
+  tools, toolPage, toolLink, signText, browseLanguage, browsePage, supportedLocale, localized, switchLocale,
   layouts, splitContext, splitPath, missingPageQuery, signInLink, searchPage, searchForm, newEntryForm, pageContext,
 } from './browse-paths.js';
 import type { Challenge } from './auth.js';
 import { AuthorizationRequired, type SessionStore } from './session-store.js';
 import { render, renderDisplay, renderEntryImage } from './render.js';
 import { findEntry, preview } from './entries.js';
-import { fields, collectionInfo, findCollection, listCollections } from './collections.js';
+import { fields, termLanguage, sorts, collectionInfo, findCollection, listCollections } from './collections.js';
 import { Router, urlencoded, type RequestHandler } from 'express';
 import type { Pool } from 'pg';
 import nunjucks from 'nunjucks';
@@ -271,7 +271,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         }));
         return;
       }
-      result = cid ? await findCollection(db, cid, page, principal?.id, browse.selection) : await listCollections(db, filters, page, principal?.id);
+      result = cid ? await findCollection(db, cid, browse, locale, principal?.id) : await listCollections(db, filters, page, principal?.id);
       if (cid && !result.items.length) return missing();
       if (browse.selection && !('total' in result)) {
         const current = result.items[0].selected_page;
@@ -294,16 +294,12 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       return unavailable(context);
     }
     const detail = 'total' in result ? undefined : result.items[0];
-    const tags = new Set(detail?.languages.map(termLanguage).filter(tag => tag !== undefined));
-    const preferred = browse.spoken ?? [locale, locale.split('-')[0]].find(tag => tags.has(tag));
+    const tags = detail?.tags ?? new Set<string>();
+    const preferred = detail?.preferred;
     const names = new Intl.DisplayNames(locale, { type: 'language' });
     const cards = detail?.entries.map(row => {
       const terms = row.terms.map(({ term, language }) => ({ term, tag: termLanguage(language) }));
-      const matches = preferred ? terms.filter(term => term.tag === preferred) : [];
-      return {
-        ...row, terms: matches.length ? [...matches, ...terms.filter(term => term.tag !== preferred)] : terms,
-        fallback: preferred && !matches.length ? names.of(preferred) : null,
-      };
+      return { ...row, terms, fallback: preferred && terms[0]?.tag !== preferred ? names.of(preferred) : null };
     });
     const items = result.items.map(item => ({
       ...item, place: place(item.country, locale),
@@ -326,7 +322,10 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       choices: detail?.choices.map(choice => ({
         ...choice, href: localized(locale, browsePage({ cid: choice.id, params: { spoken: browse.spoken } }).path()),
       })),
-      ...reading(cards ?? []), cards, preferred, page,
+      ...reading(cards ?? []), cards, preferred, page, topic: browse.topic, spoken: browse.spoken, sort: browse.sort, sorts,
+      clearTopic: browse.topic && localized(locale, browsePage({ cid, params: {
+        spoken: browse.spoken, layout: browse.layout, sort: browse.sort,
+      } }).path()),
       unavailableLanguage: preferred && !tags.has(preferred) ? names.of(preferred) : null,
       languages: Array.from(tags, tag => ({ tag, label: names.of(tag) })),
       entryUrl, items, cid, canCreate, levels, controls, downloads: collectionDownloads, media, total: listing?.total,

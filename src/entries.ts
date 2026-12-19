@@ -8,6 +8,7 @@ type Entry = {
   collection_name: string;
   id: string;
   terms: { term: string; language: string | null }[];
+  topic: string | null;
   sign: string | null;
   signtext: string | null;
   text: string | null;
@@ -21,9 +22,9 @@ type Entry = {
 export async function findEntry(db: Pool, cid: string, eid: string, actor?: string) {
   if (!isUuid(cid) || !isUuid(eid)) return;
   const { rows } = await db.query<Entry>(
-    `${entryScope(actor)} SELECT e.id, e.sign, e.signtext, e.text, e.source, e.detail,
+    `${entryScope(actor)} SELECT e.id, e.topic, e.sign, e.signtext, e.text, e.source, e.detail,
       e.attribution, e.created_at, e.updated_at, v.level, v.language, v.name AS collection_name,
-      ${orderedTerms} AS terms
+      ${orderedTerms()} AS terms
       FROM readable e JOIN visible v ON v.id=e.collection_id WHERE e.collection_id=$2 AND e.id=$3`, [actor, cid, eid]);
   return rows[0];
 }

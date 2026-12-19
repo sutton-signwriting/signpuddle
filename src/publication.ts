@@ -73,13 +73,16 @@ export async function publish(sessions: SessionStore, actor: Actor, target: Targ
 export async function saveEntry(db: PoolClient, { cid, eid, owner }: Target,
   payload: Omit<Fields, 'terms'>, terms: string[]) {
   const { sign, signtext, text, source, detail, attribution } = payload;
-  const values = [sign || null, signtext || null, text || null, source || null, detail || null, attribution || null, owner, cid];
+  // Imports and older forms omit the topic. Only an explicit empty string clears it.
+  const values = [sign || null, signtext || null, text || null, source || null, detail || null,
+    attribution || null, owner, cid, payload.topic];
   const { rows: [result] } = eid
     ? await db.query(`UPDATE entries SET sign=$1, signtext=$2, text=$3, source=$4, detail=$5, attribution=$6,
-        updated_by=$7, updated_at=clock_timestamp(), revision=revision+1 WHERE collection_id=$8 AND id=$9 AND deleted_at IS NULL
+        topic=NULLIF(coalesce($9, topic), ''), updated_by=$7, updated_at=clock_timestamp(), revision=revision+1
+        WHERE collection_id=$8 AND id=$10 AND deleted_at IS NULL
         RETURNING id, revision`, [...values, eid])
-    : await db.query(`INSERT INTO entries (sign, signtext, text, source, detail, attribution, created_by, updated_by, collection_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8) RETURNING id, revision`, values);
+    : await db.query(`INSERT INTO entries (sign, signtext, text, source, detail, attribution, created_by, updated_by, collection_id, topic)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,NULLIF($9, '')) RETURNING id, revision`, values);
   if (!result) throw new AdminError(409);
   await replaceTerms(db, result.id, terms);
   return result;

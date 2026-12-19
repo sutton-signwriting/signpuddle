@@ -1,6 +1,17 @@
+import { searchSnapshot } from './search-db.js';
 import type { Pool } from 'pg';
 
 const pageSize = 12;
+export const sorts = ['featured', 'asc', 'desc'] as const;
+export type Sort = typeof sorts[number];
+export const topicLimit = 100;
+
+export function entryTopic(value: unknown) {
+  if (typeof value === 'string' && value.length <= topicLimit && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value)) {
+    return value.trim();
+  }
+}
+
 export const fields = ['country', 'region', 'language', 'kind'] as const;
 export type Field = typeof fields[number];
 export type Filters = Partial<Record<Field, string>>;
@@ -80,7 +91,7 @@ type Detail = Collection & {
   entry_count: number;
   selected_page: number | null;
   entries: Card[];
-  languages: string[];
+  topics: string[];
   choices: Pick<Collection, 'id' | 'name' | 'kind' | 'language'>[];
 };
 
@@ -91,29 +102,62 @@ export function entryScope(actor?: string) {
   )`;
 }
 
-export const orderedTerms = `ARRAY(SELECT json_build_object('term', term, 'language', language)
-  FROM tagged WHERE entry_id=e.id ORDER BY ordinal)`;
+export function termLanguage(value: unknown) {
+  if (typeof value !== 'string' || value.length > 100) return;
+  try {
+    const tag = new Intl.Locale(value);
+    if (tag.baseName === tag.toString()) return tag.baseName;
+  } catch {
+    return;
+  }
+}
 
-export async function findCollection(db: Pool, id: string, page: number, actor?: string, selected?: string) {
-  if (!isUuid(id)) return { items: [], hasNext: false };
-  const cardOrder = 'updated_at DESC, id DESC';
-  const { rows } = await db.query<Detail>(`
-    ${entryScope(actor)}
-    SELECT c.*, (SELECT count(*)::int FROM readable WHERE collection_id=c.id) AS entry_count,
-      CASE WHEN $5::uuid IS NOT NULL THEN (
-        SELECT ((position - 1) / $3 + 1)::int FROM (
-          SELECT id, row_number() OVER (ORDER BY ${cardOrder}) AS position
-          FROM readable WHERE collection_id=c.id
-        ) ordered WHERE id=$5
-      ) END AS selected_page,
-      ARRAY(SELECT DISTINCT language FROM tagged WHERE language IS NOT NULL ORDER BY language) AS languages,
-      ARRAY(SELECT row_to_json(choice) FROM (
-        SELECT id, name, kind, language FROM visible ORDER BY kind, language, name, id
-      ) choice) AS choices,
-      ARRAY(SELECT json_build_object('id', e.id, 'sign', sign, 'signtext', signtext,
-        'terms', ${orderedTerms})
-        FROM readable e WHERE collection_id=c.id ORDER BY ${cardOrder} LIMIT $3 OFFSET $4) AS entries
-    FROM visible c WHERE c.id=$2
-  `, [actor, id, pageSize, (page - 1) * pageSize, selected]);
-  return { items: rows, hasNext: page * pageSize < rows[0]?.entry_count };
+export function orderedTerms(order = 'ordinal') {
+  return `ARRAY(SELECT json_build_object('term', term, 'language', language)
+    FROM tagged WHERE entry_id=e.id ORDER BY ${order})`;
+}
+
+type CollectionPage = { page: number; selection?: string; topic?: string; spoken?: string; sort: Sort };
+
+export async function findCollection(db: Pool, id: string, { page, selection, topic, spoken, sort }: CollectionPage,
+  locale: string, actor?: string) {
+  return searchSnapshot(db, async client => {
+    if (!isUuid(id)) return { items: [], hasNext: false };
+    // Resolve imported spellings of BCP 47 tags once for both ordering and display.
+    const { rows: languages } = await client.query<{ language: string }>(`
+      ${entryScope(actor)}
+      SELECT DISTINCT language FROM tagged WHERE language IS NOT NULL
+        AND EXISTS (SELECT FROM visible WHERE id=$2) ORDER BY language
+    `, [actor, id]);
+    const byTag = new Map(languages.map(({ language }) => [language, termLanguage(language)]));
+    const tags = new Set([...byTag.values()].filter(tag => tag !== undefined));
+    const preferred = spoken ?? [locale, locale.split('-')[0]].find(tag => tags.has(tag));
+    const preferredLanguages = preferred ? [...byTag.keys()].filter(key => byTag.get(key) === preferred) : [];
+    const termOrder = 'CASE WHEN language=ANY($7::text[]) THEN 0 ELSE 1 END, ordinal';
+    const sortKey = sort === 'featured' ? 'e.updated_at' :
+      `(SELECT search_key FROM tagged WHERE entry_id=e.id ORDER BY ${termOrder} LIMIT 1) COLLATE "und-x-icu"`;
+    const cardOrder = sort === 'featured' ? 'sort_key DESC, id DESC'
+      : `sort_key ${sort === 'asc' ? 'ASC' : 'DESC'} NULLS LAST, id`;
+    const { rows } = await client.query<Detail>(`
+      ${entryScope(actor)}, matches AS NOT MATERIALIZED (
+        SELECT e.id, e.sign, e.signtext, ${sortKey} AS sort_key
+        FROM readable e WHERE collection_id=$2 AND ($6::text IS NULL OR topic=$6)
+      )
+      SELECT c.*, (SELECT count(*)::int FROM matches) AS entry_count,
+        ARRAY(SELECT DISTINCT topic FROM readable WHERE collection_id=$2 AND topic IS NOT NULL ORDER BY topic) AS topics,
+        CASE WHEN $5::uuid IS NOT NULL THEN (
+          SELECT ((position - 1) / $3 + 1)::int FROM (
+            SELECT id, row_number() OVER (ORDER BY ${cardOrder}) AS position FROM matches
+          ) ordered WHERE id=$5
+        ) END AS selected_page,
+        ARRAY(SELECT row_to_json(choice) FROM (
+          SELECT id, name, kind, language FROM visible ORDER BY kind, language, name, id
+        ) choice) AS choices,
+        ARRAY(SELECT json_build_object('id', e.id, 'sign', sign, 'signtext', signtext,
+          'terms', ${orderedTerms(termOrder)})
+          FROM matches e ORDER BY ${cardOrder} LIMIT $3 OFFSET $4) AS entries
+      FROM visible c WHERE c.id=$2
+    `, [actor, id, pageSize, (page - 1) * pageSize, selection, topic, preferredLanguages]);
+    return { items: rows.map(row => ({ ...row, tags, preferred })), hasNext: page * pageSize < rows[0]?.entry_count };
+  });
 }

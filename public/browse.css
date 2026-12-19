@@ -174,7 +174,7 @@ dialog [role=alert] { color: #912f20; }
 .collection .primary { padding-inline: 1rem; border-radius: .6rem; background: var(--accent); color: white; }
 .card-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; margin-top: 1rem; }
 .card-heading h2 { margin: 0; }
-.card-heading form { flex: 1 1 22rem; max-width: 32rem; padding: .75rem; }
+.card-heading form { min-width: 0; flex: 1 1 22rem; max-width: 32rem; padding: .75rem; }
 .cards { padding: 0; list-style: none; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); }
 .cards li { display: flex; flex-direction: column; text-align: center; border: 1px solid #dcd9ee; border-radius: 1rem; }
 .cards li:has([aria-current]), .cards li:hover { border-color: var(--accent); box-shadow: 0 4px 16px #211e421c; }

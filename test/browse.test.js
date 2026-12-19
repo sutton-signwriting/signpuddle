@@ -634,7 +634,7 @@ test('Cards keep term choices across interface and signed language changes with 
       await page.waitForURL(/spoken=pt&selected=/);
       for (const language of ['Português (Brasil)', 'العربية']) {
         await page.getByRole('link', { name: language, exact: true }).click();
-        assert.equal(await page.getByRole('combobox').inputValue(), 'pt');
+        assert.equal(await page.locator('select[name=spoken]').inputValue(), 'pt');
         assert.match(await page.getByRole('listitem').innerText(), /Flor.*Flower/s);
         assert.match(page.url(), /spoken=pt&selected=/);
         await fits();
@@ -849,6 +849,129 @@ test('page two keeps its selection through Cards, Reader, Columns, Split and Bac
       }
       await page.goto(origin + '/ar/collections/' + book.id + '?layout=reader&selected=' + entry.split('/').pop());
       assert.equal(await page.locator(':focus').evaluate(el => el.tagName), 'H1');
+      await page.close();
+    }
+  }
+});
+
+test('topic choices, counts, previews and pages cover only readable Entries of this Collection', async () => {
+  const { rows: [book] } = await owner.query(`INSERT INTO collections(name,kind,icon,language,country,public_level,published)
+    VALUES ('Birds','dictionary','📘','ASL','US',1,true) RETURNING id`);
+  const root = origin + '/en/collections/' + book.id;
+  await owner.query(`INSERT INTO entries (collection_id, sign, topic, updated_at)
+    SELECT $1, 'M520x520S10000490x490', CASE WHEN n=14 THEN 'Elsewhere' WHEN n<14 THEN 'Garden' END,
+      now() + n * interval '1 second' FROM generate_series(1,15) n`, [book.id]);
+  await owner.query(`INSERT INTO entries (collection_id,sign,topic)
+    VALUES ($1,'M520x520S10000490x490','Private birds')`, [id + '3']);
+  const first = await (await fetch(root + '?topic=Garden')).text();
+  assert.match(first, /Entries \(13\)/);
+  assert.match(first, /Elsewhere/);
+  assert.doesNotMatch(first, /Private birds/);
+  assert.match(first, /topic=Garden&amp;page=2/);
+  const second = await (await fetch(root + '?topic=Garden&page=2')).text();
+  assert.equal(second.match(/sign\.svg/g)?.length, 1);
+  const selected = /entries\/([a-f0-9-]+)\/sign\.svg/.exec(second)[1];
+  assert.equal((await fetch(root + '?topic=Elsewhere&selected=' + selected)).status, 404);
+  await owner.query("UPDATE entries SET deleted_at=now() WHERE collection_id=$1 AND topic='Garden'", [book.id]);
+  const remaining = await (await fetch(root)).text();
+  assert.doesNotMatch(remaining, /Garden|Private birds/);
+  assert.match(remaining, /Entries \(2\)/);
+  await owner.query('UPDATE collections SET public_level=0 WHERE id=$1', [book.id]);
+  const hidden = await fetch(root);
+  assert.equal(hidden.status, 404);
+  assert.doesNotMatch(await hidden.text(), /Elsewhere/);
+});
+
+test('term order uses the first displayed spelling, stable ID ties and the same order to locate a selection', async () => {
+  const { rows: [book] } = await owner.query(`INSERT INTO collections(name,kind,icon,language,country,public_level,published)
+    VALUES ('Fruit','dictionary','📘','ASL','US',1,true) RETURNING id`);
+  const prefix = '60000000-0000-4000-8000-';
+  const key = n => prefix + String(n).padStart(12, '0');
+  await owner.query(`INSERT INTO entries(id,collection_id,sign,topic,updated_at)
+    SELECT ($1 || lpad(n::text,12,'0'))::uuid,$2,'M520x520S10000490x490','Food',now()
+    FROM generate_series(15,1,-1) n`, [prefix, book.id]);
+  await owner.query(`INSERT INTO terms(entry_id,ordinal,term,language)
+    SELECT id,1,'Mango',NULL FROM entries WHERE collection_id=$1 AND id NOT IN ($2,$3,$4)`,
+  [book.id, key(1), key(2), key(15)]);
+  await owner.query(`INSERT INTO terms(entry_id,ordinal,term,language) VALUES
+    ($1,1,'Água','pt'), ($1,2,'water','EN'), ($1,3,'Aqua','en'),
+    ($2,1,'Uva','pt'), ($2,2,'Grape','en')`, [key(1), key(2)]);
+  const url = (query, locale = 'en') => origin + '/' + locale + '/collections/' + book.id + '?topic=Food&' + query;
+  async function page(query, locale) {
+    const html = await (await fetch(url(query, locale))).text();
+    return [...html.matchAll(/entries\/([a-f0-9-]+)\/sign\.svg/g)].map(match => Number(match[1].slice(-2)));
+  }
+  const tied = [3,4,5,6,7,8,9,10,11,12,13];
+  assert.deepEqual(await page('sort=featured&page=2'), [3,2,1]);
+  assert.deepEqual(await page('sort=asc'), [2,...tied]);
+  assert.deepEqual(await page('sort=asc&page=2'), [14,1,15]);
+  assert.deepEqual(await page('sort=desc'), [1,...tied]);
+  assert.deepEqual(await page('sort=desc&page=2'), [14,2,15]);
+  assert.deepEqual(await page('sort=asc', 'pt-BR'), [1,...tied]);
+  assert.deepEqual(await page('sort=asc&spoken=en', 'pt-BR'), [2,...tied]);
+  assert.deepEqual(await page('sort=desc&spoken=ar&page=2'), [14,1,15]);
+  const moved = await fetch(url('sort=asc&selected=' + key(1)));
+  assert.equal(moved.url, url('sort=asc&selected=' + key(1) + '&page=2'));
+  assert.match(await moved.text(), /water.*Aqua.*Água/s);
+});
+
+test('readers filter, sort and clear a topic across layouts and languages with or without scripts', async t => {
+  const { rows: [book] } = await owner.query(`INSERT INTO collections(name,kind,icon,language,country,public_level,published)
+    VALUES ('Nature','dictionary','📘','ASL','US',1,true) RETURNING id`);
+  const topic = 'Chá & ' + '森'.repeat(94);
+  await owner.query(`WITH added AS (
+    INSERT INTO entries(collection_id,sign,topic)
+    SELECT $1,'M520x520S10000490x490',CASE WHEN n<=13 THEN $2 END
+    FROM generate_series(1,14) n RETURNING id
+  ) INSERT INTO terms(entry_id,ordinal,term,language) SELECT id,1,'Árvore','pt' FROM added`, [book.id, topic]);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const javaScriptEnabled of [false, true]) {
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      const page = await browser.newPage({ javaScriptEnabled, viewport: { width, height }, hasTouch: width < 1000 });
+      page.setDefaultTimeout(4000);
+      const params = () => new URL(page.url()).searchParams;
+      const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.goto(origin + '/en/collections/' + book.id + '?spoken=pt&page=2');
+      await page.getByLabel('Topic').selectOption(topic);
+      const sort = page.getByLabel('Sort by');
+      assert.equal(await sort.inputValue(), 'featured');
+      await sort.focus();
+      await sort.selectOption('asc');
+      await page.keyboard.press('Tab');
+      assert.equal(await page.locator(':focus').innerText(), 'Filter');
+      assert.equal(await page.locator(':focus').evaluate(el => getComputedStyle(el).outlineStyle), 'solid');
+      await page.keyboard.press('Enter');
+      await page.getByRole('heading', { name: 'Entries (13)' }).waitFor();
+      assert.ok(!params().has('page'));
+      assert.equal(params().get('spoken'), 'pt');
+      await fits();
+      await page.getByRole('link', { name: 'Next', exact: true }).click();
+      await page.getByRole('link', { name: 'Português (Brasil)' }).click();
+      assert.equal(await page.getByLabel('Tema').inputValue(), topic);
+      assert.equal(await page.getByLabel('Ordenar por').inputValue(), 'asc');
+      await page.getByRole('link', { name: 'Colunas' }).click();
+      await fits();
+      await page.getByRole('link', { name: 'العربية' }).click();
+      assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
+      assert.equal(await page.getByLabel('الموضوع').inputValue(), topic);
+      assert.equal(await page.getByRole('listitem').count(), 1);
+      assert.equal(params().get('page'), '2');
+      await fits();
+      const clear = page.getByRole('link', { name: 'مسح الموضوع' });
+      if (width < 1000) await clear.tap();
+      else await clear.click();
+      await page.getByRole('heading', { name: 'المدخلات (14)' }).waitFor();
+      assert.equal(params().get('topic'), null);
+      assert.equal(params().get('page'), null);
+      assert.equal(params().get('layout'), 'columns');
+      assert.equal(params().get('sort'), 'asc');
+      assert.equal(await page.getByRole('listitem').count(), 12);
+      await page.goBack();
+      assert.equal(await page.getByLabel('الموضوع').inputValue(), topic);
+      await page.goto(origin + '/ar/collections/' + book.id + '?topic=Withdrawn');
+      assert.match(await page.locator(':focus').innerText(), /لا توجد مداخل/);
+      await fits();
       await page.close();
     }
   }
