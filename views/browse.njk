@@ -58,10 +58,14 @@
   {% if media %}
     {% if downloads %}{% include "public-downloads.njk" %}
     {% else %}
-    <p>{{ t.exports }}
-      <a href="{{ item.url }}/exports/entries.csv">CSV</a>
-      <a href="{{ item.url }}/exports/entries.json">JSON</a>
-    </p>
+    <section class="downloads" aria-labelledby="downloads">
+      <h2 id="downloads">{{ t.exports }}</h2>
+      <p>{{ t.privateDownload }}</p>
+      <div class="actions">
+        <a href="{{ item.url }}/exports/entries.csv">CSV</a>
+        <a href="{{ item.url }}/exports/entries.json">JSON</a>
+      </div>
+    </section>
     {% endif %}
   {% endif %}
   <nav aria-label="{{ t.tools }}">{% for tool in tools %}

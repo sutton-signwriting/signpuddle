@@ -645,9 +645,12 @@ Entry ID. Each alphabet comes from its own Collection's explicit character
 mappings in administrator preference order. Only Entries with a sign qualify.
 
 Private readers use the localized Collection page. Up to 200 Entries stream
-directly. For larger Collections choose **Prepare download**, then **Check
-download**. The worker prepares that format privately for the requesting
-reader. The link expires one hour after the request. Changes to access,
+directly. For larger Collections choose **Prepare download**. The private
+receipt shows the revision, expiry, attempts and number of Entries processed.
+Use **Check download** to refresh it manually. Automatic checks leave the
+session idle clock unchanged. When ready, download the file from the receipt.
+If preparation fails, use **Try again**. The link expires one hour after
+the request. Changes to access,
 policy or content invalidate the result. Every request checks the live
 session and Collection access. Prepared downloads support single HTTP byte
 ranges. No private SignMaker feed is published.

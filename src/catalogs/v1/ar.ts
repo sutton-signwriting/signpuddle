@@ -6,6 +6,9 @@ export default {
   checkBuild: 'التحقق من حالة الإنشاء', writtenFiles: 'الملفات المكتوبة',
   exportStatus: { queued: 'في الانتظار', running: 'قيد المعالجة', succeeded: 'جاهز', failed: 'فشل' },
   exportFailure: { build: 'تعذر إنشاء الملفات.', switch: 'تعذر نشر الملفات.', lease: 'انتهت مهلة المعالجة.' },
+  privateDownload: 'تنزيل خاص', downloadReceipt: 'إيصال التنزيل', downloadExpiry: 'ينتهي في', downloadFile: 'تنزيل',
+  entriesProcessed: 'المدخلات التي تمت معالجتها',
+  privateDownloadHelp: 'يمكنك وحدك تنزيل هذا الملف ما دام لديك إذن بالوصول إلى المجموعة.',
   exports: 'التنزيلات', checkExport: 'تحقق من التنزيل', prepareExport: 'تحضير التنزيل', refreshExports: 'تحديث التنزيلات',
   importFields: {
     id: 'معرّف المدخل', legacy_sid: 'المعرّف القديم', version: 'إصدار الصيغة', header: 'رأس CSV',

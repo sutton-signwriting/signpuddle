@@ -6,6 +6,9 @@ export default {
   checkBuild: 'Verificar progresso', writtenFiles: 'Arquivos gravados',
   exportStatus: { queued: 'Na fila', running: 'Processando', succeeded: 'Pronto', failed: 'Falhou' },
   exportFailure: { build: 'Não foi possível criar os arquivos.', switch: 'Não foi possível publicar os arquivos.', lease: 'O tempo de processamento acabou.' },
+  privateDownload: 'Download privado', downloadReceipt: 'Comprovante do download', downloadExpiry: 'Expira em', downloadFile: 'Baixar',
+  entriesProcessed: 'Entradas processadas',
+  privateDownloadHelp: 'Só você pode baixar este arquivo enquanto tiver acesso à coleção.',
   exports: 'Downloads', checkExport: 'Verificar download', prepareExport: 'Preparar download', refreshExports: 'Atualizar downloads',
   importFields: {
     id: 'ID da entrada', legacy_sid: 'ID antigo', version: 'Versão do formato', header: 'Cabeçalho CSV',

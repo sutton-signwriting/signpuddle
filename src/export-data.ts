@@ -15,7 +15,7 @@ async function* rows(db: PoolClient, query: string, cid: string) {
   await db.query('CLOSE exported');
 }
 
-export async function* entries(db: PoolClient, cid: string, format: Format) {
+export async function* entries(db: PoolClient, cid: string, format: Format, processed?: () => void) {
   const query = `SELECT e.id, original.legacy_sid, e.sign, e.signtext, e.terms, e.text, e.source, e.detail,
     e.attribution, e.created_at, e.updated_at, ARRAY(
       SELECT json_build_object('id',id,'mime',mime,'size',size,'filename',filename,'sha256',encode(sha256,'hex'))
@@ -26,6 +26,7 @@ export async function* entries(db: PoolClient, cid: string, format: Format) {
   let separator = '';
   for await (const entry of rows(db, query, cid)) {
     yield format === 'csv' ? csvRow(entry) : separator + JSON.stringify(entry);
+    processed?.();
     separator = ',';
   }
   if (format === 'json') yield ']}\n';

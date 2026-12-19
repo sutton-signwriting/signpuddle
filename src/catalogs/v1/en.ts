@@ -6,6 +6,9 @@ export default {
   checkBuild: 'Check build status', writtenFiles: 'Files written',
   exportStatus: { queued: 'Queued', running: 'Processing', succeeded: 'Ready', failed: 'Failed' },
   exportFailure: { build: 'Could not build the files.', switch: 'Could not publish the files.', lease: 'The worker timed out.' },
+  privateDownload: 'Private download', downloadReceipt: 'Download receipt', downloadExpiry: 'Expires', downloadFile: 'Download',
+  entriesProcessed: 'Entries processed',
+  privateDownloadHelp: 'Only you can download this file while you have access to the Collection.',
   exports: 'Downloads', checkExport: 'Check download', prepareExport: 'Prepare download', refreshExports: 'Refresh downloads',
   importFields: {
     id: 'Entry ID', legacy_sid: 'Legacy ID', version: 'Format version', header: 'CSV header',

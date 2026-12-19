@@ -1,20 +1,25 @@
-import { pageContext } from './browse-paths.js';
+import { pageContext, switchLocale } from './browse-paths.js';
 import { downloadRange } from './download-range.js';
 import { Router, urlencoded, type Response } from 'express';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import nunjucks from 'nunjucks';
-import type { Pool, PoolClient } from 'pg';
-import { locales, uiContext } from './catalogs/v1/index.js';
+import type { Pool } from 'pg';
+import { languages, locales, timestampFor, uiContext } from './catalogs/v1/index.js';
 import { isUuid } from './collections.js';
 import { entries, type Format } from './export-data.js';
-import type { SessionStore } from './session-store.js';
+import { enqueue, privateAccess, privateReceipt } from './private-export-jobs.js';
+import { AuthorizationRequired, SessionEnded, type SessionStore } from './session-store.js';
+import { maxAttempts } from './worker-lease.js';
 import { transaction } from './transaction.js';
 
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
-const access = `FROM collection_access($1) a JOIN collections c USING(id)
-  WHERE c.id=$2 AND a.level>=1 AND c.public_level=0`;
+
+function deny(res: Response) {
+  res.removeHeader('Content-Length');
+  return res.status(404).end();
+}
 
 function attachment(res: Response, format: Format) {
   res.set({
@@ -24,23 +29,10 @@ function attachment(res: Response, format: Format) {
   });
 }
 
-async function enqueue(db: PoolClient, actor: string, cid: string, format: Format, recheck: () => Promise<void>) {
-  await db.query('SELECT id FROM collections WHERE id=$1 FOR UPDATE', [cid]);
-  const { rows: [item] } = await db.query('SELECT content_revision, policy_revision ' + access, [actor, cid]);
-  if (!item) return;
-  await recheck();
-  const args = [actor, cid, format, item.content_revision, item.policy_revision];
-  await db.query(`DELETE FROM exports WHERE actor_id=$1 AND collection_id=$2 AND format=$3
-    AND (revision<>$4 OR policy_revision<>$5 OR expires_at<=now() OR status='failed')`, args);
-  const { rows: [job] } = await db.query(`INSERT INTO exports(actor_id,collection_id,format,revision,policy_revision,expires_at)
-    VALUES ($1,$2,$3,$4,$5,now()+interval '1 hour')
-    ON CONFLICT (collection_id,actor_id,format) DO UPDATE SET revision=excluded.revision RETURNING id`, args);
-  return job.id as string;
-}
-
 export function privateExports(db: Pool, sessions: SessionStore, origin: string, root: string) {
   const routes = Router({ caseSensitive: true, strict: true });
   routes.all('/:locale/collections/:cid/exports/entries.:format', (req, res, next) => {
+    res.set('Referrer-Policy', 'same-origin');
     res.set('Cache-Control', 'private, no-store');
     res.set('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     if (req.method !== 'POST') return next();
@@ -57,34 +49,45 @@ export function privateExports(db: Pool, sessions: SessionStore, origin: string,
     const { format } = req.params;
     const cid = req.params.cid.toLowerCase();
     if (!locale || !isUuid(cid) || !['GET','HEAD','POST'].includes(req.method) ||
-        (format !== 'csv' && format !== 'json')) return res.status(404).end();
-    const actor = await sessions.use(req, 'background');
-    if (!actor?.id) return res.status(404).end();
-    const path = '/' + locale + '/collections/' + cid + '/exports/entries.' + format;
-    const csrf = sessions.csrfToken(req);
+        (format !== 'csv' && format !== 'json')) return deny(res);
+    const { job, status } = req.query;
+    if ((job !== undefined && (typeof job !== 'string' || !isUuid(job))) ||
+        (status !== undefined && (!job || status !== '1')) ||
+        Object.keys(req.query).some(key => key !== 'job' && key !== 'status')) return deny(res);
+    const actor = await sessions.use(req, job ? 'poll' : 'background');
+    if (!actor?.id) return deny(res);
+    const request = { actor: actor.id, cid, format } as const;
     const context = pageContext(locale, true);
-    const show = (id?: string, failure?: string) => {
-      const link = id && path + '?job=' + id;
-      if (link) res.status(202).location(link).set('Retry-After', '3');
-      res.send(templates.render('export.njk', { ...context, path, csrf, link, format, failure }));
+    const path = context.links.collection(cid) + '/exports/entries.' + format;
+    const download = path + '?job=' + job;
+    const receipt = download + '&status=1';
+    const csrf = sessions.csrfToken(req);
+    const show = (name: string, result?: Awaited<ReturnType<typeof privateReceipt>>) => {
+      const destination = job ? receipt : path;
+      res.send(templates.render('export.njk', {
+        ...context, cid, name, path, csrf, receipt, download, format, result, maxAttempts, timestamp: timestampFor(locale),
+        switches: locales.map(tag => ({ tag, name: languages[tag], href: switchLocale({ locale, path: destination }, tag) })),
+      }));
     };
     if (req.method === 'POST') {
       if (!csrf || req.body?.csrf !== csrf || req.get('origin') !== origin) return res.status(403).end();
-      const id = await sessions.write(actor, 'ordinary', (client, _, check) => enqueue(client, actor.id, cid, format, check));
-      if (!id) return res.status(404).end();
-      return res.redirect(303, path + '?job=' + id);
+      const id = await sessions.write(actor, 'ordinary', (client, _, check) => enqueue(client, request, check, job))
+        .catch(error => {
+          if (!(error instanceof SessionEnded || error instanceof AuthorizationRequired)) throw error;
+        });
+      if (!id) return deny(res);
+      return res.redirect(303, path + '?job=' + id + (req.body.receipt === '1' ? '&status=1' : ''));
     }
-    const job = req.query.job;
     if (job !== undefined) {
-      if (typeof job !== 'string' || !isUuid(job)) return res.status(404).end();
-      const { rows: [result] } = await db.query(`SELECT x.status, x.failure, x.private_file FROM exports x
-        JOIN collections c ON c.id=x.collection_id JOIN collection_access($1) a ON a.id=c.id
-        WHERE x.actor_id=$1 AND c.id=$2 AND x.format=$3 AND x.id=$4 AND c.public_level=0 AND a.level>=1
-          AND x.revision=c.content_revision AND x.policy_revision=c.policy_revision AND x.expires_at>now()`,
-        [actor.id, cid, format, job]);
-      if (!result) return res.status(404).end();
-      if (result.status === 'failed') return show(undefined, result.failure);
-      if (result.status !== 'succeeded') return show(job);
+      const result = await privateReceipt(db, request, job);
+      if (!result) return deny(res);
+      const current = await sessions.use(req, 'poll');
+      if (current?.id !== actor.id || current.sessionId !== actor.sessionId) return deny(res);
+      if (result.status === 'queued' || result.status === 'running') {
+        res.status(202).location(receipt).set('Retry-After', '3');
+      }
+      if (status || result.status !== 'succeeded') return show(result.name, result);
+      if (!result.private_file) return deny(res);
       const file = await open(join(root, 'export-private', result.private_file));
       try {
         attachment(res, format);
@@ -99,10 +102,10 @@ export function privateExports(db: Pool, sessions: SessionStore, origin: string,
     }
     await transaction(db, async client => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      const { rows: [item] } = await client.query(`SELECT EXISTS(
-        SELECT FROM active_entries WHERE collection_id=c.id OFFSET 200) AS slow ${access}`, [actor.id, cid]);
-      if (!item) return res.status(404).end();
-      if (item.slow) return show();
+      const { rows: [item] } = await client.query(`SELECT c.name, EXISTS(
+        SELECT FROM active_entries WHERE collection_id=c.id OFFSET 200) AS slow ${privateAccess}`, [actor.id, cid]);
+      if (!item) return deny(res);
+      if (item.slow) return show(item.name);
       attachment(res, format);
       if (req.method === 'HEAD') return res.end();
       await pipeline(entries(client, cid, format), res);

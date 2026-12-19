@@ -428,8 +428,82 @@ async function requestPrivateExport() {
   return accepted.headers.get('location');
 }
 
+test('a private receipt reports progress without polling the download or extending the session', async () => {
+  const link = await requestPrivateExport();
+  const receipt = await get(link);
+  assert.equal(receipt.status, 202);
+  const html = await receipt.text();
+  assert.match(html, /Download receipt/);
+  assert.ok(html.includes(new URL(origin + link).searchParams.get('job')));
+  assert.match(html, /Queued/);
+  const status = receipt.headers.get('location');
+  assert.equal(status, link + '&status=1');
+  await owner.query("UPDATE partner_sessions SET last_activity=now()-interval '1 minute'");
+  const activity = async () => (await owner.query('SELECT id,last_activity FROM partner_sessions ORDER BY id')).rows;
+  const before = await activity();
+  const lock = await owner.connect();
+  try {
+    await lock.query('BEGIN; LOCK TABLE entries IN ACCESS EXCLUSIVE MODE');
+    const preparing = work();
+    await waitForBlockedWorker(lock);
+    const running = await get(status);
+    assert.equal(running.status, 202);
+    assert.match(await running.text(), /Processing[\s\S]*Attempts[\s\S]*1 \/ 3/);
+    await lock.query('COMMIT');
+    await preparing;
+  } finally {
+    await lock.query('ROLLBACK');
+    lock.release();
+  }
+  const ready = await get(status);
+  assert.equal(ready.status, 200);
+  assert.equal(ready.headers.get('cache-control'), 'private, no-store');
+  assert.equal(ready.headers.get('content-disposition'), null);
+  assert.match((await ready.text()).replace(/<[^>]+>/g, ''), /Ready[\s\S]*Entries processed 201[\s\S]*Download JSON/);
+  assert.deepEqual(await activity(), before);
+});
+
+async function interruptedDownload() {
+  await owner.query(`UPDATE exports SET status='running', attempts=3, lease=gen_random_uuid(),
+    lease_until=clock_timestamp() WHERE actor_id IS NOT NULL`);
+  assert.equal(await work(), true);
+}
+
+test('only the requester can retry a current failed private download', async () => {
+  const link = await requestPrivateExport();
+  const receipt = link + '&status=1';
+  await interruptedDownload();
+  const failed = await get(receipt);
+  assert.match(await failed.text(), /The worker timed out.[\s\S]*Try again/);
+  await owner.query(`INSERT INTO collection_grants (collection_id, principal_id, level, grantor_id, origin)
+    SELECT $1,id,1,id,'fixture' FROM principals WHERE issuer=$2`, [cid, foreign.issuer]);
+  const foreignGet = (path, options) => fetch(foreign.origin + path, { headers: { cookie: foreign.cookie }, ...options });
+  const page = await (await foreignGet(collection + '/exports/entries.json')).text();
+  const csrf = /name="csrf" value="([^"]+)"/.exec(page)[1];
+  const other = await formSender(foreignGet, foreign.origin, foreign.cookie, csrf)(receipt, {});
+  assert.equal(other.status, 404);
+  assert.equal(await other.text(), '');
+  const retry = formSender(get, origin, cookie, (await form(receipt)).csrf);
+  await owner.query('UPDATE collections SET content_revision=content_revision+1');
+  const denied = await retry(receipt, {});
+  assert.equal(denied.status, 404);
+  assert.equal(await denied.text(), '');
+  assert.equal(await work(), false);
+  assert.deepEqual((await owner.query('SELECT status, revision FROM exports')).rows, [{ status: 'failed', revision: 1 }]);
+  const fresh = (await post(collection + '/exports/entries.json', {})).headers.get('location');
+  await interruptedDownload();
+  const accepted = await retry(fresh + '&status=1', {});
+  assert.equal(accepted.status, 303);
+  const replacement = accepted.headers.get('location');
+  assert.notEqual(replacement, fresh);
+  assert.equal((await retry(fresh + '&status=1', {})).status, 404);
+  assert.equal(await work(), true);
+  assert.equal((await (await get(replacement)).json()).entries.length, 201);
+});
+
 for (const [reason, change] of [
   ['access revocation', 'DELETE FROM collection_grants'],
+  ['archive', 'UPDATE collections SET archived_at=clock_timestamp()'],
   ['policy change', 'UPDATE collections SET policy_revision=policy_revision+1'],
   ['content change', 'UPDATE collections SET content_revision=content_revision+1'],
   ['expiry', 'UPDATE exports SET expires_at=clock_timestamp()'],
@@ -455,6 +529,32 @@ for (const [reason, change] of [
   });
 }
 
+test('private preparation rechecks View after waiting for the job lock', async () => {
+  const link = await requestPrivateExport();
+  const entries = await owner.connect();
+  const job = await owner.connect();
+  try {
+    await entries.query('BEGIN; LOCK TABLE entries IN ACCESS EXCLUSIVE MODE');
+    const preparing = work();
+    await waitForBlockedWorker(entries);
+    await job.query('BEGIN');
+    const { rows: [{ lease }] } = await job.query('SELECT lease FROM exports FOR UPDATE');
+    await entries.query('COMMIT');
+    await waitForBlockedWorker(job);
+    await owner.query('DELETE FROM collection_grants');
+    await job.query('COMMIT');
+    await preparing;
+    assert.equal((await owner.query('SELECT FROM exports')).rowCount, 0);
+    await assert.rejects(readFile(join(root, 'export-private', lease)), { code: 'ENOENT' });
+    assert.equal((await get(link)).status, 404);
+  } finally {
+    for (const client of [entries, job]) {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  }
+});
+
 test('private preparation cannot finish after lease expiry during a lock wait', async () => {
   const link = await requestPrivateExport();
   await expireWhileWaiting('LOCK TABLE entries IN ACCESS EXCLUSIVE MODE');
@@ -478,7 +578,7 @@ test('a replaced private worker leaves the new owner’s file and download intac
     await lock.query('COMMIT');
     await Promise.all([stale, successor]);
     assert.deepEqual((await owner.query('SELECT status, attempts, private_file, progress, failure FROM exports')).rows,
-      [{ status: 'succeeded', attempts: 2, private_file: lease, progress: 1, failure: null }]);
+      [{ status: 'succeeded', attempts: 2, private_file: lease, progress: 201, failure: null }]);
     assert.equal((await (await get(link)).json()).entries.length, 201);
     await assert.rejects(readFile(join(root, 'export-private', first.rows[0].lease)), { code: 'ENOENT' });
   } finally {
@@ -546,6 +646,69 @@ test('only current readers can stream private CSV and JSON', async () => {
   assert.equal((await get(collection + '/exports/entries.json')).status, 404);
 });
 
+async function deniedDownload(link, site = { origin, cookie }) {
+  for (const method of ['HEAD', 'GET']) {
+    const response = await fetch(site.origin + link, { method, headers: { cookie: site.cookie, range: 'bytes=0-11' } });
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+    for (const header of ['content-length', 'content-range', 'accept-ranges', 'content-disposition', 'etag']) {
+      assert.equal(response.headers.get(header), null, header);
+    }
+    assert.equal((await response.arrayBuffer()).byteLength, 0);
+  }
+}
+
+test('a session ending while the receipt is read prevents retrieval and status disclosure', async () => {
+  const link = await requestPrivateExport();
+  await work();
+  const lock = await owner.connect();
+  try {
+    await lock.query('BEGIN; LOCK TABLE exports IN ACCESS EXCLUSIVE MODE');
+    const requests = [link, link + '&status=1'].map(url => get(url, { headers: { cookie, range: 'bytes=0-11' } }));
+    await waitForBlockedWorker(lock, 2);
+    await owner.query('UPDATE partner_session_status SET closing_at=clock_timestamp()');
+    await lock.query('COMMIT');
+    for (const response of await Promise.all(requests)) {
+      assert.equal(response.status, 404);
+      assert.equal(response.headers.get('content-range'), null);
+      assert.equal(await response.text(), '');
+    }
+  } finally {
+    await lock.query('ROLLBACK');
+    lock.release();
+    await owner.query('UPDATE partner_session_status SET closing_at=NULL');
+  }
+});
+
+test('private CSV bytes expire outside public storage and disclose no size', async () => {
+  await seedPrivateExport();
+  const path = collection + '/exports/entries.csv';
+  const link = (await post(path, {})).headers.get('location');
+  assert.equal(await work(), true);
+  const result = await get(link);
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get('cache-control'), 'private, no-store');
+  assert.equal(result.headers.get('content-disposition'), 'attachment; filename="entries.csv"');
+  const bytes = Buffer.from(await result.arrayBuffer());
+  const rows = await Array.fromAsync(interchange([bytes], { format: 'csv', encoding: 'FSW', mode: 'update' }));
+  assert.equal(rows.length, 201);
+  assert.equal(rows[0].sign, sign);
+  const { rows: [{ private_file }] } = await owner.query('SELECT private_file FROM exports');
+  const file = join(root, 'export-private', private_file);
+  assert.deepEqual(await readFile(file), bytes);
+  for (const name of ['entries.csv', 'entries.json', 'manifest.json', 'dictionary.json', 'alphabet.json']) {
+    assert.equal((await fetch(base + name)).status, 404);
+  }
+  await assert.rejects(readlink(join(root, 'exports/live', cid)), { code: 'ENOENT' });
+  await deniedDownload(link + '&status=1&status=1');
+  await deniedDownload(link + '&status=0');
+  await owner.query('UPDATE exports SET expires_at=clock_timestamp()');
+  await deniedDownload(link);
+  await deniedDownload(link + '&status=1');
+  assert.equal(await work(), false);
+  await assert.rejects(readFile(file), { code: 'ENOENT' });
+});
+
 test('slow private exports require a protected request and recheck policy, access and expiry', async () => {
   await seedPrivateExport();
   const path = collection + '/exports/entries.json';
@@ -571,7 +734,8 @@ test('slow private exports require a protected request and recheck policy, acces
   await owner.query(`INSERT INTO collection_grants (collection_id, principal_id, level, grantor_id, origin)
     SELECT CASE WHEN issuer=$1 THEN $2::uuid ELSE $3::uuid END,id,1,id,'fixture' FROM principals`, [issuer, other, cid]);
   assert.equal((await get(link.replace(cid, other))).status, 404);
-  assert.equal((await fetch(foreign.origin + link, { headers: { cookie: foreign.cookie } })).status, 404);
+  await deniedDownload(link, foreign);
+  await deniedDownload(link + '&status=1', foreign);
   assert.equal((await get(link.replace('.json', '.csv'))).status, 404);
   assert.equal((await fetch(base + 'entries.json')).status, 404);
   await owner.query('UPDATE collections SET policy_revision=policy_revision+1');
@@ -581,8 +745,8 @@ test('slow private exports require a protected request and recheck policy, acces
   assert.equal((await get(next)).status, 404);
   const last = await prepare();
   await owner.query('DELETE FROM collection_grants');
-  assert.equal((await get(last, { method: 'HEAD' })).status, 404);
-  assert.equal((await get(last)).status, 404);
+  await deniedDownload(last);
+  await deniedDownload(last + '&status=1');
 });
 
 test('Collection downloads and SignMaker load the same public files without exposing generation URLs', async t => {
@@ -768,37 +932,111 @@ test('a lost heartbeat stops publication before taking the storage lock', async 
 
 const downloadLabels = {
   en: {
+    prepare: 'Prepare download', poll: 'Check download', timeout: 'The worker timed out.',
+    retry: 'Try again', retrieve: 'Download JSON',
     current: 'Current version', previous: 'Last successful version', manifest: 'Manifest', checksums: 'Checksums',
     settings: 'Collection settings', failure: 'Could not build the files.', refresh: 'Refresh downloads',
     check: 'Check build status', queued: 'Queued', ready: 'Ready', downloads: 'Downloads',
   },
   'pt-BR': {
+    prepare: 'Preparar download', poll: 'Verificar download', timeout: 'O tempo de processamento acabou.',
+    retry: 'Tentar novamente', retrieve: 'Baixar JSON',
     current: 'Versão atual', previous: 'Última versão gerada com sucesso', manifest: 'Manifesto', checksums: 'Somas de verificação',
     settings: 'Configurações da coleção', failure: 'Não foi possível criar os arquivos.', refresh: 'Atualizar downloads',
     check: 'Verificar progresso', queued: 'Na fila', ready: 'Pronto', downloads: 'Downloads',
   },
   ar: {
+    prepare: 'تحضير التنزيل', poll: 'تحقق من التنزيل', timeout: 'انتهت مهلة المعالجة.',
+    retry: 'إعادة المحاولة', retrieve: 'تنزيل JSON',
     current: 'الإصدار الحالي', previous: 'آخر إصدار ناجح', manifest: 'بيان الملفات', checksums: 'قيم التحقق',
     settings: 'إعدادات المجموعة', failure: 'تعذر إنشاء الملفات.', refresh: 'تحديث التنزيلات',
     check: 'التحقق من حالة الإنشاء', queued: 'في الانتظار', ready: 'جاهز', downloads: 'التنزيلات',
   },
 };
 
+async function downloadPage(t, javaScriptEnabled) {
+  const browser = await chromium.launch({ args: ['--ignore-certificate-errors'] });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true, hasTouch: true });
+  page.setDefaultTimeout(5000);
+  await page.context().addCookies([{ name: '__Host-signpuddle', value: cookie.split('=')[1], url: origin, secure: true }]);
+  const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+  const focused = locator => locator.evaluate(node => node === document.activeElement);
+  const link = name => page.getByRole('link', { name, exact: true });
+  const button = name => page.getByRole('button', { name, exact: true });
+  return { page, fits, focused, link, button };
+}
+
 for (const javaScriptEnabled of [false, true]) {
+  test('localized private download receipt, failure and retry, JavaScript=' + javaScriptEnabled, async t => {
+    const { page, fits, focused, link, button } = await downloadPage(t, javaScriptEnabled);
+    if (javaScriptEnabled) await page.clock.install();
+    await seedPrivateExport();
+    await owner.query('UPDATE collection_grants SET level=1');
+    await owner.query('UPDATE collections SET name=$1 WHERE id=$2', ['Jardim'.repeat(30), cid]);
+    const status = page.getByRole('status');
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      await page.setViewportSize({ width, height });
+      for (const [locale, labels] of Object.entries(downloadLabels)) {
+        const url = origin + collection.replace('/en/', '/' + locale + '/');
+        await owner.query('UPDATE collections SET content_revision=content_revision+1 WHERE id=$1', [cid]);
+        assert.equal((await page.goto(url)).status(), 200);
+        const panel = page.getByRole('region', { name: labels.downloads });
+        assert.equal(await panel.getByRole('link').count(), 2);
+        await panel.getByRole('link', { name: 'JSON' }).press('Enter');
+        const prepare = button(labels.prepare);
+        await prepare.waitFor();
+        assert.ok(await focused(prepare));
+        assert.ok(await fits());
+        if (width === 390) await prepare.tap();
+        else await page.keyboard.press('Enter');
+        const refresh = link(labels.poll);
+        await refresh.waitFor();
+        assert.equal(await page.evaluate(() => document.dir), locale === 'ar' ? 'rtl' : 'ltr');
+        assert.ok((await status.innerText()).includes(labels.queued));
+        assert.ok(await focused(status));
+        await page.keyboard.press('Tab');
+        assert.ok(await focused(refresh));
+        assert.ok(await fits());
+        await interruptedDownload();
+        if (javaScriptEnabled && width === 390) await page.clock.fastForward(3500);
+        else await page.keyboard.press('Enter');
+        const alert = page.getByRole('alert');
+        assert.equal(await alert.innerText(), labels.timeout);
+        assert.ok(await focused(alert));
+        await page.keyboard.press('Tab');
+        assert.ok(await focused(button(labels.retry)));
+        await page.keyboard.press('Enter');
+        await refresh.waitFor();
+        assert.ok(await focused(status));
+        assert.equal(await work(), true);
+        if (javaScriptEnabled) await page.clock.fastForward(3500);
+        else await refresh.press('Enter');
+        const retrieve = link(labels.retrieve);
+        await retrieve.waitFor();
+        assert.ok((await status.innerText()).includes(labels.ready));
+        assert.ok(await focused(status));
+        assert.ok(await fits());
+        await page.keyboard.press('Tab');
+        assert.ok(await focused(retrieve));
+        const event = page.waitForEvent('download');
+        await page.keyboard.press('Enter');
+        assert.equal(JSON.parse(await readFile(await (await event).path())).entries.length, 201);
+        await link('Jardim'.repeat(30)).press('Enter');
+        await panel.waitFor();
+        await page.goBack();
+        await retrieve.waitFor();
+        assert.ok(await fits());
+      }
+    }
+  });
+
   test('localized downloads and failed build recovery, JavaScript=' + javaScriptEnabled, async t => {
-    const browser = await chromium.launch({ args: ['--ignore-certificate-errors'] });
-    t.after(() => browser.close());
-    const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true, hasTouch: true });
-    page.setDefaultTimeout(5000);
-    await page.context().addCookies([{ name: '__Host-signpuddle', value: cookie.split('=')[1], url: origin, secure: true }]);
+    const { page, fits, focused, link, button } = await downloadPage(t, javaScriptEnabled);
     await owner.query('UPDATE collection_grants SET level=4');
     await owner.query('UPDATE collections SET name=$1 WHERE id=$2', ['Jardim'.repeat(30), cid]);
     await owner.query("INSERT INTO alphabet_mappings VALUES($1,'é',1,$2)", [cid, eid]);
     await work();
-    const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
-    const focused = locator => locator.evaluate(node => node === document.activeElement);
-    const link = name => page.getByRole('link', { name, exact: true });
-    const button = name => page.getByRole('button', { name, exact: true });
     for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
       await page.setViewportSize({ width, height });
       for (const [locale, labels] of Object.entries(downloadLabels)) {

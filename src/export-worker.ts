@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { Pool } from 'pg';
 import { entries, type Format } from './export-data.js';
 import { verify, write } from './export-file.js';
+import { eligiblePrivateExport } from './private-export-jobs.js';
 import { expirePrivateExports } from './export-cleanup.js';
 import { publish } from './static-exports.js';
 export { reconcileExports, verifyPublication } from './static-exports.js';
@@ -21,30 +22,33 @@ type ExportContext = { pool: Pool; store: DiskMedia; root: string };
 async function prepare({ pool, root }: ExportContext, job: PrivateJob, signal: AbortSignal) {
   const dir = join(root, 'export-private');
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  const eligible = `expires_at>clock_timestamp() AND EXISTS (
-    SELECT FROM collection_access(exports.actor_id) a JOIN collections c USING(id)
-    WHERE c.id=exports.collection_id AND c.content_revision=exports.revision
-      AND c.policy_revision=exports.policy_revision AND c.public_level=0 AND a.level>=1)`;
   const args = [job.id, job.lease];
   const path = join(dir, job.lease);
   const info = await transaction(pool, async db => {
     await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    if (!(await db.query(`SELECT FROM exports WHERE ${queue.owned} AND ${eligible}`, args)).rowCount) return;
-    const info = await write(path, entries(db, job.collection_id, job.format), signal);
+    if (!(await db.query(`SELECT FROM exports WHERE ${queue.owned} AND ${eligiblePrivateExport}`, args)).rowCount) return;
+    const source = entries(db, job.collection_id, job.format, () => { job.progress++; });
+    const info = await write(path, source, signal);
     if (!await verify(path, info)) throw Error('Export verification failed');
     return info;
   }).catch(async error => {
     await rm(path, { force: true });
     throw error;
   });
-  const result = await pool.query(`UPDATE exports SET status='succeeded', manifest=$3,
-    private_file=lease, progress=1, lease=NULL, lease_until=NULL
-    WHERE ${queue.lockedOwner} AND ${eligible} AND $3::jsonb IS NOT NULL`, [...args, info]);
-  if (!result.rowCount) {
-    await rm(path, { force: true });
-    const discarded = await pool.query(`DELETE FROM exports WHERE ${queue.lockedOwner}`, args);
-    if (!discarded.rowCount) throw new LeaseLost();
-  }
+  const saved = await transaction(pool, async db => {
+    // Start the eligibility statement with a fresh snapshot after both lock waits.
+    await db.query('SELECT FROM collections WHERE id=$1 FOR SHARE', [job.collection_id]);
+    await db.query('SELECT FROM exports WHERE id=$1 FOR UPDATE', [job.id]);
+    if (info) {
+      const result = await db.query(`UPDATE exports SET status='succeeded', manifest=$3,
+        private_file=lease, progress=$4, lease=NULL, lease_until=NULL
+        WHERE ${queue.lockedOwner} AND ${eligiblePrivateExport}`, [...args, info, job.progress]);
+      if (result.rowCount) return true;
+    }
+    await db.query(`DELETE FROM exports WHERE ${queue.lockedOwner}`, args);
+    return false;
+  });
+  if (!saved) await rm(path, { force: true });
 }
 
 export function exportWorker(pool: Pool, root: string) {
