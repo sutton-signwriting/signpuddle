@@ -2645,3 +2645,275 @@ for (const javaScriptEnabled of [false, true]) {
     }
   });
 }
+
+const reassign = entry + '/reassign';
+
+async function assignmentFixture(level = 4) {
+  const subjects = [randomUUID(), randomUUID(), randomUUID()];
+  const previous = await signIn(subjects[0]);
+  const recipient = await signIn(subjects[1]);
+  const manager = await signIn(subjects[2]);
+  const { rows } = await owner.query('SELECT id,subject FROM principals');
+  const [first, second, third] = subjects.map(subject => rows.find(row => row.subject === subject).id);
+  const ids = { previous: first, recipient: second, manager: third };
+  await owner.query('UPDATE collections SET registered_level=1 WHERE legacy_sgn=42');
+  await owner.query('UPDATE entries SET owner_id=$1', [ids.previous]);
+  await owner.query(`INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
+    SELECT collection_id,$1,$2,$1,'manual' FROM entries`, [ids.manager, level]);
+  return { previous, recipient, manager, ids };
+}
+
+test('reassignment requires Manage and recent sign-in before showing the current Entry Owner', async () => {
+  const { previous, manager, ids } = await assignmentFixture();
+  assert.match(await readPage(entry, manager), /Reassign Entry/);
+  assert.doesNotMatch(await readPage(entry, previous), /Reassign Entry/);
+  const denied = await get(reassign, previous);
+  assert.equal(denied.status, 403);
+  assert.doesNotMatch(await denied.text(), new RegExp('Flower|' + ids.previous));
+  const prompt = await readPage(reassign, manager);
+  assert.doesNotMatch(prompt, new RegExp(ids.previous));
+  const { csrf } = await form(reassign, manager);
+  const step = await post(reassign, manager, { csrf, action: 'confirm' });
+  assert.equal(new URL(location(step)).searchParams.get('max_age'), '900');
+  assert.equal(location(await finish(step, manager)), reassign);
+  const page = await readPage(reassign, manager);
+  assert.match(page, /Flower/);
+  assert.match(page, /Jardim/);
+  assert.match(page, new RegExp(ids.previous));
+  assert.match(page, /recipient still needs.*Collection/);
+});
+
+async function reviewAssignment(manager, account, path = reassign) {
+  const { csrf } = await form(path, manager);
+  const response = await post(path, manager, { csrf, action: 'review', account });
+  assert.equal(response.status, 200);
+  const review = await response.text();
+  assert.match(review, new RegExp(account));
+  const token = /name="review" value="([^"]+)"/.exec(review)?.[1];
+  assert.ok(token);
+  return { csrf, action: 'reassign', review: token, account };
+}
+
+test('reassignment moves Mine and View-only editing while preserving credit, grants and the previous owner’s draft', async () => {
+  const { previous, recipient, manager, ids } = await assignmentFixture();
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=now()');
+  const mine = collection + '?list=mine';
+  assert.match(await readPage(mine, previous), /Flower/);
+  assert.equal((await post(edit, previous, {
+    ...await form(edit, previous), action: 'save', sign, text: 'Private draft',
+  })).status, 303);
+  const obsolete = await form(edit, previous);
+  const confirmation = await reviewAssignment(manager, ids.recipient);
+  assert.match(await readPage(mine, previous), /Flower/);
+  assert.doesNotMatch(await readPage(mine, recipient), /Flower/);
+  const response = await post(reassign, manager, confirmation);
+  assert.equal(response.status, 303);
+  assert.equal(location(response), entry);
+  assert.doesNotMatch(await readPage(mine, previous), /Flower/);
+  assert.match(await readPage(mine, recipient), /Flower/);
+  assert.doesNotMatch(await readPage(entry, previous), /Edit Entry/);
+  assert.match(await readPage(entry, recipient), /Edit Entry/);
+  assert.doesNotMatch(await readPage(edit, recipient), /Private draft/);
+  assert.equal((await post(edit, previous, { ...obsolete, action: 'publish', sign, text: 'Obsolete' })).status, 403);
+  assert.deepEqual((await owner.query("SELECT owner_id,payload->>'text' AS text FROM drafts")).rows,
+    [{ owner_id: ids.previous, text: 'Private draft' }]);
+  assert.deepEqual((await owner.query('SELECT owner_id,revision,original_credit,attribution,text FROM entries')).rows,
+    [{ owner_id: ids.recipient, revision: 1, original_credit: 'Demo author', attribution: 'Demo author', text: 'A sample passage' }]);
+  assert.deepEqual((await owner.query('SELECT principal_id,level FROM collection_grants')).rows,
+    [{ principal_id: ids.manager, level: 4 }]);
+  const entry_id = entry.split('/').at(-1);
+  assert.deepEqual((await owner.query('SELECT actor_id,collection_id,action,revision,old_policy,new_policy FROM audit_events')).rows,
+    [{ actor_id: ids.manager, collection_id: collection.split('/').at(-1), action: 'entry-reassign', revision: 1,
+      old_policy: { entry_id, owner_id: ids.previous }, new_policy: { entry_id, owner_id: ids.recipient } }]);
+});
+
+test('reassignment binds the recipient, Entry, policy, owner and revision to one explicit manager review', async () => {
+  const { manager, ids } = await assignmentFixture(5);
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=now()');
+  const { rows: [foreign] } = await owner.query(`INSERT INTO principals(issuer,subject)
+    SELECT $1,subject FROM principals WHERE id=$2 RETURNING id`, [alternate.issuer, ids.recipient]);
+  const { rows: [other] } = await owner.query(`INSERT INTO entries(collection_id,sign,owner_id)
+    SELECT collection_id,sign,owner_id FROM entries RETURNING id`);
+  const { csrf } = await form(reassign, manager);
+  for (const account of [ids.previous, foreign.id, randomUUID(), 'Demo author']) {
+    const invalid = await post(reassign, manager, { csrf, account, action: 'review' });
+    assert.equal(invalid.status, 422);
+    assert.doesNotMatch(await invalid.text(), /Confirm reassignment/);
+  }
+  const confirmation = await reviewAssignment(manager, ids.recipient);
+  assert.equal((await post(reassign, manager, { ...confirmation, review: '' })).status, 422);
+  assert.equal((await post(reassign, manager, { ...confirmation, csrf: '' })).status, 403);
+  assert.equal((await post(reassign, manager, confirmation, alternate.issuer)).status, 403);
+  assert.equal((await post(reassign, manager, { ...confirmation, account: ids.manager })).status, 409);
+  assert.equal((await post(collection + '/entries/' + other.id + '/reassign', manager, confirmation)).status, 409);
+  for (const change of [
+    'UPDATE collections SET policy_revision=policy_revision+1',
+    'UPDATE entries SET revision=revision+1',
+    'UPDATE entries SET owner_id=NULL',
+  ]) {
+    const review = await reviewAssignment(manager, ids.recipient);
+    await owner.query(change);
+    assert.equal((await post(reassign, manager, review)).status, 409);
+  }
+  await owner.query('UPDATE entries SET owner_id=$1', [ids.previous]);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+  const approved = await reviewAssignment(manager, ids.recipient);
+  await owner.query("ALTER TABLE audit_events ADD CONSTRAINT fail_assignment CHECK (action <> 'entry-reassign')");
+  try {
+    assert.equal((await post(reassign, manager, approved)).status, 503);
+  } finally {
+    await owner.query('ALTER TABLE audit_events DROP CONSTRAINT fail_assignment');
+  }
+  assert.equal((await owner.query('SELECT FROM entries WHERE owner_id=$1', [ids.previous])).rowCount, 2);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+  assert.equal((await post(reassign, manager, approved)).status, 303);
+  assert.equal((await post(reassign, manager, approved)).status, 409);
+  assert.equal((await post(reassign, manager, await reviewAssignment(manager, ids.previous))).status, 303);
+  assert.equal((await post(reassign, manager, approved)).status, 409);
+  assert.equal((await owner.query('SELECT FROM entries WHERE owner_id=$1', [ids.previous])).rowCount, 2);
+  assert.equal((await owner.query("SELECT FROM audit_events WHERE action='entry-reassign'")).rowCount, 2);
+});
+
+test('reassignment rechecks Site Grants and Manage after review and keeps hidden targets private', async () => {
+  const { recipient, manager, ids } = await assignmentFixture();
+  await owner.query(`UPDATE partner_sessions SET recent_auth_time=now();
+    UPDATE collections SET require_site_grant=true, public_level=0,registered_level=0 WHERE legacy_sgn=42`);
+  const manage = { ...appointment, role: 'manage' };
+  provider.response.profile.site_grants = [manage];
+  const confirmation = await reviewAssignment(manager, ids.recipient);
+  for (const grants of [[], [appointment], [{ ...manage, region: 'BR-RJ' }]]) {
+    provider.response.profile.site_grants = grants;
+    const response = await post(reassign, manager, confirmation);
+    assert.equal(response.status, 403);
+    assert.doesNotMatch(await response.text(), new RegExp('Flower|' + ids.previous + '|' + ids.recipient));
+  }
+  provider.response.profile.site_grants = [manage];
+  await owner.query('BEGIN; SELECT FROM collections FOR UPDATE');
+  const pending = post(reassign, manager, confirmation);
+  try {
+    await waitForBlockedWriter();
+    await owner.query('UPDATE collection_grants SET level=1; COMMIT');
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+  assert.equal((await pending).status, 403);
+  await owner.query('DELETE FROM collection_grants');
+  const hidden = await post(reassign, manager, confirmation);
+  assert.equal(hidden.status, 404);
+  assert.doesNotMatch(await hidden.text(), new RegExp('Flower|' + ids.previous + '|' + ids.recipient));
+  assert.deepEqual((await owner.query('SELECT owner_id FROM entries')).rows, [{ owner_id: ids.previous }]);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+  await owner.query(`INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
+    SELECT collection_id,$1,4,$1,'manual' FROM entries`, [ids.manager]);
+  const restored = await reviewAssignment(manager, ids.recipient);
+  assert.equal((await post(reassign, manager, restored)).status, 303);
+  for (const path of [entry, edit, collection + '?list=mine']) {
+    const response = await get(path, recipient);
+    assert.equal(response.status, 404);
+    assert.doesNotMatch(await response.text(), /Flower/);
+  }
+});
+
+test('reassignment rejects a newer publication committed while confirmation waits on the Entry', async () => {
+  const { manager, ids } = await assignmentFixture();
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=now()');
+  const confirmation = await reviewAssignment(manager, ids.recipient);
+  await owner.query('BEGIN; UPDATE entries SET revision=revision+1');
+  const pending = post(reassign, manager, confirmation);
+  try {
+    await waitForBlockedWriter();
+    await owner.query('COMMIT');
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+  const rejected = await pending;
+  assert.equal(rejected.status, 409);
+  assert.match(await rejected.text(), /Review the Entry and recipient again/);
+  assert.deepEqual((await owner.query('SELECT owner_id,revision FROM entries')).rows, [{ owner_id: ids.previous, revision: 2 }]);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+});
+
+for (const javaScriptEnabled of [false, true]) {
+  test('localized reassignment review, cancellation and confirmation with JavaScript ' + javaScriptEnabled, async t => {
+    const page = await browserPage(t, javaScriptEnabled, { width: 390, height: 844 });
+    await owner.query(`INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
+      SELECT collection_id,id,4,id,'manual' FROM principals CROSS JOIN (SELECT collection_id FROM entries) e`);
+    const { rows: accounts } = await owner.query(`INSERT INTO principals(issuer,subject)
+      VALUES ($1,$2),($1,$3) RETURNING id`, [provider.issuer, randomUUID(), randomUUID()]);
+    await owner.query('UPDATE terms SET term=$1 WHERE ordinal=1', ['Magnolia'.repeat(20)]);
+    let current = accounts[0].id;
+    await owner.query('UPDATE entries SET owner_id=$1', [current]);
+    await page.goto(origin + reassign);
+    await page.getByRole('button', { name: 'Confirm recent sign-in' }).click();
+    await page.waitForURL(origin + reassign);
+    const link = name => page.getByRole('link', { name, exact: true });
+    const button = name => page.getByRole('button', { name, exact: true });
+    const fits = async () => assert.ok(await page.evaluate(async () => {
+      await document.fonts.ready;
+      return document.documentElement.scrollWidth <= innerWidth;
+    }));
+    let transfers = 0;
+    for (const [locale, open, review, confirm, cancel, invalid] of [
+      ['en', 'Reassign Entry', 'Review reassignment', 'Confirm reassignment', 'Cancel', 'Enter a different, existing account ID.'],
+      ['pt-BR', 'Reatribuir entrada', 'Revisar reatribuição', 'Confirmar reatribuição', 'Cancelar', 'Informe o ID de outra conta existente.'],
+      ['ar', 'نقل ملكية المدخل', 'مراجعة نقل الملكية', 'تأكيد نقل الملكية', 'إلغاء', 'أدخل معرّف حساب آخر موجود.'],
+    ]) {
+      const url = origin + entry.replace('/en/', '/' + locale + '/');
+      for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+        await page.setViewportSize({ width, height });
+        await page.goto(url);
+        await link(open).press('Enter');
+        await page.goBack();
+        assert.equal(page.url(), url);
+        await link(open).tap();
+        await page.waitForURL(url + '/reassign');
+        assert.equal(await page.evaluate(() => document.dir), locale === 'ar' ? 'rtl' : 'ltr');
+        const input = page.getByRole('textbox');
+        await input.fill('unknown');
+        await button(review).press('Enter');
+        assert.equal(await page.getByRole('alert').innerText(), invalid);
+        assert.equal(await input.inputValue(), 'unknown');
+        await input.and(page.locator(':focus')).waitFor();
+        await fits();
+        const next = accounts.find(a => a.id !== current).id;
+        await input.fill(next);
+        await button(review).tap();
+        await page.getByRole('heading', { name: review }).and(page.locator(':focus')).waitFor();
+        for (const id of [current, next]) assert.ok(await page.getByText(id, { exact: true }).isVisible());
+        await fits();
+        await link(cancel).press('Enter');
+        assert.equal(page.url(), url);
+        assert.equal((await owner.query('SELECT owner_id FROM entries')).rows[0].owner_id, current);
+        assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, transfers);
+        await link(open).press('Enter');
+        await input.fill(next);
+        await button(review).press('Enter');
+        await button(confirm).press('Enter');
+        await page.waitForURL(url);
+        current = next;
+        assert.equal((await owner.query('SELECT owner_id FROM entries')).rows[0].owner_id, current);
+        assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, ++transfers);
+      }
+    }
+  });
+}
+
+test('reassignment requires fresh sign-in again if recent authentication expires behind an Entry lock', async t => {
+  const { manager, ids } = await assignmentFixture();
+  await owner.query("UPDATE partner_sessions SET recent_auth_time=now()-interval '14 minutes'");
+  const confirmation = await reviewAssignment(manager, ids.recipient);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  await owner.query('BEGIN; SELECT FROM entries FOR UPDATE');
+  const pending = post(reassign, manager, confirmation);
+  try {
+    await waitForBlockedWriter();
+    t.mock.timers.tick(65_000);
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+  const challenge = await pending;
+  assert.equal(challenge.status, 303);
+  assert.equal(new URL(location(challenge)).searchParams.get('max_age'), '900');
+  assert.deepEqual((await owner.query('SELECT owner_id FROM entries')).rows, [{ owner_id: ids.previous }]);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+});

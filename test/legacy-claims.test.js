@@ -864,3 +864,57 @@ for (const javaScriptEnabled of [false, true]) {
       FROM entries WHERE id=$1`, [work.id])).rows, [{ revision: 10, edited: true, original_credit: 'Imaginary author' }]);
   });
 }
+
+test('reviewed historical reassignment survives import replay and a later claim, but a claim first invalidates review', async t => {
+  const { run, source } = await legacySnapshot(t, importer, 18, 19);
+  const add = ownerExport(source);
+  add(18, 'Old name', 'spml-usr');
+  add(18, 'Alias');
+  add(19, 'Early');
+  await run('--apply');
+  const { provider, origin, cookie, request } = await signedInContributor(t);
+  const { rows: [recipient] } = await owner.query(`INSERT INTO principals(issuer,subject)
+    VALUES ($1,$2) RETURNING id`, [provider.issuer, secondId]);
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=clock_timestamp()');
+  await owner.query(`INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
+    SELECT c.id,p.id,4,p.id,'manual' FROM collections c,principals p WHERE p.issuer=$1 AND p.subject=$2`,
+  [provider.issuer, sub]);
+  const { rows: entries } = await owner.query(`SELECT e.id,collection_id FROM entries e
+    JOIN collections c ON c.id=e.collection_id ORDER BY legacy_sgn`);
+  const post = (url, body) => fetch(url, { headers: { cookie, origin }, method: 'POST',
+    redirect: 'manual', body: new URLSearchParams(body) });
+  async function review({ id, collection_id }, name) {
+    const path = origin + '/en/collections/' + collection_id + '/entries/' + id + '/reassign';
+    const page = await request(path, cookie);
+    assert.equal(page.status, 200);
+    const text = await page.text();
+    assert.match(text, name);
+    const csrf = /name="csrf" value="([^"]+)"/.exec(text)[1];
+    const fields = { csrf, account: recipient.id };
+    const result = await post(path, { ...fields, action: 'review' });
+    assert.equal(result.status, 200);
+    const html = await result.text();
+    assert.match(html, name);
+    const token = /name="review" value="([^"]+)"/.exec(html)[1];
+    return () => post(path, { ...fields, action: 'reassign', review: token });
+  }
+  const confirm = await review(entries[0], /Old name/);
+  const stale = await review(entries[1], /Early/);
+  assert.equal((await confirm()).status, 303);
+  assert.equal((await run('--resume')).owners.transferred, 1);
+  const deliver = (legacy_username, claim_id) => live.deliver(live.sign({ sub, legacy_username, claim_id }));
+  assert.equal(await deliver('Alias', claimId), 204);
+  assert.equal(await deliver('Early', secondId), 204);
+  assert.equal((await stale()).status, 409);
+  assert.deepEqual((await owner.query(`SELECT p.subject,e.original_credit,e.revision FROM entries e
+    JOIN collections c ON c.id=e.collection_id JOIN principals p ON p.id=e.owner_id ORDER BY legacy_sgn`)).rows, [
+    { subject: secondId, original_credit: 'Imaginary author', revision: 1 },
+    { subject: sub, original_credit: 'Imaginary author', revision: 1 },
+  ]);
+  assert.deepEqual((await owner.query(`SELECT old_policy,new_policy FROM audit_events WHERE action='entry-reassign'`)).rows,
+    [{ old_policy: { entry_id: entries[0].id, owner_id: null, historical: ['Alias', 'Old name'] },
+      new_policy: { entry_id: entries[0].id, owner_id: recipient.id } }]);
+  assert.deepEqual((await owner.query('SELECT entry_id FROM legacy_entry_transfers')).rows, [{ entry_id: entries[1].id }]);
+  assert.deepEqual((await owner.query('SELECT username FROM claim_bindings ORDER BY username')).rows,
+    [{ username: 'Alias' }, { username: 'Early' }]);
+});

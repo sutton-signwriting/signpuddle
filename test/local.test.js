@@ -755,3 +755,31 @@ test('a local reader returns to the selected Saved Entry without moving visit bo
   await page.goto(root + '?list=saved');
   assert.ok(await page.getByRole('button', { name: 'Remove from this visit' }).isVisible());
 });
+
+test('local reassignment checks the recipient is still enabled at confirmation', async () => {
+  const { id, cookie, csrf } = await operator('Local manager');
+  const first = await operator('Former recipient');
+  const second = await operator('Next recipient');
+  const created = await post('/en/collections/new', cookie, {
+    csrf, name: 'Offline', language: 'ASL', country: 'US',
+    kind: 'dictionary', icon: '📘', public_level: '1', registered_level: '1',
+  });
+  const root = created.headers.get('location');
+  const { rows: [entry] } = await owner.query(`INSERT INTO entries(collection_id,owner_id,sign)
+    VALUES ($1,$2,'L520x520S10000490x490') RETURNING id`, [root.split('/').at(-1), id]);
+  const path = root + '/entries/' + entry.id + '/reassign';
+  const review = async account => {
+    const response = await post(path, cookie, { csrf, account, action: 'review' });
+    assert.equal(response.status, 200);
+    return { csrf, account, action: 'reassign', review: /name="review" value="([^"]+)"/.exec(await response.text())[1] };
+  };
+  const stale = await review(first.id);
+  assert.equal(cli(['disable', 'Former recipient']), 0);
+  assert.equal((await post(path, cookie, stale)).status, 409);
+  const assignments = async () => (await owner.query(`SELECT new_policy->>'owner_id' AS recipient FROM audit_events
+    WHERE action='entry-reassign' AND new_policy->>'entry_id'=$1`, [entry.id])).rows;
+  assert.deepEqual(await assignments(), []);
+  assert.equal((await post(path, cookie, await review(second.id))).status, 303);
+  assert.deepEqual(await assignments(), [{ recipient: second.id }]);
+  assert.equal((await get(root + '/entries/' + entry.id + '/edit', second.cookie)).status, 200);
+});

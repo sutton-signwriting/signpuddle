@@ -406,7 +406,7 @@ no account sync, legacy claim binding or Activity Telemetry.
 
 ## Writing Entries
 
-For either authentication mode migrate through 030 and grant the web role
+For either authentication mode migrate through 032 and grant the web role
 these additional permissions. Anonymous-only installations still need just
 the public views listed above.
 
@@ -415,6 +415,8 @@ GRANT SELECT ON iswa_symbols, case_folds TO signpuddle;
 GRANT SELECT, INSERT (sign, signtext, text, source, detail, attribution, topic, created_by, updated_by, collection_id, owner_id),
   UPDATE (sign, signtext, text, source, detail, attribution, topic,
   updated_by, updated_at, revision, deleted_at) ON entries TO signpuddle;
+GRANT SELECT, UPDATE (owner_id) ON assignable_entries TO signpuddle;
+GRANT SELECT ON unassigned_entry_references TO signpuddle;
 GRANT INSERT ON entry_revisions TO signpuddle;
 GRANT SELECT, INSERT, DELETE ON terms TO signpuddle;
 GRANT SELECT, INSERT, UPDATE, DELETE ON drafts, draft_recoveries TO signpuddle;
@@ -432,6 +434,14 @@ Use **Mine** to find Entries you currently own in a Collection or search.
 With View you can choose **Edit Entry** on your own work. Editing other
 Entries still requires Edit. Ownership gives no extra access to private
 Collections, attachments or deletion.
+
+With Manage, open **Reassign Entry**, confirm recent sign-in and enter
+the recipient’s **Account** ID from **My session**. Use an account from
+the same issuer. Review the current owner, Entry and recipient, then
+confirm or cancel. Reassignment changes **Mine** and owner editing.
+Credit, drafts and grants stay with their original accounts. The recipient
+still needs View. The audit records the transfer separately from published
+revisions.
 
 Migration 029 sets ownership on older Entries only when the creator matches
 the interactive creation audit for that Entry and Collection. An import

@@ -175,6 +175,7 @@ export function protectedPages(locale: Locale) {
     imports: (cid: string, job?: string) => collection(cid) + '/imports' + (job ? '/' + job : ''),
     newEntry: (cid: string) => newEntryForm(collection(cid)),
     edit: (cid: string, eid: string) => entry(cid, eid) + '/edit',
+    reassign: (cid: string, eid: string) => entry(cid, eid) + '/reassign',
     delete: (cid: string, eid: string) => entry(cid, eid) + '/delete',
     media(cid: string, eid: string) {
       const upload = entry(cid, eid) + '/media';
@@ -201,6 +202,7 @@ function protectedReturn(locale: Locale, path: string, intent: Intent) {
   if (path === pages.admin(cid) || path === pages.recover(cid)) return intent !== 'sign-in';
   if (path === pages.newEntry(cid) || path === pages.imports(cid)) return intent !== 'step-up';
   if (!isUuid(id)) return false;
+  if (path === pages.reassign(cid, id)) return true;
   if (path === pages.edit(cid, id)) return intent !== 'step-up';
   return (intent !== 'sign-in' && path === pages.entry(cid, id)) || path === pages.delete(cid, id) || path === pages.imports(cid, id);
 }

@@ -1,0 +1,45 @@
+{% extends "layout.njk" %}
+{% block title %}{{ t.reassignEntry }}{% endblock %}
+{% block content %}
+<h1{% if review %} tabindex="-1" autofocus{% endif %}>{{ t.reviewAssignment if review else t.reassignEntry }}</h1>
+<article>
+  {% if entry %}
+  <h2><bdi>{{ item.name }}</bdi> · {{ t.entry }} #{{ entry.entry_reference }}</h2>
+  <p><bdi>{{ entry.terms | join(" · ") }}</bdi></p>
+  <p dir="ltr">{{ entry.sign or entry.signtext }}</p>
+  <p>{{ t.revision }} {{ entry.revision }}</p>
+  <dl>
+    <dt>{{ t.currentOwner }}</dt>
+    {% if entry.historical.length %}
+    {% for name in entry.historical %}<dd>{{ t.historicalOwner }} · <bdi>{{ name }}</bdi></dd>{% endfor %}
+    {% else %}
+    <dd><bdi>{{ entry.owner_id or t["none"] }}</bdi></dd>
+    {% endif %}
+    {% if review %}
+    <dt>{{ t.recipient }}</dt>
+    <dd><bdi>{{ account }}</bdi></dd>
+    {% endif %}
+  </dl>
+  <p>{{ t.ownershipHelp }}</p>
+  {% endif %}
+  <form method="post" action="{{ path }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if not entry %}
+    <button name="action" value="confirm">{{ t.confirm }}</button>
+    {% elif review %}
+    <input type="hidden" name="account" value="{{ account }}">
+    <input type="hidden" name="review" value="{{ review }}">
+    <button name="action" value="reassign">{{ t.confirmAssignment }}</button>
+    {% else %}
+    <p class="full" id="help">{{ t.accountHelp }}</p>
+    {% if invalid %}<p class="full" role="alert" id="error">{{ t.invalidRecipient }}</p>{% endif %}
+    <label class="full">{{ t.recipient }}
+      <input name="account" dir="ltr" required value="{{ account or '' }}" autofocus
+        aria-describedby="help{% if invalid %} error{% endif %}"{% if invalid %} aria-invalid="true"{% endif %}>
+    </label>
+    <button name="action" value="review">{{ t.reviewAssignment }}</button>
+    {% endif %}
+    <a href="{{ cancel }}">{{ t.cancel }}</a>
+  </form>
+</article>
+{% endblock %}

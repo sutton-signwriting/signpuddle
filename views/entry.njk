@@ -38,7 +38,9 @@
         {% if signInToSave %}<a{% if loginFocus == "save" %} autofocus{% endif %} href="{{ signInToSave }}">{{ t.signInToSave }}</a>{% endif %}
         <a rel="bookmark" href="{{ destination }}">{{ t.share }}</a>
         {% if entry.can_edit %}<a href="{{ links.edit(cid, entry.id) }}">{{ t.editEntry }}</a>{% endif %}
-        {% if entry.level >= levels.manage %}<a href="{{ links.delete(cid, entry.id) }}">{{ t.deleteEntry }}</a>{% endif %}
+        {% if entry.level >= levels.manage %}
+        <a href="{{ links.reassign(cid, entry.id) }}">{{ t.reassignEntry }}</a>
+        <a href="{{ links.delete(cid, entry.id) }}">{{ t.deleteEntry }}</a>{% endif %}
       </nav>
       {{ bookmarkButton(entry) }}
       <dl>

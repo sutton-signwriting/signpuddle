@@ -4,6 +4,7 @@ import { Router, urlencoded } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import nunjucks from 'nunjucks';
 import type { Pool } from 'pg';
+import { reassignment } from './reassignment.js';
 import { AdminError, type Withdraw } from './administration.js';
 import type { Challenge } from './auth.js';
 import { languages, locales, timestampFor, uiContext } from './catalogs/v1/index.js';
@@ -45,7 +46,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
     },
   });
   const root = '/:locale/collections/:cid/entries';
-  routes.all(['/:locale/drafts', root + '/new', root + '/:eid/edit', root + '/:eid/delete'], (req, res, next) => {
+  routes.all(['/:locale/drafts', root + '/new', root + '/:eid/edit', root + '/:eid/delete', root + '/:eid/reassign'], (req, res, next) => {
     const locale = locales.find(tag => tag === req.params.locale);
     if (!locale || !['GET', 'HEAD', 'POST'].includes(req.method)) return next('route');
     res.locals.locale = locale;
@@ -59,22 +60,24 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
     const { links, t } = context;
     const cid = req.params.cid as string | undefined;
     const eid = (req.params.eid as string | undefined) ?? null;
+    const assigning = req.path.endsWith('/reassign');
     const deleting = req.path.endsWith('/delete');
     const path = !cid ? links.drafts : !eid ? links.newEntry(cid)
-      : deleting ? links.delete(cid, eid) : links.edit(cid, eid);
+      : assigning ? links.reassign(cid, eid) : deleting ? links.delete(cid, eid) : links.edit(cid, eid);
     const post = req.method === 'POST';
     const csrf = sessions.csrfToken(req);
     let held = false;
     let comparison: 'compare' | 'reconcile' | undefined;
     const fail = (status: number) => {
       const messages: Record<number, string> = {
-        401: t.writerLogin, 403: t.forbidden, 404: t.missing, 409: t.draftConflict,
-        413: t.formTooLarge, 422: comparison ? t.chooseFields : t.invalidEntry,
+        401: t.writerLogin, 403: t.forbidden, 404: t.missing, 409: assigning ? t.assignmentConflict : t.draftConflict,
+        413: t.formTooLarge, 422: assigning ? t.invalidRecipient : comparison ? t.chooseFields : t.invalidEntry,
       };
       res.status(status).send(templates.render('error.njk', {
         ...context, message: messages[status] ?? t.unavailable, signIn: status === 401 && signInLink(path),
         comparisonRetry: comparison && [422, 503].includes(status) && comparisonRetry(req.body),
-        held, retry: !deleting && (status === 409 || (held && [403, 503].includes(status)) ||
+        recovery: assigning && [409, 422, 503].includes(status) && path, recoveryLabel: t.reassignEntry,
+        held, retry: !assigning && !deleting && (status === 409 || (held && [403, 503].includes(status)) ||
           (comparison && [422, 503].includes(status))) && path,
       }));
     };
@@ -92,7 +95,11 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         const body = req.body;
         if (!body || Object.values(body).some(value => typeof value !== 'string') ||
             !body.csrf) return fail(403);
-        if (deleting) {
+        if (assigning) {
+          if (body.csrf !== csrf) return fail(403);
+          if (!['confirm', 'review', 'reassign'].includes(body.action) ||
+              (body.action === 'reassign' && !body.review)) return fail(422);
+        } else if (deleting) {
           if (body.csrf !== csrf) return fail(403);
           if (body.action !== 'confirm' && (body.action !== 'delete' || body.confirm !== 'yes' ||
               !/^[1-9]\d{0,9}$/.test(body.revision))) return fail(422);
@@ -147,6 +154,13 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
       const target = { owner, cid, eid };
       const collection = links.collection(cid);
       const cancel = eid ? links.entry(cid, eid) : collection;
+      if (assigning && eid) {
+        const result = await reassignment(db, sessions, actor, { owner, cid, eid }, req.body);
+        if ('changed' in result) return res.redirect(303, cancel);
+        return res.status('invalid' in result && result.invalid ? 422 : 200).send(templates.render('reassign.njk', {
+          ...context, ...result, path, csrf, cancel, switches,
+        }));
+      }
       if (deleting) {
         const { item, prepared: { entry } } = await preflightCollection(sessions, actor, target, 'manage', prepareTarget);
         if (!post) {
