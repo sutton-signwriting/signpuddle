@@ -154,6 +154,8 @@ test('server rejects malformed controls, unsafe colors and excessive work', asyn
 });
 
 async function pdfPageCount(page) {
+  await page.waitForLoadState('load');
+  await page.getByRole('img').evaluateAll(images => Promise.all(images.map(image => image.decode())));
   const pdf = await page.pdf({ format: 'A4' });
   return pdf.toString('latin1').match(/\/Type \/Page\b/g)?.length;
 }
@@ -180,6 +182,7 @@ test('Collection and Entry tools print in Chromium with and without JavaScript',
     await page.locator('[name=height]').fill('64');
     await page.locator('[name=width]').fill('400');
     await page.getByRole('button', { name: 'Preview' }).click();
+    await page.getByRole('img').nth(1).waitFor();
     assert.equal(await pdfPageCount(page), 2);
     await page.locator('button[value=print]').click();
     assert.equal(page.url(), columns);
