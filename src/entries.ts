@@ -1,4 +1,4 @@
-import { asSwu, canonical } from './signwriting.js';
+import { asSwu, canonical, isEncoding, type Field } from './signwriting.js';
 import type { Pool } from 'pg';
 import { entryScope, isUuid, orderedTerms } from './collections.js';
 
@@ -31,9 +31,9 @@ export async function findEntry(db: Pool, cid: string, eid: string, actor?: stri
 
 export function preview(body: Record<string, unknown> = {}) {
   const { value, encoding } = body;
-  const field: 'sign' | 'signtext' = body.field === 'signtext' ? 'signtext' : 'sign';
+  const field: Field = body.field === 'signtext' ? 'signtext' : 'sign';
   const form = { field, value: typeof value === 'string' ? value : '', encoding };
-  if (body.field !== field || (encoding !== 'FSW' && encoding !== 'SWU')) return { ...form, invalid: true as const };
+  if (body.field !== field || !isEncoding(encoding)) return { ...form, invalid: true as const };
   try {
     const fsw = canonical(field, form.value, encoding);
     return { ...form, fsw, invalid: false as const };
@@ -43,7 +43,7 @@ export function preview(body: Record<string, unknown> = {}) {
 }
 
 export function notation(entry: Entry, body?: Record<string, unknown>) {
-  function draft(field: 'sign' | 'signtext') {
+  function draft(field: Field) {
     const value = body?.[field];
     return {
       value: typeof value === 'string' ? value : entry[field],
@@ -57,7 +57,7 @@ export function notation(entry: Entry, body?: Record<string, unknown>) {
   if ((field !== 'sign' && field !== 'signtext') || !entry[field]) return { drafts, result: { invalid: true as const } };
   const { encoding, output } = drafts[field];
   const result = preview({ field, encoding, value: body[field] });
-  if (result.invalid || (output !== 'FSW' && output !== 'SWU')) {
+  if (result.invalid || !isEncoding(output)) {
     return { drafts, result: { field, invalid: true as const } };
   }
   return { drafts, result: { ...result, text: output === 'SWU' ? asSwu(result.fsw) : result.fsw } };

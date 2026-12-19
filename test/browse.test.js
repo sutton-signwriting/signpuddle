@@ -341,7 +341,7 @@ test('term keys trim whitespace, normalize NFC and apply full Unicode case foldi
 test('oversized previews and missing images return localized errors', async () => {
   const path = origin + entry.replace('/en/', '/pt-BR/');
   const response = await fetch(path + '/preview', {
-    method: 'POST', body: new URLSearchParams({ value: 'x'.repeat(33000) }),
+    method: 'POST', body: new URLSearchParams({ sign: 'x'.repeat(82000) }),
   });
   assert.equal(response.status, 413);
   assert.match(await response.text(), /muito grande/);

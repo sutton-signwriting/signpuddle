@@ -20,8 +20,12 @@ function invalid(): never {
   throw new RangeError('Invalid SignWriting');
 }
 
+export function isEncoding(value: unknown) {
+  return value === 'FSW' || value === 'SWU';
+}
+
 export function canonical(field: Field, input: string, encoding = 'FSW') {
-  if (!input || input.length > 4096 || !['FSW', 'SWU'].includes(encoding)) invalid();
+  if (!input || input.length > 4096 || !isEncoding(encoding)) invalid();
   const value = encoding === 'SWU' ? convert.swu2fsw(input) : input;
   if (encoding === 'SWU' && asSwu(value) !== input) invalid();
   const parts = value.split(' ');

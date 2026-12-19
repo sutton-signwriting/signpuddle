@@ -391,8 +391,11 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       res.json({ fsw: result.fsw });
     });
   });
+  // Two 4096-unit drafts can each need nine URL-encoded bytes per UTF-16 unit.
+  const parseNotation = urlencoded({ extended: false, limit: '80kb' });
   const parsePreview: RequestHandler = (req, res, next) => {
-    parse(req, res, error => {
+    const parseForm = req.params.eid ? parseNotation : parse;
+    parseForm(req, res, error => {
       if (error?.status !== 413) return next(error);
       res.locals.tooLarge = true;
       next();

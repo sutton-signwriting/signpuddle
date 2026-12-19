@@ -127,3 +127,56 @@ test('Notation copies exactly the displayed text or selects it for manual copy',
   }
   assert.deepEqual(await read(), before);
 });
+
+test('a full inactive draft survives correction of the other field', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
+  page.setDefaultTimeout(3000);
+  await page.goto(origin + entry);
+  const inactive = '字'.repeat(4096);
+  await page.locator('[name=signtext]').fill(inactive);
+  const submit = page.getByRole('button', { name: 'Preview', exact: true }).first();
+  await page.locator('[name=sign]').fill(sign + 'junk');
+  await submit.click();
+  assert.equal(await page.getByRole('alert').innerText(), 'Invalid SignWriting for this field or encoding.');
+  await page.locator('[name=sign]').fill(sign);
+  await submit.click();
+  assert.equal(await page.locator('textarea[readonly]').inputValue(), sign);
+  assert.equal(await page.locator('[name=signtext]').inputValue(), inactive);
+});
+
+test('Entry editors read their own encoding and accept FSW into only the invoking field', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  page.setDefaultTimeout(5000);
+  await page.goto(origin + entry);
+  const button = name => page.getByRole('button', { name, exact: true }).click();
+  const current = page.locator('[name=sign]');
+  const text = page.locator('[name=signtext]');
+  const swu = '𝠀񀀒𝠂𝤚𝤚񀀁𝣼𝣼';
+  await current.fill(swu);
+  await page.locator('[name=signEncoding]').selectOption('SWU');
+  await button('SignText');
+  await button('Use current sign');
+  await page.getByRole('dialog').getByRole('listitem').nth(3).waitFor();
+  await button('Accept');
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  assert.equal(await text.inputValue(), passage + ' ' + sign);
+  assert.equal(await current.inputValue(), swu);
+  await text.fill(unicode);
+  await page.locator('[name=signtextEncoding]').selectOption('SWU');
+  await button('SignMaker');
+  await button('Accept');
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  assert.equal(await current.inputValue(), sign);
+  assert.equal(await page.locator('[name=signEncoding]').inputValue(), 'FSW');
+  assert.equal(await text.inputValue(), unicode);
+  assert.equal(await page.locator('[name=signtextEncoding]').inputValue(), 'SWU');
+  await button('SignText');
+  await button('Accept');
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  assert.equal(await text.inputValue(), passage);
+  assert.equal(await page.locator('[name=signtextEncoding]').inputValue(), 'FSW');
+});
