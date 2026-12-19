@@ -96,6 +96,7 @@ export default {
   missingWriting: 'Enter a sign or passage before publishing.',
   entryHelp: 'Enter a sign or passage in FSW and up to 100 terms of 256 characters each.',
   invalidEntry: 'Invalid Entry. Check the SignWriting and term limits.',
+  compareDrafts: 'Compare drafts', draftRevision: 'Draft revision',
   emptyDrafts: 'You have no drafts available.',
   reviewEntry: 'Review the current Entry before choosing a version. The Entry changed while you were writing.',
   currentEntry: 'Current Entry', reconcile: 'Save draft against the current Entry',

@@ -136,9 +136,9 @@ async function finish(response, previous = '') {
   const cookie = response.headers.get('set-cookie').split(';')[0] + '; ' + previous;
   return fetch(location(redirect), { headers: { cookie }, redirect: 'manual' });
 }
-async function signIn(sub = randomUUID()) {
-  provider.response.claims = { sub };
-  provider.response.profile = { sub, site_grants: [] };
+async function signIn(sub = randomUUID(), issuer = provider) {
+  issuer.response.claims = { sub };
+  issuer.response.profile = { sub, site_grants: [] };
   const done = await finish(await get('/auth/sign-in'));
   assert.equal(done.status, 303);
   return done.headers.getSetCookie().find(item => item.startsWith('__Host-signpuddle=')).split(';')[0];
@@ -455,14 +455,16 @@ test('expiry behind the publish lock rolls back the Entry and retains the chosen
 
 test('an expired token prompts silent authorization only after preserving a late submission', async () => {
   const cookie = await signIn();
-  const fields = { ...await form(create, cookie), action: 'publish', sign, text: 'private pending text' };
+  const fields = { ...await form(create, cookie), action: 'publish', sign, text: 'private pending text', topic: 'Early\u2028work' };
   await owner.query("UPDATE partner_sessions SET access_expires_at=now()-interval '1 second'");
   const challenge = await post(create, cookie, fields);
   assert.equal(new URL(location(challenge)).searchParams.get('prompt'), 'none');
   assert.doesNotMatch(location(challenge), /private|pending/);
   const returned = await finish(challenge, cookie);
   assert.equal(location(returned), create + '?continued=1');
-  assert.match(await (await get(location(returned), cookie)).text(), /private pending text/);
+  const recovered = await (await get(location(returned), cookie)).text();
+  assert.match(recovered, /private pending text/);
+  assert.ok(recovered.includes(fields.topic));
   assert.equal((await post(create, cookie, fields)).status, 403);
   assert.match(await (await get(collection)).text(), /Entries \(1\)/);
 });
@@ -528,9 +530,32 @@ test('recovery forms follow autosaves and stale drafts show unsaved edits during
   const csrf = await page.locator('#editor [name=csrf]').inputValue();
   assert.equal((await post(edit, '', { binding, csrf, sign, action: 'save', text: 'recovered work' })).status, 401);
   await page.reload();
+  const gate = Promise.withResolvers();
+  await page.route('**/edit', async route => {
+    if (route.request().resourceType() === 'fetch') await gate.promise;
+    await route.continue();
+  });
+  const restore = page.getByRole('button', { name: 'Use this version' });
+  const compare = page.getByRole('region', { name: 'Compare drafts' });
   await page.locator('[name=text]').fill('different work');
+  await page.getByText('Saving…', { exact: true }).waitFor();
+  try {
+    assert.ok(await restore.isDisabled());
+  } finally {
+    gate.resolve();
+  }
   await page.getByText('Draft saved', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Use this version' }).click();
+  assert.ok(await compare.getByText('Draft revision 1').isVisible());
+  assert.ok(await compare.getByText('different work').isVisible());
+  await compare.getByLabel('Confirm discard').check();
+  await page.getByLabel('Notes').fill('Latest <private> note');
+  await page.getByText('Draft saved', { exact: true }).waitFor();
+  assert.ok(await compare.getByText('Draft revision 2').isVisible());
+  assert.ok(await compare.getByText('Latest <private> note').isVisible());
+  assert.ok(!await compare.getByLabel('Confirm discard').isChecked());
+  await restore.click();
+  assert.deepEqual((await owner.query("SELECT revision, payload->>'text' AS text FROM drafts")).rows,
+    [{ revision: 3, text: 'recovered work' }]);
   assert.equal(await page.locator('[name=text]').inputValue(), 'recovered work');
   await owner.query('UPDATE entries SET revision=revision+1');
   await page.reload();
@@ -1097,4 +1122,202 @@ test('language and preview report whether the displayed work still matches the s
   assert.equal(await page.getByRole('textbox', { name: 'Notes' }).inputValue(), 'New notes');
   await page.goto(origin + create);
   assert.equal(await page.getByRole('textbox', { name: 'Notes' }).inputValue(), 'Saved notes');
+});
+
+test('My drafts distinguishes a saved new Entry from a late edit and hides both after revocation', async () => {
+  await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+  const cookie = await signIn();
+  const drafts = async () => {
+    const list = await get('/en/drafts', cookie);
+    assert.equal(list.status, 200);
+    assert.equal(list.headers.get('cache-control'), 'private, no-store');
+    return list.text();
+  };
+  assert.match(await drafts(), /You have no drafts available/);
+  const save = async text => post(create, cookie, { ...await form(create, cookie), action: 'save', text });
+  assert.equal((await save('First private text')).status, 303);
+  assert.equal((await save('Second private text')).status, 303);
+  const late = { ...await form(edit, cookie), action: 'save', text: 'Late private text' };
+  assert.equal((await post(edit, '', late)).status, 401);
+  const list = await drafts();
+  assert.match(list, /Draft revision 2/);
+  assert.match(list, /New Entry/);
+  assert.match(list, /Edit Entry/);
+  assert.match(list, /Recovered work/);
+  assert.doesNotMatch(list, /private text/);
+  await owner.query('UPDATE collections SET registered_level=1 WHERE legacy_sgn=42');
+  assert.doesNotMatch(await drafts(), /Jardim|Recovered work|Draft revision/);
+  for (const target of [create, edit]) {
+    const denied = await get(target, cookie);
+    assert.equal(denied.status, 403);
+    assert.doesNotMatch(await denied.text(), /private text/);
+  }
+});
+
+for (const javaScriptEnabled of [false, true]) {
+  test('localized comparison and confirmed discard with JavaScript ' + javaScriptEnabled, async t => {
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      serve(provider);
+      const page = await browserPage(t, javaScriptEnabled, { width, height });
+      const second = await page.context().newPage();
+      second.setDefaultTimeout(4000);
+      const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+      for (const labels of [
+        { locale: 'en', drafts: 'My drafts', empty: 'You have no drafts available.', save: 'Save draft',
+          notes: 'Notes', compare: 'Compare drafts', revision: 'Draft revision', confirm: 'Confirm discard',
+          discard: 'Discard this version', remove: 'Discard draft', cancel: 'Cancel' },
+        { locale: 'pt-BR', drafts: 'Meus rascunhos', empty: 'Não há rascunhos disponíveis.', save: 'Salvar rascunho',
+          notes: 'Notas', compare: 'Comparar rascunhos', revision: 'Revisão do rascunho', confirm: 'Confirmar descarte',
+          discard: 'Descartar esta versão', remove: 'Descartar rascunho', cancel: 'Cancelar' },
+        { locale: 'ar', drafts: 'مسوداتي', empty: 'لا توجد مسودات متاحة.', save: 'حفظ المسودة',
+          notes: 'ملاحظات', compare: 'مقارنة المسودات', revision: 'مراجعة المسودة', confirm: 'تأكيد التجاهل',
+          discard: 'تجاهل هذه النسخة', remove: 'تجاهل المسودة', cancel: 'إلغاء' },
+      ]) {
+        const path = origin + create.replace('/en/', '/' + labels.locale + '/');
+        const list = origin + '/' + labels.locale + '/drafts';
+        const notes = tab => tab.getByRole('textbox', { name: labels.notes, exact: true });
+        const save = tab => tab.getByRole('button', { name: labels.save, exact: true }).press('Enter');
+        const first = 'One\n' + labels.notes.repeat(45) + ' <&>';
+        const other = 'Two\n' + labels.notes.repeat(45) + ' <&>';
+        await page.goto(list);
+        assert.ok(await page.getByText(labels.empty).isVisible());
+        await page.goto(path);
+        await second.goto(path);
+        await notes(page).fill(first);
+        await save(page);
+        await notes(second).fill(other);
+        await save(second);
+        await page.getByRole('link', { name: labels.cancel, exact: true }).press('Enter');
+        await page.getByRole('link', { name: labels.drafts }).press('Enter');
+        await page.waitForURL(list);
+        await page.getByText(labels.revision + ' 1', { exact: true }).waitFor();
+        assert.ok(await fits());
+        const resume = page.getByRole('link', { name: /Jardim/ });
+        if (width < 1000) await resume.tap();
+        else await resume.press('Enter');
+        await page.waitForURL(path);
+        assert.equal(await page.evaluate(() => document.dir), labels.locale === 'ar' ? 'rtl' : 'ltr');
+        await page.getByRole('heading', { name: labels.compare }).and(page.locator(':focus')).waitFor();
+        const compare = page.getByRole('region', { name: labels.compare });
+        for (const text of [first, other]) assert.equal(await compare.getByText(text, { exact: true }).textContent(), text);
+        assert.ok(await fits());
+        const discard = compare.getByRole('button', { name: labels.discard });
+        await discard.press('Enter');
+        assert.ok(await compare.getByRole('checkbox', { name: labels.confirm }).evaluate(box => box === document.activeElement));
+        await page.keyboard.press('Space');
+        await discard.press('Enter');
+        assert.equal(await compare.count(), 0);
+        assert.equal(await notes(page).inputValue(), first);
+        assert.deepEqual((await owner.query("SELECT revision, payload->>'detail' AS notes FROM drafts")).rows,
+          [{ revision: 1, notes: first }]);
+        await page.getByRole('checkbox', { name: labels.confirm }).check();
+        await page.getByRole('button', { name: labels.remove, exact: true }).press('Enter');
+        await page.goto(list);
+        assert.ok(await page.getByText(labels.empty).isVisible());
+      }
+      await page.context().close();
+    }
+  });
+}
+
+test('a lost autosave response stops a waiting Publish and keeps later changes available to copy', async t => {
+  const page = await browserPage(t, true, { width: 390, height: 844 });
+  const path = origin + create.replace('/en/', '/pt-BR/');
+  await page.goto(path);
+  const gate = Promise.withResolvers();
+  await page.route('**/entries/new', async route => {
+    if (route.request().resourceType() !== 'fetch') return route.continue();
+    await route.fetch();
+    await gate.promise;
+    await route.abort();
+  });
+  const notes = page.getByLabel('Notas', { exact: true });
+  const publish = page.getByRole('button', { name: 'Publicar', exact: true });
+  await page.locator('[name=sign]').fill(sign);
+  await notes.fill('Only this was saved');
+  await page.getByText('Salvando…', { exact: true }).waitFor();
+  await notes.fill('Typed while waiting');
+  await publish.press('Enter');
+  gate.resolve();
+  const status = page.getByRole('status').filter({ hasText: /O salvamento automático parou/ });
+  await status.waitFor();
+  assert.ok(await publish.isDisabled());
+  assert.equal(await notes.inputValue(), 'Typed while waiting');
+  assert.ok(await notes.isEditable());
+  const resume = page.getByRole('link', { name: 'Retomar rascunho' });
+  assert.ok(await resume.evaluate(link => link === document.activeElement));
+  const box = await status.boundingBox();
+  assert.ok(box.y >= 0 && box.y + box.height <= 844);
+  const popup = page.waitForEvent('popup');
+  await resume.press('Enter');
+  const reopened = await popup;
+  await reopened.waitForURL(path);
+  reopened.setDefaultTimeout(2000);
+  assert.equal(await reopened.getByRole('textbox', { name: 'Notas', exact: true }).inputValue(), 'Only this was saved');
+  assert.equal(await notes.inputValue(), 'Typed while waiting');
+  assert.deepEqual((await owner.query("SELECT revision, payload->>'detail' AS notes FROM drafts")).rows,
+    [{ revision: 1, notes: 'Only this was saved' }]);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+  assert.doesNotMatch(JSON.stringify(await page.context().storageState({ indexedDB: true })), /Typed while|Only this/);
+});
+
+test('logout while My drafts waits hides the list until the same principal signs in again', async () => {
+  const sub = randomUUID();
+  const cookie = await signIn(sub);
+  const saved = { ...await form(create, cookie), action: 'save', text: 'Original draft' };
+  assert.equal((await post(create, cookie, saved)).status, 303);
+  await owner.query('BEGIN');
+  let pending;
+  try {
+    await owner.query('LOCK drafts IN ACCESS EXCLUSIVE MODE');
+    pending = get('/en/drafts', cookie);
+    await waitForBlockedWriter();
+    assert.equal((await post('/auth/sign-out', cookie, { csrf: saved.csrf })).status, 303);
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+  const result = await pending;
+  assert.equal(result.status, 401);
+  assert.doesNotMatch(await result.text(), /Jardim|Original draft|Draft revision/);
+  const fresh = await signIn(sub);
+  assert.match(await (await get('/en/drafts', fresh)).text(), /Draft revision 1/);
+  assert.match(await (await get(create, fresh)).text(), /Original draft/);
+});
+
+test('logout during autosave preserves one bounded late copy for the original issuer after restart', async () => {
+  const sub = randomUUID();
+  const cookie = await signIn(sub);
+  const saved = { ...await form(create, cookie), action: 'save', text: 'Earlier', detail: 'First note' };
+  assert.equal((await post(create, cookie, saved)).status, 303);
+  const pending = { ...await form(create, cookie), action: 'autosave', text: 'Later', detail: 'Second note', sign: 'L520' };
+  let blocked;
+  await owner.query('BEGIN');
+  try {
+    await owner.query('SELECT id FROM drafts FOR UPDATE');
+    blocked = post(create, cookie, pending);
+    await waitForBlockedWriter();
+    const logout = await post('/auth/sign-out', cookie, { csrf: pending.csrf });
+    assert.equal(logout.status, 303);
+    assert.doesNotMatch(location(logout), /Earlier|Later|Second note|L520/);
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+  const denied = await blocked;
+  assert.equal(denied.status, 401);
+  assert.doesNotMatch(await denied.text(), /Earlier|Later|Second note|L520/);
+  assert.equal((await post(create, '', pending)).status, 403);
+  serve(alternate);
+  const other = await signIn(sub, alternate);
+  assert.doesNotMatch(await (await get('/en/drafts', other)).text(), /Jardim/);
+  assert.doesNotMatch(await (await get(create, other)).text(), /Earlier|Later|Second note|L520/);
+  serve(provider);
+  const fresh = await signIn(sub);
+  const work = await (await get(create, fresh)).text();
+  assert.match(work, /First note/);
+  assert.match(work, /Second note/);
+  assert.deepEqual((await owner.query("SELECT revision, payload->>'text' AS text FROM drafts")).rows,
+    [{ revision: 1, text: 'Earlier' }]);
+  assert.deepEqual((await owner.query(`
+    SELECT draft_revision, payload->>'text' AS text, payload->>'sign' AS sign
+    FROM draft_recoveries WHERE consumed_at IS NOT NULL`)).rows, [{ draft_revision: 1, text: 'Later', sign: 'L520' }]);
 });

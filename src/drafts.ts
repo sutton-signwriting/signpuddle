@@ -24,18 +24,20 @@ export function fields(body: Partial<Fields>) {
   return result;
 }
 
-export async function listDrafts(db: Pool, owner: string) {
+export async function listDrafts(db: PoolClient, owner: string) {
   const { rows } = await db.query(`
     WITH versions AS (
-      SELECT collection_id, entry_id, updated_at FROM drafts WHERE owner_id=$1
+      SELECT collection_id, entry_id, updated_at, revision FROM drafts WHERE owner_id=$1
       UNION ALL
-      SELECT collection_id, entry_id, consumed_at FROM draft_recoveries WHERE owner_id=$1 AND consumed_at IS NOT NULL
+      SELECT collection_id, entry_id, consumed_at, NULL FROM draft_recoveries WHERE owner_id=$1 AND consumed_at IS NOT NULL
     )
-    SELECT c.name, collection_id, entry_id, max(updated_at) AS updated_at
-    FROM versions JOIN collections c ON c.id=collection_id JOIN collection_access($1) a ON a.id=c.id
-    WHERE (entry_id IS NULL OR EXISTS (SELECT 1 FROM active_entries e WHERE e.id=versions.entry_id))
+    SELECT c.name, v.collection_id, v.entry_id, e.entry_reference, max(v.updated_at) AS updated_at,
+      max(v.revision) AS revision, bool_or(v.revision IS NULL) AS recovered
+    FROM versions v JOIN collections c ON c.id=v.collection_id JOIN collection_access($1) a ON a.id=c.id
+    LEFT JOIN entries e ON e.id=v.entry_id AND e.collection_id=c.id
+    WHERE e.deleted_at IS NULL
       AND a.level>=CASE WHEN entry_id IS NULL THEN 2 ELSE 3 END
-    GROUP BY c.name, collection_id, entry_id
+    GROUP BY c.name, v.collection_id, v.entry_id, e.entry_reference
     ORDER BY updated_at DESC`, [owner]);
   return rows;
 }

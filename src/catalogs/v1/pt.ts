@@ -96,6 +96,7 @@ export default {
   missingWriting: 'Insira um sinal ou uma passagem antes de publicar.',
   entryHelp: 'Insira um sinal ou uma passagem em FSW e até 100 termos de 256 caracteres cada.',
   invalidEntry: 'Entrada inválida. Verifique a escrita de sinais e os limites dos termos.',
+  compareDrafts: 'Comparar rascunhos', draftRevision: 'Revisão do rascunho',
   emptyDrafts: 'Não há rascunhos disponíveis.',
   reviewEntry: 'Reveja a entrada atual antes de escolher uma versão. A entrada mudou durante a edição.',
   currentEntry: 'Entrada atual', reconcile: 'Salvar rascunho com base na entrada atual',

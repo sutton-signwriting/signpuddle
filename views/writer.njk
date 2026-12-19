@@ -33,29 +33,45 @@
 {% macro submit(value, title) %}
 <button name="action" value="{{ value }}"{% if invalid and attempt == value %} aria-describedby="invalid-field"{% endif %}>{{ title }}</button>
 {% endmacro %}
-{% block content %}
 {% set fieldNames = {text: t.description, detail: t.notes} %}
+{% set editorFields = ['terms', 'topic', 'sign', 'signtext', 'text', 'detail', 'source', 'attribution'] %}
+{% macro comparison(values) %}
+  <dl>
+    {% for field in editorFields %}
+    <dt>{{ fieldNames[field] or t[field] }}</dt>
+    <dd data-field="{{ field }}" dir="{{ 'ltr' if field in ['sign', 'signtext'] else 'auto' }}">{{ values[field] or '' }}</dd>
+    {% endfor %}
+  </dl>
+{% endmacro %}
+{% block content %}
 <a href="{{ root }}"><bdi>{{ item.name }}</bdi></a> · <bdi>{{ item.language }}</bdi>
 <h1>{{ t.editEntry if eid else t.newEntry }}</h1>
 {% if changed %}
 <p role="alert" tabindex="-1"{% if not invalid and not images.length %} autofocus{% endif %}>{{ t.reviewEntry }} <a href="{{ cancel }}" target="_blank" rel="noopener">{{ t.currentEntry }}</a></p>
 {% endif %}
-{% for copy in copies %}
-<article>
-  <h2>{{ t.recovered }} · {{ copy.consumed_at.toISOString() }}</h2>
-  <dl>
-    {% for field, value in copy.payload %}
-    {% if value %}<dt>{{ fieldNames[field] or t[field] }}</dt><dd dir="auto">{{ value }}</dd>{% endif %}
-    {% endfor %}
-  </dl>
+{% if copies.length %}
+<section aria-labelledby="compare-title">
+  <h2 id="compare-title" tabindex="-1"{% if not changed and not invalid and not images.length %} autofocus{% endif %}>{{ t.compareDrafts }}</h2>
   <p>{{ t.restoreHelp }}</p>
-  <form data-version method="post" action="{{ path }}">
-    {{ version(copy.id) }}
-    <button name="action" value="restore">{{ t.restore }}</button>
-  </form>
-  {{ discard(copy.id) }}
-</article>
-{% endfor %}
+  <div class="draft-copies">
+    <article id="saved-copy"{% if not draft %} hidden{% endif %}>
+      <h3>{{ t.draftRevision }} <span data-revision>{{ draft.revision or '' }}</span></h3>
+      {{ comparison(draft.payload) }}
+    </article>
+    {% for copy in copies %}
+    <article>
+      <h3>{{ t.recovered }} · <time datetime="{{ copy.consumed_at.toISOString() }}">{{ timestamp(copy.consumed_at) }}</time></h3>
+      {{ comparison(copy.payload) }}
+      <form data-version method="post" action="{{ path }}">
+        {{ version(copy.id) }}
+        <button name="action" value="restore">{{ t.restore }}</button>
+      </form>
+      {{ discard(copy.id) }}
+    </article>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
 {% if images.length %}
 <section aria-labelledby="preview-title">
   <h2 id="preview-title" tabindex="-1" autofocus>{{ t.preview }}</h2>
@@ -86,7 +102,7 @@
   <input type="hidden" name="binding" value="{{ binding }}">
   {% if invalid or images.length %}<input type="hidden" name="attempt" value="{{ attempt }}">{% endif %}
   <p class="full">{{ t.entryHelp }}</p>
-  {% for field in ['terms', 'topic', 'sign', 'signtext', 'text', 'detail', 'source', 'attribution'] %}
+  {% for field in editorFields %}
   {% set notation = field in ['sign', 'signtext'] %}
   <div>
     {{ fieldError(field) }}
@@ -118,6 +134,9 @@
     <a href="{{ cancel }}">{{ t.cancel }}</a>
   </div>
 </form>
-<div id="discard"{% if not draft %} hidden{% endif %}>{{ discard() }}</div>
+<div id="discard"{% if not draft %} hidden{% endif %}>
+  <h2>{{ t.draftRevision }} <span data-revision>{{ draft.revision or '' }}</span></h2>
+  {{ discard() }}
+</div>
 {% include "compose.njk" %}
 {% endblock %}

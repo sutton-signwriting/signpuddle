@@ -99,6 +99,8 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
               // use preview authorization and redisplay the invalid value only here.
               if (autosave) return res.status(422).json({ invalid: 'topic' });
               invalidTopic = body.topic.replaceAll('\0', '');
+              // Keep correctable input through a challenge, within the same field limit.
+              if (invalidTopic && invalidTopic.length <= topicLimit) payload.topic = invalidTopic;
             }
           }
           const binding = await deposit(db, cid, eid, body.csrf, body.binding, payload);
@@ -113,9 +115,11 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
       if (!actor || !csrf) return fail(401);
       if (!actor.id) throw new AuthorizationRequired();
       const owner = actor.id;
+      const switches = locales.map(tag => ({ tag, name: languages[tag], href: switchLocale({ locale, path }, tag) }));
+      const timestamp = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'long', timeZone: 'UTC' }).format;
       if (!cid) {
-        const drafts = await listDrafts(db, owner);
-        return res.send(templates.render('drafts.njk', { ...context, drafts }));
+        const drafts = await sessions.write(actor, 'ordinary', client => listDrafts(client, owner));
+        return res.send(templates.render('drafts.njk', { ...context, drafts, switches, timestamp }));
       }
       const target = { owner, cid, eid };
       const collection = links.collection(cid);
@@ -200,9 +204,8 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           if (value) images.push({ field, value, data: (await render(field, value, 'svg'))?.toString('base64') });
         }
       }
-      const switches = locales.map(tag => ({ tag, name: languages[tag], href: switchLocale({ locale, path }, tag) }));
       res.status(invalid ? 422 : 200).send(templates.render('writer.njk', {
-        ...context, ...editor, switches, searchForm, root: collection, path, limits, topicLimit, csrf, cancel, eid,
+        ...context, ...editor, switches, timestamp, searchForm, root: collection, path, limits, topicLimit, csrf, cancel, eid,
         images, invalid, feedback, attempt,
       }));
     } catch (error) {

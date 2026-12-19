@@ -1,11 +1,19 @@
 {% extends "layout.njk" %}
 {% block title %}{{ t.drafts }}{% endblock %}
 {% block content %}
-<h1>{{ t.drafts }}</h1>
+<h1 tabindex="-1" autofocus>{{ t.drafts }}</h1>
 {% if not drafts.length %}<p>{{ t.emptyDrafts }}</p>{% endif %}
-<ul>
+<div class="grid">
 {% for draft in drafts %}
-  <li><a href="{{ links.edit(draft.collection_id, draft.entry_id) if draft.entry_id else links.newEntry(draft.collection_id) }}">{{ draft.name }} · {{ t.resume }} · {{ draft.updated_at.toISOString() }}</a></li>
+  <article>
+    <h2><a href="{{ links.edit(draft.collection_id, draft.entry_id) if draft.entry_id else links.newEntry(draft.collection_id) }}">
+      <bdi>{{ draft.name }}</bdi> · {{ t.newEntry if not draft.entry_id else t.editEntry }}
+      {% if draft.entry_id %}<bdi>#{{ draft.entry_reference }}</bdi>{% endif %} · {{ t.resume }}
+    </a></h2>
+    {% if draft.revision %}<p>{{ t.draftRevision }} {{ draft.revision }}</p>{% endif %}
+    {% if draft.recovered %}<p>{{ t.recovered }}</p>{% endif %}
+    <p>{{ t.updated_at }} · <time datetime="{{ draft.updated_at.toISOString() }}">{{ timestamp(draft.updated_at) }}</time></p>
+  </article>
 {% endfor %}
-</ul>
+</div>
 {% endblock %}

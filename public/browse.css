@@ -390,3 +390,15 @@ main:has(> .access-title) { max-width: 34rem; margin: clamp(1rem, 6vh, 4rem) aut
   #editor { grid-template-columns: minmax(0, 1fr); }
   .writer-actions > * { width: 100%; text-align: center; }
 }
+
+.draft-copies {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  gap: 1rem;
+  margin-top: 1rem;
+}
+.draft-copies dd:empty::before { content: "—"; }
+.draft-copies [dir=ltr] { font-family: monospace; }
+#saved-copy { background: #f3f2fd; border-color: var(--accent); }
+.discard label { display: flex; gap: .75rem; align-items: center; min-height: 44px; }
+.discard input[type=checkbox] { margin: 0; width: 1.4rem; height: 1.4rem; }
