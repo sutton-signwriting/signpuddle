@@ -14,11 +14,13 @@ type TranslationForm = {
 
 export class TranslationCorrection extends AdminError {
   readonly retained: Form;
-  readonly messageKey: 'changedTranslation' | 'invalidTranslation';
+  readonly messageKey: 'changedTranslation' | 'invalidTranslation' | 'chooseAlphabet' | 'changedSpelling' | 'invalidVariant';
 
-  constructor(status: 409 | 422, readonly state: TranslationForm, form: Form) {
+  constructor(status: 409 | 422, readonly state: TranslationForm, form: Form, spellingError?: 'changedSpelling' | 'invalidVariant') {
     super(status);
     this.messageKey = status === 409 ? 'changedTranslation' : 'invalidTranslation';
+    if (state.spell && !state.alphabet) this.messageKey = 'chooseAlphabet';
+    else if (state.spell && spellingError) this.messageKey = spellingError;
     // Carry choices through a correction only as input to the next lookup.
     this.retained = Object.fromEntries(Object.entries(form).filter(([key, value]) =>
       choiceField.test(key) && isUuid(value)).slice(0, 64));
@@ -60,7 +62,7 @@ function match(words: string[], spaces: string[], rows: Match[], spell: boolean,
     const options = terms.get(normalizedLookupKey(text));
     if (!options && (spell || alphabet)) {
       for (const [i, letter] of characters(text).entries()) {
-        slots.push({ field: field + '_' + i, space: i ? '' : space,
+        slots.push({ field: spell ? 'choice' + slots.length : field + '_' + i, space: i ? '' : space,
           text: letter, spelling: true, options: letters.get(normalizedLookupKey(letter)) ?? [] });
       }
     } else slots.push({ field, space, text, spelling: false, options: options ?? [] });
@@ -96,21 +98,25 @@ function align(original: string[], edited: string[]) {
 
 // Previous text is only a hint for redisplay. A handoff uses current fields
 // and live matches. Bound both inputs before aligning words and graphemes.
-function correctedChoices(form: Form, words: string[]) {
+function correctedChoices(form: Form, words: string[], spell: boolean) {
   const previous = form.previous?.replace(/\r\n?/g, '\n');
   if (!previous || previous.length > 512 || previous === form.text) return form;
-  const original = wordsIn(previous);
+  // In Fingerspeller, word breaks affect spacing only. Align the letters
+  // across the whole input so joining or splitting words keeps their choices.
+  const units = (text: string[]) => spell ? text.flatMap(characters) : text;
+  const original = units(wordsIn(previous));
   if (original.length > 64) return form;
+  const edited = units(words);
   const choices: Form = {};
-  for (const [from, to] of align(original, words)) {
+  for (const [from, to] of align(original, edited)) {
     const field = 'choice' + from;
     const target = 'choice' + to;
-    if (form[field]) {
-      if (normalizedLookupKey(original[from]) === normalizedLookupKey(words[to])) choices[target] = form[field];
+    if (spell || form[field]) {
+      if (normalizedLookupKey(original[from]) === normalizedLookupKey(edited[to])) choices[target] = form[field];
       continue;
     }
     const before = characters(original[from]);
-    const after = characters(words[to]);
+    const after = characters(edited[to]);
     for (const [i, j] of align(before, after)) {
       if (normalizedLookupKey(before[i]) === normalizedLookupKey(after[j])) {
         choices[target + '_' + j] = form[field + '_' + i];
@@ -167,16 +173,22 @@ export async function translation(db: PoolClient, cid: string, tool: string, for
   // A stable Entry ID alone cannot tell us whether the reader saw this sign.
   // Detect changes to the offered matches, then validate each choice against live data.
   const matches = slots.map(slot => [slot.field, normalizedLookupKey(slot.text), slot.options.map(o => [o.id, o.sign])]);
-  const reviewed = digest(JSON.stringify([dictionary, alphabet, matches])).toString('base64url');
+  // Fingerspeller fields follow letters across word breaks, so include the
+  // original spacing in what the reader must review before handing off.
+  const reviewed = digest(JSON.stringify([dictionary, alphabet, matches, spell ? text : null])).toString('base64url');
   const handoff = form.action === 'transfer' || form.action === 'signtext';
-  if (handoff && (form.reviewed !== reviewed || Object.keys(form).filter(k => k.startsWith('choice')).length !== slots.length)) {
-    throw new TranslationCorrection(409, state, form);
+  if (handoff && form.reviewed !== reviewed) {
+    throw new TranslationCorrection(409, state, form, 'changedSpelling');
   }
-  const choices = handoff ? form : correctedChoices(form, words);
+  if (handoff && Object.keys(form).filter(k => k.startsWith('choice')).length !== slots.length) {
+    throw new TranslationCorrection(409, state, form, 'invalidVariant');
+  }
+  const choices = handoff ? form : correctedChoices(form, words, spell);
   for (const slot of slots) {
     slot.selected = slot.options.find(o => o.id === choices[slot.field]);
-    if (!slot.selected && handoff) throw new TranslationCorrection(409, state, form);
-    slot.selected ??= slot.options[0];
+    if (!slot.selected && handoff) throw new TranslationCorrection(409, state, form, 'invalidVariant');
+    // A removed variant needs a new choice, even if only one sign remains.
+    if (!spell || choices[slot.field] === undefined) slot.selected ??= slot.options[0];
   }
   const complete = slots.every(s => s.selected);
   if (handoff) {

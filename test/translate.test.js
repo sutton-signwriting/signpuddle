@@ -114,15 +114,9 @@ async function saveOriginal(page, passage = signs[flower]) {
 
 const drafts = async () => (await owner.query('SELECT revision, payload FROM drafts')).rows;
 
-test('incomplete, invalid and revoked translation choices cannot reach either destination', async t => {
-  const page = await browserPage(t, false);
-  const saved = await saveOriginal(page);
-  await review(page, 'Translate', 'flower');
+function rejectedHandoff(page, form, saved) {
   const url = page.url();
-  const choice = page.getByRole('combobox', { name: 'flower', exact: true });
-  const key = await choice.getAttribute('name');
-  const form = await choice.evaluate(el => Object.fromEntries(new FormData(el.form)));
-  async function denied(changes, status, actions = ['signtext', 'transfer']) {
+  return async (changes, status, message, actions = ['signtext', 'transfer']) => {
     for (const action of actions) {
       const response = await page.request.post(action === 'transfer' ? origin + create : url, {
         headers: { origin }, form: { ...form, ...changes, action },
@@ -131,11 +125,23 @@ test('incomplete, invalid and revoked translation choices cannot reach either de
       assert.equal(response.headers()['cache-control'], 'private, no-store');
       const body = await response.text();
       assert.doesNotMatch(body, /Private notes|Original terms|S10000|S10011/);
+      if (message) assert.match(body, message);
       if (status === 404) assert.doesNotMatch(body, /Jardim|flower|10000000-0000/);
       assert.deepEqual(await drafts(), saved);
       await assertUnpublished();
     }
-  }
+  };
+}
+
+test('incomplete, invalid and revoked translation choices cannot reach either destination', async t => {
+  const page = await browserPage(t, false);
+  const saved = await saveOriginal(page);
+  await review(page, 'Translate', 'flower');
+  const url = page.url();
+  const choice = page.getByRole('combobox', { name: 'flower', exact: true });
+  const key = await choice.getAttribute('name');
+  const form = await choice.evaluate(el => Object.fromEntries(new FormData(el.form)));
+  const denied = rejectedHandoff(page, form, saved);
   const misplaced = await page.request.post(url, { headers: { origin }, form: { ...form, action: 'transfer' } });
   assert.equal(misplaced.status(), 422);
   assert.doesNotMatch(await misplaced.text(), /S10000|S10011/);
@@ -147,7 +153,7 @@ test('incomplete, invalid and revoked translation choices cannot reach either de
   await denied({ [key]: phrase }, 409);
   await denied({ [key]: '' }, 409);
   await owner.query('UPDATE collections SET registered_level=1 WHERE id=$1', [destination]);
-  await denied({}, 403, ['transfer']);
+  await denied({}, 403, /Access denied/, ['transfer']);
   await page.goto(origin + collection);
   await review(page, 'Translate', 'flower');
   assert.equal(await append(page).count(), 0);
@@ -160,6 +166,74 @@ test('incomplete, invalid and revoked translation choices cannot reach either de
   await page.goto(origin + create);
   assert.equal(await page.locator('[name=signtext]').inputValue(), signs[flower]);
   assert.equal(await page.locator('[name=text]').inputValue(), 'Private notes');
+});
+
+test('both Fingerspeller handoffs recheck choices, mapping order and access without exposing the draft', async t => {
+  const page = await browserPage(t, false);
+  const saved = await saveOriginal(page);
+  await review(page, 'Fingerspeller', 'a  B');
+  const first = page.getByRole('combobox', { name: 'a', exact: true });
+  await first.selectOption(flower);
+  const key = await first.getAttribute('name');
+  const form = await first.evaluate(el => Object.fromEntries(new FormData(el.form)));
+  const denied = rejectedHandoff(page, form, saved);
+  await denied({ alphabet: '' }, 422, /Choose an alphabet/);
+  await denied({ [key]: phrase }, 409, /missing or invalid/);
+  delete form[key];
+  await denied({}, 409, /missing or invalid/);
+  form[key] = flower;
+  await denied({ text: 'a  B?' }, 409, /text or alphabet has changed/);
+  await denied({ text: 'aB' }, 409, /text or alphabet has changed/);
+  await owner.query("UPDATE alphabet_mappings SET ordinal=3 WHERE character_key='a' AND entry_id=$1", [other]);
+  await denied({}, 409, /text or alphabet has changed/);
+  await owner.query("DELETE FROM alphabet_mappings WHERE character_key='a' AND entry_id=$1", [flower]);
+  await denied({}, 409, /text or alphabet has changed/);
+  await owner.query('UPDATE collections SET public_level=0, registered_level=0 WHERE id=$1', [source]);
+  await denied({}, 404, null, ['review', 'signtext', 'transfer']);
+  await page.goto(origin + create);
+  assert.equal(await page.locator('[name=signtext]').inputValue(), signs[flower]);
+  assert.equal(await page.locator('[name=text]').inputValue(), 'Private notes');
+});
+
+test('Fingerspeller asks for an alphabet and keeps the text when the selection is missing', async t => {
+  const page = await browserPage(t, false, false);
+  const response = await page.request.post(origin + collection + '/tools/fingerspell', {
+    form: { action: 'review', text: 'a  É', alphabet: '' },
+  });
+  assert.equal(response.status(), 422);
+  const body = await response.text();
+  assert.match(body, /Choose an alphabet/);
+  assert.match(body, /a  É/);
+  assert.doesNotMatch(body, /Open in SignText|S10000|S10011/);
+});
+
+test('Fingerspeller keeps a repeated letter’s variant when correcting a gap across a word break', async t => {
+  const page = await browserPage(t, false, false);
+  await review(page, 'Fingerspeller', 'a? a');
+  await page.getByRole('combobox', { name: 'a', exact: true }).last().selectOption(flower);
+  await page.locator('[name=text]').fill('aa');
+  await button(page, 'Fingerspeller').click();
+  await button(page, 'Open in SignText').click();
+  assert.equal(await page.locator('textarea[name=value]').inputValue(), signs[other] + ' ' + signs[flower]);
+});
+
+test('reviewing a removed Fingerspeller variant asks for a replacement and keeps the other choices', async t => {
+  const page = await browserPage(t, false);
+  await review(page, 'Fingerspeller', 'a  a');
+  const choices = page.getByRole('combobox', { name: 'a', exact: true });
+  await choices.first().selectOption(flower);
+  await owner.query("DELETE FROM alphabet_mappings WHERE character_key='a' AND entry_id=$1", [flower]);
+  await button(page, 'Fingerspeller').click();
+  assert.equal(await choices.first().inputValue(), '');
+  assert.equal(await choices.last().inputValue(), other);
+  assert.match(await page.getByRole('alert').innerText(), /a · .*unavailable/);
+  assert.equal(await page.locator('[name=text]').inputValue(), 'a  a');
+  assert.equal(await append(page).count(), 0);
+  assert.equal(await button(page, 'Open in SignText').count(), 0);
+  await choices.first().selectOption(other);
+  await button(page, 'Fingerspeller').click();
+  await button(page, 'Open in SignText').click();
+  assert.equal(await page.locator('textarea[name=value]').inputValue(), signs[other] + ' ' + signs[other]);
 });
 
 test('correcting a gap before a homonym keeps the chosen Entry when the word position changes', async t => {
@@ -301,6 +375,67 @@ for (const action of ['Open in SignText', 'Append to new Entry in SignText']) {
 
 for (const javaScriptEnabled of [false, true]) {
   const mode = javaScriptEnabled ? 'with JS' : 'without JS';
+
+  test(mode + ' localized Fingerspeller preserves Unicode, whitespace and chosen signs through correction', async t => {
+    await owner.query('UPDATE collections SET name=$1 WHERE id=$2', ['Jardim'.repeat(30), source]);
+    await owner.query("INSERT INTO alphabet_mappings VALUES ($1,'é',1,$2)", [source, phrase]);
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      const page = await browserPage(t, javaScriptEnabled, false, { width, height });
+      const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+      for (const [locale, tool, missing, help, open] of [
+        ['en', 'Fingerspeller', 'Unmapped character', 'Choose a sign for each character', 'Open in SignText'],
+        ['pt-BR', 'Soletração', 'Caractere sem associação', 'Escolha um sinal para cada caractere', 'Abrir no SignText'],
+        ['ar', 'التهجئة بالأصابع', 'حرف غير مرتبط بإشارة', 'اختر إشارة لكل حرف', 'فتح في SignText'],
+      ]) {
+        const root = collection.replace('/en/', '/' + locale + '/');
+        await page.goto(origin + root);
+        await page.getByRole('link', { name: tool, exact: true }).click();
+        assert.equal(await page.evaluate(() => getComputedStyle(document.body).direction), locale === 'ar' ? 'rtl' : 'ltr');
+        const alphabet = page.locator('[name=alphabet]');
+        assert.deepEqual(await options(alphabet), ['', source]);
+        await alphabet.selectOption(source);
+        const input = page.locator('[name=text]');
+        const text = ' \tE\u0301a  👩🏽‍💻\na ';
+        await input.fill(text);
+        const submit = button(page, tool);
+        if (width === 390) await submit.tap();
+        else await submit.press('Enter');
+        assert.equal(await page.getByRole('alert').innerText(), '👩🏽‍💻 · ' + missing);
+        assert.equal(await layout(page), ' \t■■  👩🏽‍💻\n■ ');
+        assert.equal(await button(page, open).count(), 0);
+        assert.ok(await fits());
+        await page.goBack();
+        assert.equal(await input.inputValue(), text);
+        assert.equal(await alphabet.inputValue(), source);
+        await submit.press('Enter');
+        const letters = page.getByRole('combobox', { name: 'a', exact: true });
+        assert.deepEqual(await options(letters.last()), [other, flower]);
+        await letters.last().press('End');
+        const corrected = ' \tE\u0301a  \na ';
+        await input.fill(corrected);
+        await submit.press('Enter');
+        assert.equal(await input.inputValue(), corrected);
+        assert.equal(await layout(page), ' \t■■  \n■ ');
+        assert.deepEqual(await preview(page), ['E\u0301 · ' + signs[phrase], 'a · ' + signs[other], 'a · ' + signs[flower]]);
+        assert.ok(await page.getByRole('heading', { level: 2 }).evaluate(el => el === document.activeElement));
+        assert.ok(await page.getByText(help).isVisible());
+        await page.keyboard.press('Tab');
+        const entry = '/' + locale + '/collections/' + source + '/entries/';
+        assert.equal(await page.evaluate(() => document.activeElement.getAttribute('href')), entry + phrase);
+        const alternatives = page.getByRole('link', { name: signs[flower], exact: true });
+        assert.equal(await alternatives.last().getAttribute('href'), entry + flower);
+        assert.equal(await alternatives.last().evaluate(el => getComputedStyle(el).direction), 'ltr');
+        assert.ok(await fits());
+        await button(page, open).press('Enter');
+        assert.equal(page.url(), origin + root + '/tools/fingerspell');
+        const passage = page.locator('textarea[name=value]');
+        assert.equal(await passage.inputValue(), [signs[phrase], signs[other], signs[flower]].join(' '));
+        assert.equal(await passage.evaluate(el => getComputedStyle(el).direction), 'ltr');
+        assert.ok(await fits());
+      }
+      await page.close();
+    }
+  });
 
   test(mode + ' localized Translate keeps ordered matches, source links and keyboard focus through correction', async t => {
     await owner.query('UPDATE collections SET name=$1 WHERE id=$2', ['Jardim'.repeat(30), source]);
@@ -485,9 +620,7 @@ for (const javaScriptEnabled of [false, true]) {
     await page.goto(origin + create);
     const passage = page.locator('[name=signtext]');
     const stale = await passage.evaluate(input => Object.fromEntries(new FormData(input.form)));
-    await page.reload();
-    await passage.fill(signs[phrase]);
-    await button(page, 'Save draft').click();
+    const saved = await saveOriginal(page, signs[phrase]);
     const competing = await page.request.post(origin + create, {
       headers: { origin }, form: { ...stale, action: 'save', signtext: signs[other] },
     });
@@ -501,10 +634,15 @@ for (const javaScriptEnabled of [false, true]) {
     await appendVariant();
     const expected = [signs[phrase], signs[other], signs[flower]].join(' ');
     assert.equal(await passage.inputValue(), expected);
+    assert.equal(await page.locator('[name=text]').inputValue(), 'Private notes');
+    assert.equal(await page.locator('[name=terms]').inputValue(), 'Original terms');
     const compare = page.getByRole('region', { name: 'Compare drafts' });
     assert.ok(await compare.getByText(signs[phrase], { exact: true }).isVisible());
     assert.ok(await compare.getByText(signs[other], { exact: true }).isVisible());
     assert.equal(await page.getByRole('status').innerText(), 'Unsaved changes');
+    if (javaScriptEnabled) await page.waitForTimeout(1100);
+    assert.deepEqual(await drafts(), saved);
+    await assertUnpublished();
     await page.getByRole('link', { name: 'Cancel', exact: true }).click();
     await page.goto(origin + create);
     assert.equal(await passage.inputValue(), signs[phrase]);
@@ -532,20 +670,24 @@ for (const javaScriptEnabled of [false, true]) {
     await owner.query('UPDATE collections SET archived_at=now() WHERE id=$1', [source]);
     assert.equal(await submitStatus(page, append(page)), 404);
     await page.goto(origin + collection + '/tools/fingerspell');
-    assert.deepEqual(await options(page.locator('[name=alphabet]')), ['']);
+    assert.match(await page.getByRole('status').innerText(), /No alphabet/);
+    assert.equal(await button(page, 'Fingerspeller').count(), 0);
+    assert.doesNotMatch(await page.content(), /Jardim|Private garden|S10000|S10011/);
     await assertUnpublished();
   });
 
   test(mode + ' transfer rechecks destination write access even when the alphabet remains readable', async t => {
     const page = await browserPage(t, javaScriptEnabled);
+    const saved = await saveOriginal(page);
     await review(page, 'Fingerspeller', 'b');
     await owner.query('UPDATE collections SET registered_level=1 WHERE id=$1', [destination]);
     assert.equal(await submitStatus(page, append(page)), 403);
+    assert.doesNotMatch(await page.content(), /Original terms|Private notes|S10000/);
     await page.goto(origin + collection);
     await review(page, 'Fingerspeller', 'b');
     assert.deepEqual(await preview(page), ['b · ' + signs[phrase]]);
     assert.equal(await append(page).count(), 0);
-    assert.equal((await owner.query('SELECT id FROM drafts')).rowCount, 0);
+    assert.deepEqual(await drafts(), saved);
     await assertUnpublished();
   });
 }

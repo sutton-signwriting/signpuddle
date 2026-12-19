@@ -16,7 +16,9 @@
     <p role="alert" tabindex="-1" autofocus>{{ error }}</p>
     {% for field, value in retained %}<input type="hidden" name="{{ field }}" value="{{ value }}">{% endfor %}
     {% endif %}
-    {% if not spell and not dictionaries.length %}
+    {% if spell and not alphabets.length %}
+    <p role="status">{{ t.noAlphabet }}</p>
+    {% elif not spell and not dictionaries.length %}
     <p role="status">{{ t.noDictionary }}</p>
     {% else %}
     <div class="filters">
@@ -31,7 +33,7 @@
       {% endif %}
       <label>{{ t.alphabet }}
         <select name="alphabet"{% if spell %} required{% endif %}>
-          <option value="">{{ t['none'] }}</option>
+          <option value="">{{ t.chooseAlphabet if spell else t['none'] }}</option>
           {% for source in alphabets %}
           <option dir="auto" value="{{ source.id }}"{% if source.id == alphabet %} selected{% endif %}>{{ source.name }}</option>
           {% endfor %}
@@ -49,7 +51,7 @@
   <input type="hidden" name="previous" value="{{ text }}">
   <div class="matches">
     <h2 tabindex="-1" autofocus aria-describedby="translation-help">{{ t.preview }}</h2>
-    <p id="translation-help">{{ t.correctTranslation }}</p>
+    <p id="translation-help">{{ t.correctSpelling if spell else t.correctTranslation }}</p>
     <div class="translation" dir="ltr">
       {%- for slot in slots -%}
         {{ slot.space }}{% if slot.selected -%}
@@ -61,10 +63,14 @@
       {{ trailingSpace -}}
     </div>
     {% for slot in slots %}
-      {% if slot.selected %}
+      {% if slot.options.length %}
       <section>
+        {% if not slot.selected %}
+        <p role="alert" id="{{ slot.field }}"><bdi>{{ slot.text }}</bdi> · {{ t.unavailableVariant }}</p>
+        {% endif %}
         <label><bdi>{{ slot.text }}</bdi>
-          <select name="{{ slot.field }}">
+          <select name="{{ slot.field }}"{% if not slot.selected %} aria-invalid="true" aria-describedby="{{ slot.field }}"{% endif %}>
+            {% if not slot.selected %}<option value="">{{ t.chooseVariant }}</option>{% endif %}
             {% for option in slot.options %}
             <option dir="auto" value="{{ option.id }}"{% if option.id == slot.selected.id %} selected{% endif %}>{{ loop.index }} · {{ option.label or option.sign }}</option>
             {% endfor %}
@@ -75,7 +81,7 @@
           {% for option in slot.options %}<li>{{ sourceLink(slot, option) }}</li>{% endfor %}
         </ol>
         {% else %}
-        <span>{{ t.entry }} · {{ sourceLink(slot, slot.selected) }}</span>
+        <span>{{ t.entry }} · {{ sourceLink(slot, slot.options[0]) }}</span>
         {% endif %}
       </section>
       {% else %}
