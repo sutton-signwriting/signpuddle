@@ -350,7 +350,7 @@ main:has(> .access-title) { max-width: 34rem; margin: clamp(1rem, 6vh, 4rem) aut
 .bookmark button[value=remove] { background: #f3f2fd; }
 .meaning .bookmark { justify-content: start; padding-inline: 0; }
 #account-removed:not(:target), #visit-removed:not(:target), .bookmark [role=status] { display: none; }
-.bookmark button:target + [role=status], #preview:target .bookmark [role=status] {
+.bookmark p[role=status], .bookmark button:target + [role=status], #preview:target .bookmark [role=status] {
   display: block;
   flex-basis: 100%;
 }

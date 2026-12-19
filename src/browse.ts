@@ -40,7 +40,8 @@ async function entryPage(
   return templates.render('entry.njk', { ...context, entry, result, image: image?.toString('base64') });
 }
 
-export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge, media = false, origin?: string) {
+export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge, media = false, registration?: { origin: string; isNexus?: boolean }) {
+  const origin = registration?.origin;
   const routes = Router();
   async function downloads(cid?: string) {
     if (!media || !cid) return;
@@ -329,6 +330,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
           csrf: sessions?.csrfToken(req), media: media && await attachments(db, cid, eid, principal?.id),
           termLanguages: [...new Set(terms.map(item => item.label).filter(Boolean))],
           ...context, drafts, terms, cid, levels, signIn, root, entryUrl, bookmark,
+          signInToSave: registration?.isNexus && signIn?.includes('?') && signIn + '&task=save',
           destination: entryUrl(eid), switches: switches(),
           back: unselected ? localized(locale, unselected) : split && localized(locale, split.back) + '#' + (split.hit ?? 'card') + '-' + entry.id, hit: split?.hit,
         }));

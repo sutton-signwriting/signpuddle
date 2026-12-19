@@ -36,7 +36,8 @@ export class SessionEnded extends Error {}
 export class ConfirmationRequired extends Error {}
 export class AuthorizationRequired extends Error {}
 export type Activity = 'user' | 'background' | 'poll';
-export type Actor = { sessionId: string; id: string };
+export type PendingSave = { entry: string; path: string; expires: Date };
+export type Actor = { sessionId: string; id: string; pendingSave?: PendingSave & { confirmation: string } };
 
 type Session = { sessionId: string; locale: Locale; recent: boolean } & ({ id: string } | { id: undefined });
 export type WriteCheck = 'ordinary' | 'site' | 'privileged';

@@ -135,14 +135,15 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 024 and grant the web role the following additional permissions.
+migrations through 025 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
 GRANT SELECT (id, entry_reference) ON entries TO signpuddle;
 GRANT SELECT, INSERT, UPDATE (locale) ON principals TO signpuddle;
 GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, first_activity, refresh_ciphertext,
-  access_token, access_expires_at, recent_auth_time, additional_sids) ON partner_sessions TO signpuddle;
+  access_token, access_expires_at, recent_auth_time, additional_sids,
+  save_entry, save_path, save_confirmation, save_expires_at) ON partner_sessions TO signpuddle;
 GRANT SELECT, INSERT, UPDATE (closing_at, grant_cache) ON partner_session_status TO signpuddle;
 GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON partner_ended_sessions TO signpuddle;
 GRANT SELECT, INSERT, DELETE ON saved_entries TO signpuddle;
@@ -174,9 +175,14 @@ and personalized pages.
 
 Use **Sign in** on a Collection or Entry. For the three registrations above,
 Login must advertise a same-origin pushed authorization request endpoint.
-SignPuddle sends Login the read action and decimal Entry number. Reading
-state stays on SignPuddle. A failed push stops sign-in. Independent OIDC
-registrations keep ordinary sign-in without Entry context.
+SignPuddle sends Login the read or save action and decimal Entry number.
+Reading state stays on SignPuddle. A failed push stops sign-in. Independent
+OIDC registrations keep ordinary sign-in without Entry context.
+
+**Sign in to save** returns to the Entry for a separate **Save to account**
+confirmation. This choice expires after five minutes. **Start again** opens
+a new five-minute window without saving or signing in again. The Login
+authorization request has its own ten-minute limit.
 
 Login offers eligible readers and writers a device choice. The default
 session ends after eight hours or two hours idle.

@@ -90,7 +90,7 @@ export async function login(listen, host, client = 'synthetic') {
   app.post('/push', express.urlencoded({ extended: false }), (req, res) => {
     if (response.pushUnavailable) return res.sendStatus(503);
     if (req.headers.authorization !== basic || req.body.client_id !== client) return res.sendStatus(401);
-    if (!/^read:[1-9][0-9]{0,15}$/.test(req.body.signpuddle)) return res.sendStatus(400);
+    if (!/^(?:read|save):[1-9][0-9]{0,15}$/.test(req.body.signpuddle)) return res.sendStatus(400);
     const request_uri = 'urn:ietf:params:oauth:request_uri:' + randomUUID();
     pushes.push(req.body);
     requests.set(request_uri, req.body);
@@ -226,6 +226,7 @@ export async function grantWebAccess(owner) {
     GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON partner_ended_sessions TO health_probe;
     GRANT SELECT, INSERT, UPDATE (closing_at, grant_cache) ON partner_session_status TO health_probe;
     GRANT SELECT, INSERT, UPDATE (locale) ON principals TO health_probe;
-    GRANT SELECT, INSERT, DELETE, UPDATE (recent_auth_time, additional_sids, last_activity, first_activity, refresh_ciphertext, access_token, access_expires_at) ON partner_sessions TO health_probe;
+    GRANT SELECT, INSERT, DELETE, UPDATE (recent_auth_time, additional_sids, last_activity, first_activity, refresh_ciphertext, access_token, access_expires_at,
+  save_entry, save_path, save_confirmation, save_expires_at) ON partner_sessions TO health_probe;
   `);
 }

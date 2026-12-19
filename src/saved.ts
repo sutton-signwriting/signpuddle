@@ -1,11 +1,28 @@
 import type { Request } from 'express';
-import type { Pool } from 'pg';
-import { bookmarkChange, bookmarkForms } from './bookmark-form.js';
+import type { Pool, PoolClient } from 'pg';
+import { bookmarkDestination } from './browse-paths.js';
+import { bookmarkChange, bookmarkForms, bookmarkToken } from './bookmark-form.js';
 import { digest, handle, type Actor, type SessionStore } from './session-store.js';
 import { writeCollection } from './write-auth.js';
 
-function accountKey(req: Request, actor: Actor) {
-  return digest(JSON.stringify(['saved', actor.id, actor.sessionId, handle(req)]));
+function accountKey(req: Request, actor: Actor, confirmation?: string) {
+  return digest(JSON.stringify(['saved', actor.id, actor.sessionId, handle(req), confirmation]));
+}
+
+type Confirmation = NonNullable<Actor['pendingSave']>;
+
+function confirmationForm(req: Request, actor: Actor, action: string, pending: Confirmation,
+  change = Date.now() >= pending.expires.getTime() ? 'restart' : 'confirm') {
+  const key = accountKey(req, actor, pending.confirmation);
+  const path = pending.path;
+  return { action, change, path, csrf: bookmarkToken(key, action, change, path) };
+}
+
+function pendingChange(req: Request, actor: Actor, pending: Confirmation) {
+  const { change, path, csrf } = req.body;
+  if (change !== 'confirm' && change !== 'restart') return;
+  const expected = confirmationForm(req, actor, req.path, pending, change);
+  if (path === expected.path && csrf === expected.csrf) return { change, path: expected.path };
 }
 
 // Read membership for the visible page only, regardless of the size of the account list.
@@ -13,25 +30,70 @@ export async function accountForms(db: Pool, req: Request, actor: Actor, page: s
   const ids = cards.map(card => card.id);
   const key = accountKey(req, actor);
   // Saved results and their buttons must reflect the same snapshot.
-  if (filtered) return bookmarkForms('account', key, page, ids);
-  const { rows } = await db.query<{ entry_id: string }>(
+  const saved = filtered ? ids : (await db.query<{ entry_id: string }>(
     'SELECT entry_id FROM saved_entries WHERE principal_id=$1 AND entry_id=ANY($2::uuid[])',
-    [actor.id, ids]);
-  return bookmarkForms('account', key, page, rows.map(row => row.entry_id));
+    [actor.id, ids])).rows.map(row => row.entry_id);
+  const direct = bookmarkForms('account', key, page, saved);
+  const pending = actor.pendingSave;
+  return {
+    saved: direct.saved,
+    form(entry: string, id: string, preview: boolean) {
+      if (pending?.entry === id) return confirmationForm(req, actor, entry + '/save', pending);
+      return direct.form(entry, id, preview);
+    },
+  };
+}
+
+class ExpiredSave extends Error {}
+
+async function finishSave(db: PoolClient, actor: Actor, pending: Confirmation, restart: boolean) {
+  const binding = [actor.sessionId, actor.id, pending.entry, pending.confirmation, new Date(Date.now())];
+  const matches = 'id=$1 AND principal_id=$2 AND save_entry=$3 AND save_confirmation=$4';
+  if (restart) {
+    const renewed = await db.query(`UPDATE partner_sessions SET save_confirmation=gen_random_uuid(),
+      save_expires_at=greatest(clock_timestamp(), $5) + interval '5 minutes'
+      WHERE ${matches} AND save_expires_at <= greatest(clock_timestamp(), $5)`, binding);
+    return renewed.rowCount ? { path: pending.path } : 403;
+  }
+  // The session is locked. A competing confirmation may have won since the form was read.
+  const current = await db.query(`SELECT save_expires_at > greatest(clock_timestamp(), $5) AS live
+    FROM partner_sessions WHERE ${matches}`, binding);
+  if (!current.rowCount) return 403;
+  if (current.rows[0].live) {
+    await addSave(db, actor.id, pending.entry);
+    // A concurrent save on another device can hold the unique key past the deadline.
+    const consumed = await db.query(`UPDATE partner_sessions SET save_entry=NULL, save_path=NULL,
+      save_confirmation=NULL, save_expires_at=NULL WHERE ${matches}
+      AND save_expires_at > greatest(clock_timestamp(), $5)`, [...binding.slice(0, 4), new Date(Date.now())]);
+    if (!consumed.rowCount) throw new ExpiredSave();
+    if (!pending.path.includes('#')) return { path: bookmarkDestination(pending.path, pending.entry, false, false, 'account') };
+  }
+  return { path: pending.path };
+}
+
+function addSave(db: PoolClient, principal: string, entry: string) {
+  return db.query('INSERT INTO saved_entries (principal_id, entry_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+    [principal, entry]);
 }
 
 export async function changeSaved(sessions: SessionStore, actor: Actor, req: Request, cid: string, eid: string) {
-  const form = bookmarkChange(req, accountKey(req, actor));
-  if (!form || Object.keys(req.body).length !== 3 || Object.keys(req.query).length) return 403;
+  if (Object.keys(req.body ?? {}).length !== 3 || Object.keys(req.query).length) return 403;
+  const pending = actor.pendingSave?.entry === eid.toLowerCase() ? actor.pendingSave : undefined;
+  const form = pending ? pendingChange(req, actor, pending) : bookmarkChange(req, accountKey(req, actor));
+  if (!form) return 403;
   const { change, path } = form;
-  return writeCollection(sessions, actor, {
-    role: 'view', target: { owner: actor.id, cid, eid },
-    async commit({ db }) {
-      const sql = change === 'add'
-        ? 'INSERT INTO saved_entries (principal_id, entry_id) VALUES ($1,$2) ON CONFLICT DO NOTHING'
-        : 'DELETE FROM saved_entries WHERE principal_id=$1 AND entry_id=$2';
-      await db.query(sql, [actor.id, eid]);
-      return { path };
-    },
-  });
+  try {
+    return await writeCollection(sessions, actor, {
+      role: 'view', target: { owner: actor.id, cid, eid },
+      async commit({ db }) {
+        if (pending) return finishSave(db, actor, pending, change === 'restart');
+        if (change === 'add') await addSave(db, actor.id, eid);
+        else await db.query('DELETE FROM saved_entries WHERE principal_id=$1 AND entry_id=$2', [actor.id, eid]);
+        return { path };
+      },
+    });
+  } catch (error) {
+    if (error instanceof ExpiredSave) return { path };
+    throw error;
+  }
 }

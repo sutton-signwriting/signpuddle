@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import type { Request } from 'express';
 import { bookmarkDestination } from './browse-paths.js';
 
-function bookmarkToken(key: Buffer, action: string, change: string, path: string) {
+export function bookmarkToken(key: Buffer, action: string, change: string, path: string) {
   return createHmac('sha256', key).update(JSON.stringify([action, change, path])).digest('base64url');
 }
 

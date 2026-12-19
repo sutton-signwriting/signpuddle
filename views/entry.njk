@@ -36,6 +36,7 @@
       {% if entry.text %}<p dir="auto">{{ entry.text }}</p>{% endif %}
       {% if entry.attribution %}<p>{{ t.attribution }} · <bdi>{{ entry.attribution }}</bdi></p>{% endif %}
       <nav>
+        {% if signInToSave %}<a href="{{ signInToSave }}">{{ t.signInToSave }}</a>{% endif %}
         <a rel="bookmark" href="{{ destination }}">{{ t.share }}</a>
         {% if entry.level >= levels.edit %}<a href="{{ links.edit(cid, entry.id) }}">{{ t.editEntry }}</a>{% endif %}
         {% if entry.level >= levels.manage %}<a href="{{ links.delete(cid, entry.id) }}">{{ t.deleteEntry }}</a>{% endif %}

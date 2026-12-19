@@ -4,7 +4,7 @@ import { covers, siteGrants } from './policy.js';
 import { fetchUserInfo, tokenRevocation, WWWAuthenticateChallengeError } from 'openid-client';
 import {
   AuthorizationRequired, ConfirmationRequired, SessionEnded, SessionStore, deadline, digest, handle,
-  interactive, recent, seconds, type Activity, type Actor, type Change, type WriteCheck,
+  interactive, recent, seconds, type Activity, type Actor, type Change, type PendingSave, type WriteCheck,
 } from './session-store.js';
 import type { Request } from 'express';
 import type { Pool, PoolClient } from 'pg';
@@ -38,6 +38,10 @@ interface SessionRow {
   access_token: string;
   access_expires_at: Date;
   refresh_ciphertext: Buffer | null;
+  save_entry: string | null;
+  save_path: string | null;
+  save_confirmation: string | null;
+  save_expires_at: Date | null;
 }
 
 async function liveTime(db: PoolClient, id: string, final = false) {
@@ -146,15 +150,15 @@ export class Sessions extends SessionStore {
     return !ended.rowCount;
   }
 
-  async signInInitiator(req: Request, path: string) {
+  async signInInitiator(req: Request, path: string, save: boolean) {
     const value = handle(req);
     const current = value && await this.liveSnapshot(value);
     const sessionId = current ? current.row.id : undefined;
     const actor = current && current.at < seconds(current.row.access_expires_at) ? current.row.principal_id : undefined;
-    return { actor, sessionId, binding: digest(JSON.stringify([value, sessionId, path])) };
+    return { actor, sessionId, binding: digest(JSON.stringify([value, sessionId, path, save])) };
   }
 
-  async open(req: Request, authorization: Authorization, expires: Date, sessionId?: string) {
+  async open(req: Request, authorization: Authorization, expires: Date, sessionId?: string, pending?: PendingSave) {
     const { sub, sid, authTime, accessToken, expiresAt, remembered, absolute } = authorization;
     const locale = preferredLocale(authorization.locale);
     const id = randomUUID();
@@ -176,14 +180,17 @@ export class Sessions extends SessionStore {
         ), opened AS (
           INSERT INTO partner_sessions
             (handle_digest, principal_id, client_id, sid, signed_in_at, last_activity,
-              access_token, access_expires_at, remembered, id, refresh_ciphertext)
-          SELECT $6, id, $7, $8, to_timestamp($9), $5, $10, to_timestamp($11), $12, $14, $15 FROM principal
+              access_token, access_expires_at, remembered, id, refresh_ciphertext,
+              save_entry, save_path, save_confirmation, save_expires_at)
+          SELECT $6, id, $7, $8, to_timestamp($9), $5, $10, to_timestamp($11), $12, $14, $15,
+            $17, $18, $19, $20 FROM principal
           WHERE clock_timestamp() < least(to_timestamp($11), to_timestamp($13), $16::timestamptz) RETURNING id
         )
         INSERT INTO partner_session_status (session_id) SELECT id FROM opened
       `, [this.login.issuer, sub, locale, previous && digest(previous), new Date(Date.now()),
-        digest(value), this.login.clientId, sid, authTime, accessToken, expiresAt, remembered, absolute, id, ciphertext, expires]);
-      if (!result.rowCount) throw new AuthorizationRequired();
+        digest(value), this.login.clientId, sid, authTime, accessToken, expiresAt, remembered, absolute, id, ciphertext, expires,
+        pending?.entry, pending?.path, pending && randomUUID(), pending?.expires]);
+      if (!result.rowCount || (expires && Date.now() >= expires.getTime())) throw new AuthorizationRequired();
       return { value, locale, maxAge: remembered ? absolute * 1000 - Date.now() : undefined };
     });
   }
@@ -385,6 +392,9 @@ export class Sessions extends SessionStore {
     if (checkedAt >= Math.min(limit, seconds(row.access_expires_at))) return;
     const confirmed = recent(row.recent_auth_time, checkedAt);
     if (authorization?.intent === 'step-up' && !confirmed) return;
-    return { ...session, id: row.principal_id, recent: confirmed };
+    const pendingSave = row.save_entry && row.save_confirmation && row.save_path && row.save_expires_at
+      ? { entry: row.save_entry, confirmation: row.save_confirmation, path: row.save_path, expires: row.save_expires_at }
+      : undefined;
+    return { ...session, id: row.principal_id, recent: confirmed, pendingSave };
   }
 }

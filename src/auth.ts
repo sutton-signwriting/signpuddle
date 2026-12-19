@@ -95,7 +95,8 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     }).href;
   });
   routes.get('/auth/sign-in', throttle, async (req, res) => {
-    await start(res, req.query.returnTo, 'sign-in');
+    if (req.query.task !== undefined && req.query.task !== 'save') return failure(res, 400);
+    await start(res, req.query.returnTo, 'sign-in', undefined, req.query.task === 'save');
   });
   routes.post('/auth/continue', throttle, form, protect, async (req, res) => {
     const session = await sessions.use(req, 'background');
@@ -109,16 +110,17 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     res.locals.locale = res.locals.explicitLocale ?? session.locale;
     await start(res, sessionPath(res.locals.explicitLocale), 'step-up', session.sessionId);
   });
-  async function start(res: Response, path: unknown, intent: Intent, sessionId?: string) {
+  async function start(res: Response, path: unknown, intent: Intent, sessionId?: string, save = false) {
     const target = destination(path, intent);
-    if (!target) return failure(res, 400);
+    if (!target || (save && (!login.isNexus || !target.entry))) return failure(res, 400);
     res.locals.locale = target.locale ?? res.locals.locale;
-    const initiator = intent === 'sign-in' ? await sessions.signInInitiator(res.req, target.path) : undefined;
+    const initiator = intent === 'sign-in' ? await sessions.signInInitiator(res.req, target.path, save) : undefined;
     let reference;
     if (login.isNexus && intent === 'sign-in' && target.entry) {
       reference = await entryReference(db, target.entry, initiator?.actor);
       if (!reference) return failure(res, 404);
     }
+    const started = new Date(Date.now());
     const config = await login.configuration();
     const state = oidc.randomState();
     const binding = oidc.randomState();
@@ -136,14 +138,16 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
       code_challenge: await oidc.calculatePKCECodeChallenge(verifier),
     };
     const url = reference
-      ? await oidc.buildAuthorizationUrlWithPAR(config, { ...parameters, signpuddle: 'read:' + reference })
+      ? await oidc.buildAuthorizationUrlWithPAR(config, { ...parameters, signpuddle: (save ? 'save:' : 'read:') + reference })
       : oidc.buildAuthorizationUrl(config, parameters);
     await db.query('DELETE FROM auth_transactions WHERE expires_at <= clock_timestamp()');
     await db.query(`INSERT INTO auth_transactions
-      (state_digest, browser_digest, issuer, client_id, redirect_uri, intent, nonce, verifier, return_path, session_id, initiator_digest)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+      (state_digest, browser_digest, issuer, client_id, redirect_uri, intent, nonce, verifier, return_path,
+        session_id, initiator_digest, save_expires_at, expires_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, CASE WHEN $12 THEN $13::timestamptz + interval '5 minutes' END,
+        $13::timestamptz + interval '10 minutes')`,
       [digest(state), digest(binding), login.issuer, login.clientId, login.callback, intent, nonce, verifier, target.path, sessionId,
-        initiator?.binding]);
+        initiator?.binding, save, started]);
     res.cookie(bindingName, binding, { ...cookie, maxAge: 600_000 }).redirect(303, url.href);
   }
   routes.get('/auth/callback', async (req, res) => {
@@ -153,14 +157,15 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     const state = url.searchParams.get('state');
     if (!binding || !state) return failure(res, 400);
     const { rows: [transaction] } = await db.query<{
-      expires_at: Date; nonce: string; verifier: string; return_path: string; intent: Intent; session_id: string | null; initiator_digest: Buffer | null;
+      expires_at: Date; save_expires_at: Date | null; nonce: string; verifier: string; return_path: string;
+      intent: Intent; session_id: string | null; initiator_digest: Buffer | null;
     }>(`
       DELETE FROM auth_transactions
       WHERE state_digest=$1 AND browser_digest=$2 AND issuer=$3 AND client_id=$4 AND redirect_uri=$5
         AND expires_at > clock_timestamp()
-      RETURNING expires_at, nonce, verifier, return_path, intent, session_id, initiator_digest
+      RETURNING expires_at, save_expires_at, nonce, verifier, return_path, intent, session_id, initiator_digest
     `, [digest(state), digest(binding), login.issuer, login.clientId, login.callback]);
-    if (!transaction) return failure(res, 400);
+    if (!transaction || (transaction.intent === 'sign-in' && Date.now() >= transaction.expires_at.getTime())) return failure(res, 400);
     res.clearCookie(bindingName, cookie);
     const target = destination(transaction.return_path, transaction.intent);
     if (!target) return failure(res, 400);
@@ -169,7 +174,7 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     if (params.get('iss') !== login.issuer || ['state', 'iss', 'code', 'error'].some(key => params.getAll(key).length > 1)) {
       return failure(res, 400);
     }
-    const initiator = transaction.intent === 'sign-in' ? await sessions.signInInitiator(req, target.path) : undefined;
+    const initiator = transaction.intent === 'sign-in' ? await sessions.signInInitiator(req, target.path, !!transaction.save_expires_at) : undefined;
     if (initiator && !transaction.initiator_digest?.equals(initiator.binding)) {
       return failure(res, 403);
     }
@@ -201,10 +206,13 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
       if (!session?.id) return failure(res, 403);
       return resume(target.path);
     }
-    const session = await sessions.open(req, authorization, transaction.expires_at, initiator?.sessionId);
+    const pending = transaction.save_expires_at && target.entry
+      ? { entry: target.entry.eid, path: signedInDestination(target, res.locals.locale), expires: transaction.save_expires_at }
+      : undefined;
+    const session = await sessions.open(req, authorization, transaction.expires_at, initiator?.sessionId, pending);
     if (!session) return failure(res, 403);
     res.cookie(sessionName, session.value, { ...cookie, maxAge: session.maxAge })
-      .redirect(303, signedInDestination(target, session.locale));
+      .redirect(303, pending?.path ?? signedInDestination(target, session.locale));
   });
   routes.get('/signed-out', (req, res) => {
     const locale = supportedLocale(req.query.state);
