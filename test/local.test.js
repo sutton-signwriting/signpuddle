@@ -346,9 +346,18 @@ test('a disabled admin cannot count as the last remaining Collection administrat
     kind: 'dictionary', icon: '📘', public_level: '0', registered_level: '0',
   });
   const path = created.headers.get('location') + '/admin';
-  const grant = (account, level, revision) => post(path, creator.cookie, {
-    csrf: creator.csrf, action: 'grant', account, level, revision,
-  });
+  const grant = async (member, level, revision) => {
+    const proposed = await post(path + '/members', creator.cookie, {
+      csrf: creator.csrf, action: 'review', member, level, revision,
+    });
+    if (proposed.status !== 303) return proposed;
+    const url = proposed.headers.get('location');
+    const html = await (await get(url, creator.cookie)).text();
+    assert.ok(html.includes(member));
+    assert.doesNotMatch(html, /Site Grants|Login/);
+    const review = /name="review" value="([\w-]+)"/.exec(html)[1];
+    return post(url, creator.cookie, { csrf: creator.csrf, action: 'confirm', review });
+  };
   assert.equal((await grant(backup.id, '5', '1')).status, 303);
   assert.equal(cli(['disable', 'Deputy']), 0);
   const disabledAccess = await (await get(path + '/members?member=' + backup.id, creator.cookie)).text();

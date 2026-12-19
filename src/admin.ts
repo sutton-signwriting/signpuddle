@@ -5,6 +5,7 @@ import type { Pool } from 'pg';
 import {
   type Withdraw, administer, requireLevel, AdminError, createCollection, changeGrant, icons, kinds, loadPolicy, inspectMembers,
 } from './administration.js';
+import { grantReview, proposeGrant } from './grant-review.js';
 import { writeCollection } from './write-auth.js';
 import { isUuid } from './collections.js';
 import { languages, locales, uiContext } from './catalogs/v1/index.js';
@@ -18,7 +19,8 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
   const routes = Router({ caseSensitive: true, strict: true });
   const parse = urlencoded({ extended: false, limit: '32kb' });
   const paths = ['/:locale/collections/new', '/:locale/collections/:cid/recover',
-    '/:locale/collections/:cid/admin', '/:locale/collections/:cid/admin/members'];
+    '/:locale/collections/:cid/admin', '/:locale/collections/:cid/admin/members',
+    '/:locale/collections/:cid/admin/reviews/:reviewId'];
   routes.all(paths, (req, res, next) => {
     const locale = locales.find(tag => tag === req.params.locale);
     if (!locale || !['GET', 'HEAD', 'POST'].includes(req.method)) return next('route');
@@ -36,6 +38,8 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
   }, async (req, res) => {
     const locale = res.locals.locale;
     const cid = req.params.cid as string | undefined;
+    const reviewId = req.params.reviewId as string | undefined;
+    const members = req.path.endsWith('/members');
     const recover = req.path.endsWith('/recover');
     const settings = !!cid && !recover;
     const context = pageContext(locale, true);
@@ -43,19 +47,20 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
     const write = req.method === 'POST';
     const selection = !cid && !write ? req.query.recover : undefined;
     const recoveryPath = typeof selection === 'string' && isUuid(selection) ? links.recover(selection) : undefined;
-    const path = !cid ? recoveryPath ?? links.newCollection : recover ? links.recover(cid) : links.admin(cid);
+    const path = !cid ? recoveryPath ?? links.newCollection : reviewId ? links.grantReview(cid, reviewId)
+      : recover ? links.recover(cid) : links.admin(cid);
     const csrf = sessions.csrfToken(req);
     const fail = (status: number, conflict?: AdminError['conflict']) => {
       const messages: Record<number, string> = {
         401: t.signInRequired, 403: t.forbidden, 404: t.missing,
-        409: t[conflict ?? 'conflict'], 422: t.invalidCollection,
+        409: t[conflict ?? 'conflict'], 422: members || reviewId ? t.invalidGrant : t.invalidCollection,
       };
       const message = messages[status] ?? t.unavailable;
       res.status(status).send(templates.render('error.njk', {
         ...context, message, signIn: status === 401 && '/auth/sign-in',
       }));
     };
-    if (cid && !isUuid(cid)) return fail(404);
+    if ((cid && !isUuid(cid)) || (reviewId && !isUuid(reviewId))) return fail(404);
     if (write && (!csrf || req.body?.csrf !== csrf || req.get('origin') !== login.origin)) return fail(403);
     const continued = !write && req.query.continued === '1';
     let actor;
@@ -67,8 +72,29 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
     if (!actor) return fail(401);
     if (!actor.id) return write ? start(res, path, 'continue', actor.sessionId) : fail(401);
     try {
-      const members = req.path.endsWith('/members');
-      if (members && write) return fail(404);
+      if (cid && reviewId) {
+        if (write && (!['confirm', 'cancel'].includes(req.body.action) || typeof req.body.review !== 'string' ||
+            Object.keys(req.body).some(key => !['csrf', 'action', 'review'].includes(key)))) return fail(422);
+        const result = await grantReview(db, sessions, actor, cid, reviewId, write ? req.body : undefined);
+        if (write && !result.stale) return res.redirect(303, links.members(cid, result.proposal.page, result.person.account));
+        const switches = locales.map(tag => ({ tag, name: languages[tag], href: switchLocale({ locale, path }, tag) }));
+        return res.status(result.stale ? 409 : 200).send(templates.render('grant-review.njk', {
+          ...context, ...result, roles, csrf, path, local: !login.issuer, switches,
+        }));
+      }
+      if (members && cid && write) {
+        const { action, member, level, revision, page = '1' } = req.body;
+        if (action !== 'review' || typeof member !== 'string' || !isUuid(member) ||
+            typeof level !== 'string' || !/^[0-5]$/.test(level) ||
+            typeof revision !== 'string' || !/^[1-9]\d{0,9}$/.test(revision) ||
+            typeof page !== 'string' || !/^[1-9]\d{0,7}$/.test(page) ||
+            Object.keys(req.body).some(key => !['csrf', 'action', 'member', 'level', 'revision', 'page'].includes(key))) return fail(422);
+        const result = await proposeGrant(sessions, actor, cid, member, Number(level), revision, Number(page));
+        if (typeof result === 'string') return res.redirect(303, links.grantReview(cid, result));
+        return res.status(409).send(templates.render('grant-review.njk', {
+          ...context, ...result, roles, csrf, local: !login.issuer, stale: true,
+        }));
+      }
       if (members && cid && actor.recent) {
         const { page, member, invalid, correction } = memberPage(req.query);
         const result = await inspectMembers(sessions, actor, cid, page, member);
@@ -111,7 +137,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
         role: recover ? 'recover' : ['metadata', 'refresh'].includes(req.body.action) ? 'manage' : 'admin',
         async commit({ db, item, authority }) {
           if (recover) await changeGrant(db, item, actor.id, actor.id, levels.admin, 'recover', authority);
-          else await administer(db, item, actor.id, authority, req.body, withdraw);
+          else await administer(db, item, actor.id, req.body, withdraw);
           return item.id;
         },
       }) : await sessions.privileged(actor, async (client, authority) => {
@@ -123,7 +149,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
       res.redirect(303, archived ? localized(locale, '/') : links.collection(id));
     } catch (error) {
       if (error instanceof ConfirmationRequired) {
-        if (!write) return res.redirect(path);
+        if (!write && !reviewId) return res.redirect(path);
         return start(res, path, 'step-up', actor.sessionId);
       }
       if (error instanceof AuthorizationRequired) {

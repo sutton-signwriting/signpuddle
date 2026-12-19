@@ -181,6 +181,7 @@ export function protectedPages(locale: Locale) {
     drafts: localized(locale, '/drafts'),
     newCollection: localized(locale, '/collections/new'),
     admin: (cid: string) => collection(cid) + '/admin',
+    grantReview: (cid: string, review: string) => collection(cid) + '/admin/reviews/' + review,
     members(cid: string, page = 1, member?: string) {
       const params = new URLSearchParams();
       if (page > 1) params.set('page', String(page));
@@ -213,8 +214,9 @@ function protectedReturn(locale: Locale, path: string, intent: Intent) {
   if (path === pages.drafts) return intent !== 'step-up';
   if (path === pages.newCollection) return intent !== 'sign-in';
   // Compare the entire path to the generated page, including its prefix and IDs.
-  const [, , , cid, , id] = path.split('/');
+  const [, , , cid, , id, review] = path.split('/');
   if (!isUuid(cid)) return false;
+  if (isUuid(review) && path === pages.grantReview(cid, review)) return intent !== 'sign-in';
   if (path === pages.admin(cid) || path === pages.recover(cid)) return intent !== 'sign-in';
   if (path === pages.reassign(cid)) return true;
   if (path === pages.newEntry(cid) || path === pages.imports(cid)) return intent !== 'step-up';

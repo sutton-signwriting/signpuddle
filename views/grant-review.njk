@@ -1,0 +1,39 @@
+{% extends "layout.njk" %}
+{% macro levelName(level) %}{{ t[roles[level - 1]] if level else t['none'] }}{% endmacro %}
+{% block title %}{{ t.reviewGrant }} · {{ item.name }}{% endblock %}
+{% block content %}
+<h1 {% if not stale %}tabindex="-1" autofocus{% endif %}>{{ t.reviewGrant }}</h1>
+{% if stale %}<p role="alert" tabindex="-1" autofocus>{{ t.staleGrant }}</p>{% endif %}
+<article class="grant-review">
+  <h2><bdi>{{ item.name }}</bdi></h2>
+  <p>{{ t.localAccount if local else t.globalAccount }} <bdi dir="ltr">{{ person.account }}</bdi></p>
+  <table>
+    <thead><tr><th scope="col">{{ t.level }}</th><th scope="col">{{ t.grantBefore }}</th><th scope="col">{{ t.grantAfter }}</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">{{ t.explicitGrant }}</th><td>{{ levelName(person.level) }}</td><td>{{ levelName(proposal.level) }}</td></tr>
+      <tr><th scope="row">{{ t.collectionAccess }}</th><td>{{ levelName(person.access) }}</td><td>{{ levelName(person.proposedAccess) }}</td></tr>
+    </tbody>
+  </table>
+  <p>{{ t.public_level }} · {{ levelName(item.public_level) }}</p>
+  <p>{{ t.registered_level }} · {{ levelName(item.registered_level) }}</p>
+  {% if person.disabled %}<p>{{ t.disabledAccount }} · {{ t.disabledAccess }}</p>{% else %}<p>{{ t.accessHint }}</p>{% endif %}
+  {% if person.proposedOwnerEdit %}<p>{{ t.ownerAccess }}</p>{% endif %}
+  {% if not proposal.level and not item.public_level %}<p><strong>{{ t.losePrivate }}</strong></p>{% endif %}
+  {% if item.require_site_grant %}<p>{{ t.siteRequired }}</p>{% endif %}
+  <p>{{ t.sameOwnership }}{% if not local %} {{ t.sameSiteGrants }}{% endif %}</p>
+  {% if stale %}
+    {% set selected = person %}
+    {% set page = proposal.page %}
+    {% set proposed = proposal.level %}
+    {% include "grant-form.njk" %}
+    <p><a href="{{ links.members(item.id, page, person.account) }}">{{ t.cancel }}</a></p>
+  {% else %}
+  <form method="post" action="{{ path }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="review" value="{{ review }}">
+    <button name="action" value="confirm">{{ t.confirmGrant }}</button>
+    <button name="action" value="cancel">{{ t.cancel }}</button>
+  </form>
+  {% endif %}
+</article>
+{% endblock %}

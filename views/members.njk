@@ -10,6 +10,7 @@
 <div class="members{% if selected %} inspecting{% endif %}">
   <article class="roster">
     <h2>{{ t.members }} ({{ total }})</h2>
+    <h3>{{ t.addPerson }}</h3>
     <p id="member-help">{{ t.memberHint }}</p>
     <form method="get" action="{{ links.members(cid) }}">
       {% if page > 1 %}<input type="hidden" name="page" value="{{ page }}">{% endif %}
@@ -58,16 +59,7 @@
     {% if item.require_site_grant %}<p>{{ t.siteRequired }}</p>{% endif %}
     {% endif %}
     {% if not selected.self %}
-    <form method="post" action="{{ path }}">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <input type="hidden" name="revision" value="{{ item.policy_revision }}">
-      <input type="hidden" name="{{ 'account' if local else 'subject' }}" value="{{ selected.account }}">
-      <label>{{ t.level }}<select name="level" required>
-        {% if selected.level %}<option value="0">{{ t.revoke }}</option>{% else %}<option value="">{{ t['none'] }}</option>{% endif %}
-        {% for role in roles %}<option value="{{ loop.index }}"{% if selected.level == loop.index %} selected{% endif %}>{{ t[role] }}</option>{% endfor %}
-      </select></label>
-      <button name="action" value="grant">{{ t.saveGrant }}</button>
-    </form>
+    {% include "grant-form.njk" %}
     {% endif %}
   </article>
   {% else %}

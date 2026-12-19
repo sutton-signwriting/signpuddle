@@ -1,0 +1,12 @@
+<form method="post" action="{{ links.members(item.id) }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="revision" value="{{ item.policy_revision }}">
+  <input type="hidden" name="page" value="{{ page }}">
+  <input type="hidden" name="member" value="{{ selected.account }}">
+  <label>{{ t.level }}<select name="level" required>
+    <option value="">{{ t.chooseLevel }}</option>
+    {% if selected.level %}<option value="0"{% if proposed == 0 %} selected{% endif %}>{{ t.revoke }}</option>{% endif %}
+    {% for role in roles %}<option value="{{ loop.index }}"{% if selected.level == loop.index %} disabled{% elif proposed == loop.index %} selected{% endif %}>{{ t[role] }}</option>{% endfor %}
+  </select></label>
+  <button name="action" value="review">{{ t.reviewGrant }}</button>
+</form>

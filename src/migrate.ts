@@ -65,6 +65,7 @@ try {
     [31, 'db/031-legacy-entry-transfers.sql'],
     [32, 'db/032-entry-reassignment.sql'],
     [33, 'db/033-authorization-revision.sql'],
+    [34, 'db/034-grant-reviews.sql'],
   ] as const) {
     if ((await db.query('SELECT version FROM schema_migrations WHERE version = $1', [version])).rowCount) continue;
     await db.query(await readFile(file, 'utf8'));

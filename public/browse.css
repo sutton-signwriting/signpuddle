@@ -519,3 +519,10 @@ main:has(> .access-title) { max-width: 34rem; margin: clamp(1rem, 6vh, 4rem) aut
   .members { grid-template-columns: minmax(0, 1fr); }
   .members.inspecting .roster, .choose-member { display: none; }
 }
+
+.grant-review { max-width: 42rem; margin-inline: auto; }
+.grant-review table { width: 100%; margin-block: 1rem; background: #f3f2fd; border-radius: .75rem; }
+.grant-review :is(th, td) { text-align: start; padding: .5rem; }
+.grant-review td:last-child { font-weight: 800; color: #413192; }
+.grant-review form { margin-top: 1.25rem; }
+.grant-review button[value=cancel] { background: white; color: var(--accent); }

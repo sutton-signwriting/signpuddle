@@ -1,6 +1,6 @@
 import { replaceMapping } from './alphabet.js';
 import type { Actor, Authority, SessionStore } from './session-store.js';
-import { isUuid, uuidPattern } from './collections.js';
+import { uuidPattern } from './collections.js';
 import type { Pool, PoolClient } from 'pg';
 import { levels, validPlace } from './policy.js';
 
@@ -71,18 +71,55 @@ export async function loadPolicy(db: Pool | PoolClient, cid: string, actor: stri
 const memberPageSize = 12;
 type Member = { account: string; level: number; self: boolean; disabled: boolean };
 
+function accountSource(authority: Authority) {
+  const local = authority.mode === 'local';
+  return {
+    account: local ? 'p.id::text' : 'p.subject',
+    accounts: local ? 'principals p JOIN local_accounts l ON l.principal_id=p.id' : 'principals p',
+    disabled: local ? 'NOT l.enabled' : 'false',
+  };
+}
+
+export async function memberAccess(db: PoolClient, authority: Authority, cid: string, actor: string,
+  member: string, proposal?: number) {
+  const { account, accounts, disabled } = accountSource(authority);
+  type Detail = Member & {
+    id: string; access: number; ownerEdit: boolean; proposedAccess: number; proposedOwnerEdit: boolean;
+  };
+  const { rows: [selected] } = await db.query<Detail>(`
+    WITH person AS (
+      SELECT p.id, ${account} AS account, coalesce(g.level,0) AS level, p.id=$3 AS self, ${disabled} AS disabled,
+        CASE WHEN ${disabled} THEN c.public_level ELSE a.level END AS access,
+        CASE WHEN ${disabled} THEN c.public_level ELSE effective_access(c.public_level,c.registered_level,$5) END AS proposed
+      FROM ${accounts} JOIN collection_access(p.id) a ON a.id=$1 JOIN collections c ON c.id=a.id
+      LEFT JOIN collection_grants g ON g.collection_id=a.id AND g.principal_id=p.id
+      WHERE p.issuer=$2 AND ${account}=$4
+    )
+    SELECT *, proposed AS "proposedAccess",
+      owns AND access < $6 AND can_edit_entry(access,id,id) AS "ownerEdit",
+      owns AND proposed < $6 AND can_edit_entry(proposed,id,id) AS "proposedOwnerEdit"
+    FROM person CROSS JOIN LATERAL (
+      SELECT NOT disabled AND EXISTS (SELECT FROM entries WHERE collection_id=$1 AND owner_id=person.id
+        AND deleted_at IS NULL) AS owns
+    ) ownership
+  `, [cid, authority.issuer, actor, member, proposal, levels.edit]);
+  return selected;
+}
+
+export async function memberPolicy(db: PoolClient, actor: string, cid: string) {
+  // Serialize with grant changes, then check Admin before any account lookup.
+  await db.query('SELECT id FROM collections WHERE id=$1 FOR SHARE', [cid]);
+  const item = await loadPolicy(db, cid, actor);
+  if (!item) throw new AdminError(404);
+  requireLevel(item, levels.admin);
+  return item;
+}
+
 export function inspectMembers(sessions: SessionStore, actor: Actor, cid: string, page: number, member?: string) {
   return sessions.write(actor, 'recent', async (db, authority, recheck) => {
-    // Serialize with grant changes, then check Admin before any account lookup.
-    await db.query('SELECT id FROM collections WHERE id=$1 FOR SHARE', [cid]);
-    const item = await loadPolicy(db, cid, actor.id);
-    if (!item) throw new AdminError(404);
-    requireLevel(item, levels.admin);
+    const item = await memberPolicy(db, actor.id, cid);
     await recheck();
-    const local = authority.mode === 'local';
-    const account = local ? 'p.id::text' : 'p.subject';
-    const accounts = local ? 'principals p JOIN local_accounts l ON l.principal_id=p.id' : 'principals p';
-    const disabled = local ? 'NOT l.enabled' : 'false';
+    const { account, accounts, disabled } = accountSource(authority);
     const { rows: [roster] } = await db.query<{ members: Member[]; total: number }>(`
       WITH roster AS (
         SELECT ${account} AS account, g.level, p.id=$3 AS self, ${disabled} AS disabled
@@ -93,19 +130,7 @@ export function inspectMembers(sessions: SessionStore, actor: Actor, cid: string
         ARRAY(SELECT row_to_json(r) FROM roster r ORDER BY account LIMIT $5 OFFSET $6) AS members
       FROM roster
     `, [cid, authority.issuer, actor.id, uuidPattern.source, memberPageSize, (page - 1) * memberPageSize]);
-    const selected = member === undefined ? undefined : (await db.query<Member & { access: number; ownerEdit: boolean }>(`
-      SELECT ${account} AS account, coalesce(g.level,0) AS level, p.id=$3 AS self, ${disabled} AS disabled,
-        a.level AS access,
-        a.level < $5 AND EXISTS (SELECT FROM entries WHERE collection_id=$1 AND owner_id=p.id
-          AND deleted_at IS NULL AND can_edit_entry(a.level, owner_id, p.id)) AS "ownerEdit"
-      FROM ${accounts} JOIN collection_access(p.id) a ON a.id=$1
-      LEFT JOIN collection_grants g ON g.collection_id=a.id AND g.principal_id=p.id
-      WHERE p.issuer=$2 AND ${account}=$4
-    `, [cid, authority.issuer, actor.id, member, levels.edit])).rows[0];
-    if (selected?.disabled) {
-      selected.access = item.public_level;
-      selected.ownerEdit = false;
-    }
+    const selected = member === undefined ? undefined : await memberAccess(db, authority, cid, actor.id, member);
     return { item, ...roster, hasNext: page * memberPageSize < roster.total, selected };
   });
 }
@@ -142,7 +167,7 @@ export function requireLevel(item: CollectionPolicySnapshot, minimum: number) {
 
 export type Withdraw = (collectionId: string, db: PoolClient, entryId?: string) => Promise<void>;
 
-export async function administer(db: PoolClient, item: CollectionPolicySnapshot, actor: string, authority: Authority, form: Form, withdraw: Withdraw) {
+export async function administer(db: PoolClient, item: CollectionPolicySnapshot, actor: string, form: Form, withdraw: Withdraw) {
   if (form.action === 'refresh') {
     if (!item.public_level) throw new AdminError(422);
     await db.query(`UPDATE exports SET status='queued', attempts=0, progress=0, failure=NULL, available_at=now()
@@ -153,17 +178,6 @@ export async function administer(db: PoolClient, item: CollectionPolicySnapshot,
     const change = await replaceMapping(db, item.id, form.character, form.entries);
     if (!change) throw new AdminError(422);
     return audit(db, actor, item.id, 'alphabet', item.policy_revision + 1, change.before, change.after);
-  }
-  if (form.action === 'grant') {
-    // Existing forms use a principal key. Never fall back from one namespace to the other.
-    const global = form.subject !== undefined;
-    if (global && (authority.mode !== 'oidc' || form.account !== undefined)) throw new AdminError(422);
-    const identifier = global ? form.subject : form.account;
-    if (!identifier || !isUuid(identifier) || !/^[0-5]$/.test(form.level)) throw new AdminError(422);
-    const target = await db.query(`SELECT id FROM principals WHERE ${global ? 'subject' : 'id'}=$1 AND issuer=$2`,
-      [identifier, authority.issuer]);
-    if (!target.rowCount) throw new AdminError(422);
-    return changeGrant(db, item, actor, target.rows[0].id, Number(form.level), 'grant', authority);
   }
   if (form.action === 'policy' || form.action === 'archive') {
     const { country, region, public_level, registered_level } = item;

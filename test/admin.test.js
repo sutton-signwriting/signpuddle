@@ -255,10 +255,246 @@ async function waitForCollectionLock() {
   }
 }
 
-test('only a current Admin can inspect same-issuer members by Global Account UUID', async () => {
-  const { actor, admin, submit, cid } = await createPrivate();
+test('direct grant posts cannot bypass review', async () => {
+  const { actor, admin, submit, path } = await createPrivate();
   const person = await signIn();
-  assert.equal((await submit({ action: 'grant', account: person.id, level: 4 })).status, 303);
+  for (const fields of [{ account: person.id }, { subject: person.sub }]) {
+    const denied = await submit({ action: 'grant', ...fields, level: 5 });
+    assert.equal(denied.status, 422);
+    assert.ok(!(await denied.text()).includes(person.sub));
+    assert.equal((await get(path, person.cookie)).status, 404);
+    assert.equal(revisionOf(await (await get(admin, actor.cookie)).text()), '1');
+  }
+  assert.deepEqual((await owner.query('SELECT action FROM audit_events')).rows, [{ action: 'create' }]);
+});
+
+async function propose(admin, actor, member, level, revision = '1') {
+  provider.response.profile.sub = actor.sub;
+  return post(admin + '/members', actor.cookie, { csrf: actor.csrf, action: 'review', member, level, revision });
+}
+
+async function reviewGrant(admin, actor, member, level, revision) {
+  revision ??= revisionOf(await (await get(admin, actor.cookie)).text());
+  const proposed = await propose(admin, actor, member, level, revision);
+  assert.equal(proposed.status, 303);
+  const url = location(proposed);
+  assert.ok(url.startsWith(admin + '/reviews/') && !url.includes(member));
+  const response = await get(url, actor.cookie);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  const html = await response.text();
+  const review = /name="review" value="([\w-]+)"/.exec(html)[1];
+  const send = (fields = {}, who = actor, path = url) => {
+    provider.response.profile.sub = who.sub;
+    return post(path, who.cookie, { csrf: who.csrf, action: 'confirm', review, ...fields });
+  };
+  return { url, html, review, send };
+}
+
+test('review one known person and cancel without granting private access', async () => {
+  const { actor, admin, path } = await createPrivate();
+  const person = await signIn();
+  const detail = admin + '/members?member=' + person.sub;
+  assert.match(await (await get(detail, actor.cookie)).text(), /Add person.*Review grant/s);
+  const { html, url, send } = await reviewGrant(admin, actor, person.sub, 4);
+  assert.ok(html.includes(person.sub) && !html.includes(person.id));
+  assert.match(html, /New signs.*Explicit grant.*None.*Manage.*Collection access.*None.*Manage/s);
+  assert.match(html, /Site Grants.*unchanged/s);
+  assert.equal((await get(path, person.cookie)).status, 404);
+  assert.equal(location(await send({ action: 'cancel' })), detail);
+  assert.equal((await send({ action: 'cancel' })).status, 404);
+  assert.equal((await get(url, actor.cookie)).status, 404);
+  assert.equal((await get(path, person.cookie)).status, 404);
+  assert.equal(revisionOf(await (await get(detail, actor.cookie)).text()), '1');
+  assert.deepEqual((await owner.query('SELECT action FROM audit_events')).rows, [{ action: 'create' }]);
+});
+
+test('only one confirmation can apply the reviewed grant to the named person and Collection', async () => {
+  const { actor, admin, path, cid } = await createPrivate();
+  const other = await createPrivate();
+  const person = await signIn();
+  await owner.query(`INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
+    VALUES ($1,$2,5,$2,'manual'), ($3,$4,5,$4,'manual')`, [cid, other.actor.id, other.cid, actor.id]);
+  const { url, send } = await reviewGrant(admin, actor, person.sub, 2);
+  const alternate = await reviewGrant(admin, actor, other.actor.sub, 1);
+  for (const [status, attempt] of [
+    [422, () => send({ level: 5 })], [422, () => send({ member: other.actor.sub })],
+    [422, () => send({ revision: '2' })], [422, () => send({ review: undefined, action: 'grant' })],
+    [403, () => send({ csrf: 'bad' })], [409, () => send({ review: alternate.review })],
+    [404, () => send({}, other.actor)], [404, () => send({}, actor, url.replace(cid, other.cid))],
+  ]) {
+    const rejected = await attempt();
+    assert.equal(rejected.status, status);
+    assert.equal((await get(path, person.cookie)).status, 404);
+    assert.equal((await get(other.path, person.cookie)).status, 404);
+    if (status !== 409) assert.ok(!(await rejected.text()).includes(person.sub));
+  }
+  provider.response.profile.sub = other.actor.sub;
+  assert.equal((await get(url, other.actor.cookie)).status, 404);
+  const results = await Promise.all([send(), send()]);
+  assert.deepEqual(results.map(r => r.status).sort(), [303, 404]);
+  const detail = location(results.find(r => r.status === 303));
+  assert.equal(detail, admin + '/members?member=' + person.sub);
+  assert.match(await (await get(detail, actor.cookie)).text(), /Explicit grant.*Add.*Collection access.*Add/s);
+  assert.equal((await get(path, person.cookie)).status, 200);
+  assert.equal((await get(other.path, person.cookie)).status, 404);
+  assert.equal((await send()).status, 404);
+  assert.deepEqual((await owner.query(`SELECT actor_id, collection_id, revision, old_policy, new_policy
+    FROM audit_events WHERE action='grant'`)).rows, [{
+    actor_id: actor.id, collection_id: cid, revision: 2, old_policy: { grant: null },
+    new_policy: { grant: { principal_id: person.id, level: 2 } },
+  }]);
+});
+
+test('waiting behind a grant change shows current access and requires a new review', async () => {
+  const { actor, admin, cid, path } = await createPrivate();
+  const person = await signIn();
+  const pending = await reviewGrant(admin, actor, person.sub, 4);
+  let confirming;
+  await owner.query('BEGIN');
+  try {
+    await owner.query('SELECT id FROM collections WHERE id=$1 FOR UPDATE', [cid]);
+    confirming = pending.send();
+    await waitForCollectionLock();
+    await owner.query(`INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
+      VALUES ($1,$2,2,$3,'manual')`, [cid, person.id, actor.id]);
+    await owner.query('UPDATE collections SET policy_revision=2 WHERE id=$1', [cid]);
+    await owner.query('COMMIT');
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+  for (const stale of [await confirming, await get(pending.url, actor.cookie), await propose(admin, actor, person.sub, 4)]) {
+    assert.equal(stale.status, 409);
+    const html = await stale.text();
+    assert.match(html, /Review the current access.*Explicit grant.*Add.*Collection access.*Add/s);
+    assert.doesNotMatch(html, /Confirm grant change/);
+    assert.equal(revisionOf(html), '2');
+  }
+  assert.equal((await get(admin, person.cookie)).status, 403);
+  assert.equal((await get(path, person.cookie)).status, 200);
+  assert.equal((await owner.query("SELECT FROM audit_events WHERE action='grant'")).rowCount, 0);
+  const current = await reviewGrant(admin, actor, person.sub, 4);
+  assert.equal((await current.send()).status, 303);
+  assert.equal((await get(admin, person.cookie)).status, 200);
+});
+
+async function applyGrant(admin, actor, person, level) {
+  const { send } = await reviewGrant(admin, actor, person.sub, level);
+  const result = await send();
+  assert.equal(result.status, 303);
+}
+
+test('confirmation expiring behind a lock returns only the same administrator to private review', async t => {
+  const now = Math.floor(Date.now() / 1000) + 60;
+  t.mock.timers.enable({ apis: ['Date'], now: now * 1000 });
+  const { actor, admin, cid, path } = await createPrivate();
+  const person = await signIn();
+  const pending = await reviewGrant(admin, actor, person.sub, 5);
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=to_timestamp($1) WHERE principal_id=$2', [now - 900, actor.id]);
+  let confirming;
+  await owner.query('BEGIN');
+  try {
+    await owner.query('SELECT id FROM collections WHERE id=$1 FOR UPDATE', [cid]);
+    confirming = pending.send();
+    await waitForCollectionLock();
+    t.mock.timers.tick(1000);
+  } finally {
+    await owner.query('ROLLBACK');
+  }
+  const challenge = await confirming;
+  assert.equal(new URL(location(challenge)).searchParams.get('max_age'), '900');
+  assert.doesNotMatch(decodeURIComponent(location(challenge)), new RegExp([person.sub, cid, pending.review, pending.url, 'level'].join('|')));
+  provider.response.claims = { sub: person.sub };
+  provider.response.profile.sub = person.sub;
+  assert.equal((await finish(challenge, actor.cookie)).status, 403);
+  assert.equal((await get(path, person.cookie)).status, 404);
+  provider.response.claims = { sub: actor.sub };
+  const resumed = await finish(await pending.send(), actor.cookie);
+  assert.equal(location(resumed), pending.url);
+  const html = await (await get(location(resumed), actor.cookie)).text();
+  assert.ok(html.includes(person.sub) && !html.includes(pending.review));
+  assert.match(html, /Explicit grant.*None.*Admin.*Confirm grant change/s);
+  assert.equal((await pending.send()).status, 409);
+  assert.equal((await get(path, person.cookie)).status, 404);
+  assert.equal((await owner.query("SELECT FROM audit_events WHERE action='grant'")).rowCount, 0);
+  const review = /name="review" value="([\w-]+)"/.exec(html)[1];
+  assert.equal((await pending.send({ review })).status, 303);
+  assert.equal((await get(admin, person.cookie)).status, 200);
+});
+
+test('a newly appointed Admin can demote the original Admin and hide all pending membership details', async () => {
+  const { actor, admin, path, cid } = await createPrivate();
+  const deputy = await confirmed();
+  const person = await signIn();
+  await applyGrant(admin, actor, deputy, 5);
+  const pending = await reviewGrant(admin, actor, person.sub, 3);
+  const demote = await reviewGrant(admin, deputy, actor.sub, 4);
+  assert.equal((await demote.send()).status, 303);
+  provider.response.profile.sub = actor.sub;
+  for (const denied of [await pending.send(), await get(pending.url, actor.cookie),
+    await get(admin + '/members', actor.cookie), await propose(admin, actor, person.sub, 5, '3')]) {
+    assert.equal(denied.status, 403);
+    assert.doesNotMatch(await denied.text(), new RegExp([person.sub, deputy.sub, actor.sub, 'New signs', pending.review].join('|')));
+  }
+  assert.equal((await get(path, person.cookie)).status, 404);
+  assert.equal((await propose(admin, deputy, deputy.sub, 0, '3')).status, 409);
+  const html = await (await get(admin + '/members?member=' + actor.sub, deputy.cookie)).text();
+  assert.match(html, /Members \(2\).*Explicit grant.*Manage/s);
+  assert.deepEqual((await owner.query(`SELECT actor_id,revision,new_policy->'grant'->>'level' AS level
+    FROM audit_events WHERE collection_id=$1 AND action='grant' ORDER BY revision`, [cid])).rows,
+  [{ actor_id: actor.id, revision: 2, level: '5' }, { actor_id: deputy.id, revision: 3, level: '4' }]);
+});
+
+test('confirmation checks the fresh Admin Site Grant and hides private membership on authority loss', async () => {
+  const { actor, admin, cid, path } = await createPrivate();
+  const person = await signIn();
+  await owner.query('UPDATE collections SET require_site_grant=true WHERE id=$1', [cid]);
+  provider.response.profile.site_grants = [globalAdmin];
+  const pending = await reviewGrant(admin, actor, person.sub, 5);
+  provider.response.profile.site_grants = [{ ...globalAdmin, scope: 'country', country: 'BR' }];
+  for (const denied of [await pending.send(), await get(pending.url, actor.cookie)]) {
+    assert.equal(denied.status, 403);
+    assert.ok(!(await denied.text()).includes(person.sub));
+  }
+  provider.response.profile.site_grants = [globalAdmin];
+  provider.response.onUserInfo = () => owner.query('DELETE FROM collection_grants WHERE collection_id=$1', [cid]);
+  const revoked = await pending.send();
+  assert.equal(revoked.status, 404);
+  assert.doesNotMatch(await revoked.text(), new RegExp([person.sub, actor.sub, 'New signs'].join('|')));
+  assert.equal((await get(path, person.cookie)).status, 404);
+  assert.deepEqual((await owner.query('SELECT action FROM audit_events')).rows, [{ action: 'create' }]);
+});
+
+test('revoking an explicit Edit leaves public View and the Entry Owner’s editing rights intact', async () => {
+  const { actor, admin, submit, cid, path } = await createPrivate();
+  const person = await signIn();
+  const sign = 'M520x520S10000490x490';
+  const { rows: [owned] } = await owner.query(`INSERT INTO entries(collection_id,sign,owner_id)
+    VALUES ($1,$2,$3) RETURNING id`, [cid, sign, person.id]);
+  await applyGrant(admin, actor, person, 3);
+  assert.equal((await submit({ action: 'policy', ...creation, public_level: 1 })).status, 303);
+  const revoke = await reviewGrant(admin, actor, person.sub, 0);
+  assert.match(revoke.html, /Explicit grant.*Edit.*None.*Collection access.*Edit.*View.*Public access.*View.*this Entry Owner can edit/s);
+  assert.doesNotMatch(revoke.html, /lose access/);
+  assert.equal((await revoke.send()).status, 303);
+  const target = path + '/entries/' + owned.id;
+  assert.equal((await get(path + '/entries/new', person.cookie)).status, 403);
+  const editor = await get(target + '/edit', person.cookie);
+  assert.equal(editor.status, 200);
+  const binding = /name="binding" value="([^"]+)"/.exec(await editor.text())[1];
+  provider.response.profile.sub = person.sub;
+  const published = await post(target + '/edit', person.cookie, {
+    csrf: person.csrf, binding, action: 'publish', terms: 'Retained', sign,
+  });
+  assert.equal(published.status, 303);
+  assert.match(await (await get(target)).text(), /Retained/);
+  assert.deepEqual((await owner.query('SELECT owner_id FROM entries WHERE id=$1', [owned.id])).rows, [{ owner_id: person.id }]);
+});
+
+test('only a current Admin can inspect same-issuer members by Global Account UUID', async () => {
+  const { actor, admin, cid } = await createPrivate();
+  const person = await signIn();
+  await applyGrant(admin, actor, person, 4);
   const foreign = randomUUID();
   await owner.query(`WITH others AS (
     INSERT INTO principals (issuer, subject) VALUES ('https://other.test',$1),('https://other.test',$2)
@@ -284,7 +520,7 @@ test('only a current Admin can inspect same-issuer members by Global Account UUI
   assert.doesNotMatch(selected, /\/admin\/grants/);
   const own = await (await get(members + '?member=' + actor.sub, actor.cookie)).text();
   assert.match(own, /Your access is read-only/);
-  assert.doesNotMatch(own, /Update grant/);
+  assert.doesNotMatch(own, /Review grant/);
   const missing = async id => {
     const response = await get(members + '?member=' + id, actor.cookie);
     assert.equal(response.status, 200);
@@ -396,11 +632,22 @@ test('inspection separates explicit grants, public defaults and private denial f
   assert.match(await inspect(), /Collection access.*View.*this Entry Owner can edit their own Entries/s);
   assert.equal((await submit({ action: 'policy', ...creation, public_level: 1, registered_level: 3 })).status, 303);
   assert.match(await inspect(), /Explicit grant.*None.*Public access.*View.*Signed-in access.*Edit.*Collection access.*Edit/s);
-  assert.equal((await submit({ action: 'grant', subject: regional.sub, level: 2 })).status, 303);
+  await applyGrant(admin, actor, regional, 2);
   assert.match(await inspect(), /Explicit grant.*Add.*Collection access.*Edit/s);
+  const revoke = await reviewGrant(admin, actor, regional.sub, 0);
+  assert.match(revoke.html, /Explicit grant.*Add.*None.*Collection access.*Edit.*Edit.*Signed-in access.*Edit/s);
+  assert.equal((await revoke.send({ action: 'cancel' })).status, 303);
   const before = revisionOf(await inspect());
+  for (const member of [regional.id, randomUUID()]) {
+    const denied = await propose(admin, actor, member, 4, before);
+    assert.equal(denied.status, 422);
+    assert.ok(!(await denied.text()).includes(member));
+  }
+  const unchangedGrant = await propose(admin, actor, regional.sub, 2, before);
+  assert.equal(unchangedGrant.status, 422);
+  assert.match(await unchangedGrant.text(), /Choose a different grant level/);
   for (const [status, fields] of [
-    [409, { subject: actor.sub, level: 1 }],
+    [422, { subject: actor.sub, level: 1 }],
     [422, { subject: regional.id, level: 1 }],
     [422, { subject: actor.sub, account: regional.id, level: 4 }],
   ]) {
@@ -419,9 +666,10 @@ test('inspection separates explicit grants, public defaults and private denial f
 test('an Admin cannot change their own grant even with another Admin', async () => {
   const { actor, admin, submit } = await createPrivate();
   const deputy = await confirmed();
-  assert.equal((await submit({ action: 'grant', account: deputy.id, level: 5 })).status, 303);
+  await applyGrant(admin, actor, deputy, 5);
   for (const level of [0, 4, 5]) {
-    const denied = await submit({ action: 'grant', account: actor.id.toUpperCase(), level }, '2');
+    const denied = await propose(admin, actor, actor.sub, level, '2');
+    assert.equal((await submit({ action: 'grant', account: actor.id.toUpperCase(), level }, '2')).status, 422);
     assert.equal(denied.status, 409);
     assert.doesNotMatch(await denied.text(), new RegExp(deputy.id + '|' + deputy.sub));
   }
@@ -431,17 +679,16 @@ test('an Admin cannot change their own grant even with another Admin', async () 
 });
 
 test('delegation is cumulative, local, revisioned and protects the last admin', async () => {
-  const { actor, path, admin, submit } = await createPrivate();
+  const { actor, path, admin } = await createPrivate();
   const other = await confirmed();
-  const grant = (account, level, revision) => submit({ action: 'grant', account, level }, revision);
-  assert.equal((await grant(actor.id, 4)).status, 409);
-  assert.equal((await grant(actor.id, 0)).status, 409);
-  assert.equal((await grant(other.id, 6)).status, 422);
-  assert.equal((await grant(other.id, 1, 'bad')).status, 422);
-  assert.equal((await grant(other.id, 1, '1')).status, 303);
-  assert.equal((await grant(other.id, 0, '1')).status, 409);
+  assert.equal((await propose(admin, actor, actor.sub, 4)).status, 409);
+  assert.equal((await propose(admin, actor, actor.sub, 0)).status, 409);
+  assert.equal((await propose(admin, actor, other.sub, 6)).status, 422);
+  assert.equal((await propose(admin, actor, other.sub, 1, 'bad')).status, 422);
+  await applyGrant(admin, actor, other, 1);
+  assert.equal((await propose(admin, actor, other.sub, 0, '1')).status, 409);
   for (let level = 1; level <= 5; level++) {
-    if (level > 1) assert.equal((await grant(other.id, level)).status, 303);
+    if (level > 1) await applyGrant(admin, actor, other, level);
     assert.equal((await get(hidden, other.cookie)).status, 404);
     const page = await get(path, other.cookie);
     assert.equal(page.status, 200);
@@ -465,7 +712,9 @@ test('delegation is cumulative, local, revisioned and protects the last admin', 
       assert.match(await (await get(path, actor.cookie)).text(), /Revised/);
     }
   }
-  assert.equal((await grant(other.id, 0)).status, 303);
+  const revoke = await reviewGrant(admin, actor, other.sub, 0);
+  assert.match(revoke.html, /Explicit grant.*Admin.*None.*Collection access.*Admin.*None.*lose access to this private Collection/s);
+  assert.equal((await revoke.send()).status, 303);
   assert.equal((await get(path, other.cookie)).status, 404);
   const { rows: [event] } = await owner.query('SELECT * FROM audit_events ORDER BY revision DESC LIMIT 1');
   assert.equal(event.old_policy.grant.level, 5);
@@ -594,7 +843,7 @@ test('an outage during recovery does not distinguish hidden from absent, and log
 });
 
 test('local access takes the highest applicable level and never crosses issuers or Collections', async () => {
-  const { actor, submit, path } = await createPrivate();
+  const { actor, submit, admin, path } = await createPrivate();
   const cid = path.split('/').at(-1);
   const other = await signIn();
   const { rows: [foreign] } = await owner.query(`
@@ -609,7 +858,7 @@ test('local access takes the highest applicable level and never crosses issuers 
   assert.equal(await level(other.id), 2);
   assert.equal(await level(actor.id), 5);
   for (let n = 1; n <= 5; n++) {
-    assert.equal((await submit({ action: 'grant', account: other.id, level: n })).status, 303);
+    await applyGrant(admin, actor, other, n);
     assert.equal(await level(other.id), [2, 2, 3, 4, 5][n - 1]);
     assert.equal(await level(other.id, hidden.split('/').at(-1)), undefined);
   }
@@ -786,14 +1035,15 @@ test('Cards switch among readable Collections and offer actions at Add and Manag
 });
 
 test('Split A keeps the member page, selection and localized focus with or without scripts', async t => {
-  const { admin, actor, submit, cid, path } = await createPrivate();
+  const { admin, actor, submit, cid } = await createPrivate();
   const person = await signIn('ffffffff-aaaa-4000-8888-000000000001');
   const known = await signIn();
   await populateMembers(cid, actor);
   assert.equal((await submit({ ...metadata, name: 'Jardim'.repeat(30), action: 'metadata' })).status, 303);
-  assert.equal((await submit({ action: 'grant', account: person.id, level: 1 })).status, 303);
+  await applyGrant(admin, actor, person, 1);
   const browser = await chromium.launch();
   t.after(() => browser.close());
+  let adding = true;
   for (const javaScriptEnabled of [false, true]) {
     const page = await browser.newPage({ javaScriptEnabled, hasTouch: true, ignoreHTTPSErrors: true });
     t.after(() => page.close());
@@ -856,18 +1106,44 @@ test('Split A keeps the member page, selection and localized focus with or witho
           page.getByRole('link', { name: language, exact: true }).tap()]);
         await page.goBack();
         assert.equal(page.url(), detail);
+        const [review, confirm, cancel, view, add, revoke, warning, stale] = {
+          en: ['Review grant', 'Confirm grant change', 'Cancel', 'View', 'Add', 'Revoke', 'lose access', 'Review the current access'],
+          'pt-BR': ['Revisar permissão', 'Confirmar alteração de permissão', 'Cancelar', 'Ver', 'Adicionar', 'Revogar', 'perderá o acesso', 'Revise o acesso atual'],
+          ar: ['مراجعة الصلاحية', 'تأكيد تغيير الصلاحية', 'إلغاء', 'عرض', 'إضافة', 'إلغاء الصلاحية', 'سيفقد هذا الشخص', 'راجع الوصول الحالي'],
+        }[locale];
+        const button = name => page.getByRole('button', { name, exact: true });
+        const choose = async label => {
+          await page.getByRole('combobox').selectOption({ label });
+          await button(review).focus();
+          await Promise.all([page.waitForURL(settings + '/reviews/*'), page.keyboard.press('Enter')]);
+          assert.equal(await page.locator(':focus').innerText(), review);
+          assert.ok((await page.getByRole('main').innerText()).includes(person.sub));
+          assert.equal(await page.locator('html').getAttribute('dir'), locale === 'ar' ? 'rtl' : 'ltr');
+          assert.ok((await button(confirm).boundingBox()).height >= 44);
+          await checkWidth();
+        };
+        await choose(revoke);
+        assert.ok(await page.getByText(warning).isVisible());
+        await Promise.all([page.waitForURL(detail), button(cancel).tap()]);
+        assert.equal(await page.locator(':focus').innerText(), person.sub);
+        const before = adding ? view : add;
+        const after = adding ? add : view;
+        await choose(after);
+        assert.deepEqual(await page.getByRole('cell').allTextContents(), [before, after, before, after]);
+        if (width === 390) {
+          await owner.query('UPDATE collections SET policy_revision=policy_revision+1 WHERE id=$1', [cid]);
+          await button(confirm).click();
+          assert.ok((await page.locator(':focus').innerText()).includes(stale));
+          assert.equal(await button(confirm).count(), 0);
+          await checkWidth();
+          await choose(after);
+        }
+        await Promise.all([page.waitForURL(detail), button(confirm).tap()]);
+        assert.equal(await page.locator(':focus').innerText(), person.sub);
+        await page.reload();
+        assert.equal(await page.getByRole('definition').first().innerText(), after);
+        adding = !adding;
       }
     }
-    const access = origin + admin + '/members?member=' + person.sub;
-    await page.goto(access);
-    await page.getByRole('combobox', { name: 'Level' }).selectOption({ label: 'Add' });
-    await page.getByRole('button', { name: 'Update grant' }).click();
-    assert.equal(page.url(), origin + path);
-    await page.goto(access);
-    assert.match(await page.getByRole('main').innerText(), /Explicit grant\s+Add\s+Public access/);
-    await page.getByRole('combobox', { name: 'Level' }).selectOption({ label: 'View' });
-    await page.getByRole('button', { name: 'Update grant' }).click();
-    assert.equal((await page.goto(access)).status(), 200);
-    assert.match(await page.getByRole('main').innerText(), /Explicit grant\s+View\s+Public access/);
   }
 });

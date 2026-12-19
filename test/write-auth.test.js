@@ -394,9 +394,9 @@ for (const expiry of [ConfirmationRequired, SessionEnded]) {
     const withdraw = async () => { sessions.events.push('withdraw'); };
     await assert.rejects(write({
       async prepare() { sessions.events.push('prepare'); },
-      async commit({ db, item, authority }) {
+      async commit({ db, item }) {
         sessions.events.push('commit');
-        await administer(db, item, actor.id, authority, { action: 'archive' }, withdraw);
+        await administer(db, item, actor.id, { action: 'archive' }, withdraw);
       },
     }), expiry);
     assert.deepEqual(sessions.events, ['prepare', 'recheck']);
