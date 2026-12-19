@@ -41,7 +41,11 @@ function openEditor(dialog, field, value, accept) {
   button.disabled = false;
   button.onclick = async function submit() {
     const candidate = value();
-    const current = () => dialog.open && button.onclick === submit && candidate === value();
+    // Coordinate changes only reach the board on blur. Protect edits still being typed.
+    let edited = false;
+    const invalidate = () => { edited = true; };
+    dialog.addEventListener('input', invalidate);
+    const current = () => !edited && dialog.open && button.onclick === submit && candidate === value();
     button.disabled = true;
     try {
       // Removing the entire optional passage clears the field. No FSW is returned.
@@ -54,6 +58,7 @@ function openEditor(dialog, field, value, accept) {
     } catch (err) {
       if (current()) showError(error, err);
     } finally {
+      dialog.removeEventListener('input', invalidate);
       if (button.onclick === submit) button.disabled = false;
     }
   };
