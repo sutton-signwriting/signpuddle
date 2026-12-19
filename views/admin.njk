@@ -20,7 +20,7 @@
 {% block title %}{{ heading }}{% endblock %}
 {% block content %}
 <h1>{{ heading }}</h1>
-{% if settings and item.level == levels.admin %}<p><a href="{{ links.imports(item.id) }}">{{ t.imports }}</a></p>{% endif %}
+{% if settings and item.level == levels.admin %}<nav>{% if recent %}<a href="{{ links.members(item.id) }}">{{ t.members }}</a>{% endif %}<a href="{{ links.imports(item.id) }}">{{ t.imports }}</a></nav>{% endif %}
 {% if settings %}<p><a href="{{ links.collection(item.id) }}"><bdi>{{ item.name }}</bdi></a></p>{% endif %}
 {% if recover %}<p>{{ t.collectionId }} <bdi>{{ cid }}</bdi></p>{% endif %}
 <article>
@@ -84,24 +84,6 @@
   {{ binding() }}
   {{ policyFields() }}
   <button name="action" value="policy">{{ t.saveAccess }}</button>
-</form>
-</article>
-<h2>{{ t.grants }}</h2>
-<article>
-<ul>
-{% for grant in item.grants %}
-  <li><bdi>{{ grant.principal_id }}</bdi> · {{ t[roles[grant.level - 1]] }}</li>
-{% endfor %}
-</ul>
-<form method="post" action="{{ path }}">
-  {{ binding() }}
-  <p class="full">{{ t.accountHelp }}</p>
-  <label>{{ t.account }}<input name="account" required></label>
-  <label>{{ t.level }}<select name="level">
-    <option value="0">{{ t.revoke }}</option>
-    {% for role in roles %}<option value="{{ loop.index }}">{{ t[role] }}</option>{% endfor %}
-  </select></label>
-  <button name="action" value="grant">{{ t.saveGrant }}</button>
 </form>
 </article>
 <h2>{{ t.archive }}</h2>

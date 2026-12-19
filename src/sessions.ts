@@ -404,6 +404,6 @@ export class Sessions extends SessionStore {
       ? { entry: row.save_entry, confirmation: row.save_confirmation, path: row.save_path,
           expired: updated.save_expired || Date.now() >= row.save_expires_at.getTime() }
       : undefined;
-    return { ...session, id: row.principal_id, recent: confirmed, pendingSave };
+    return { ...session, id: row.principal_id, subject: row.subject, recent: confirmed, pendingSave };
   }
 }

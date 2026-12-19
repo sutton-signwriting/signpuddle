@@ -1,0 +1,75 @@
+{% extends "layout.njk" %}
+{% macro levelName(level) %}{{ t[roles[level - 1]] if level else t['none'] }}{% endmacro %}
+{% block title %}{{ t.grants }} · {{ item.name }}{% endblock %}
+{% block content %}
+<h1>{{ t.grants }}</h1>
+<nav>
+  <a href="{{ links.collection(cid) }}"><bdi>{{ item.name }}</bdi></a>
+  <a href="{{ links.admin(cid) }}">{{ t.settings }}</a>
+</nav>
+<div class="members{% if selected %} inspecting{% endif %}">
+  <article class="roster">
+    <h2>{{ t.members }} ({{ total }})</h2>
+    <p id="member-help">{{ t.memberHint }}</p>
+    <form method="get" action="{{ links.members(cid) }}">
+      {% if page > 1 %}<input type="hidden" name="page" value="{{ page }}">{% endif %}
+      <label>{{ t.localAccount if local else t.globalAccount }}<input name="member" required dir="ltr" maxlength="36"
+        autocomplete="off" aria-describedby="member-help{% if invalid or missing %} member-error{% endif %}"{% if invalid %} aria-invalid="true"{% endif %}></label>
+      <button>{{ t.search }}</button>
+    </form>
+    {% if invalid %}<p id="member-error" role="alert" tabindex="-1" autofocus>{{ t.invalidMember }}</p>
+    {% elif missing %}<p id="member-error" role="status" tabindex="-1" autofocus>{{ t.noAccount }}</p>{% endif %}
+    {% for person in members %}
+    <a class="member" id="member-{{ person.account }}" href="{{ links.members(cid, page, person.account) }}"
+       {% if person.account == selected.account %}aria-current="true"{% endif %}>
+      <bdi dir="ltr">{{ person.account }}</bdi>
+      <span>{{ levelName(person.level) }}</span>
+      {% if person.self %}<strong>{{ t.you }}</strong>{% endif %}
+    </a>
+    {% else %}
+    <p>{{ t.emptyPage }}</p>
+    <a href="{{ links.members(cid) }}">{{ t.firstPage }}</a>
+    {% endfor %}
+    <nav>
+      {% if page > 1 %}<a href="{{ links.members(cid, page - 1) }}">{{ t.previous }}</a>{% endif %}
+      {% if hasNext %}<a href="{{ links.members(cid, page + 1) }}">{{ t.next }}</a>{% endif %}
+    </nav>
+  </article>
+  {% if selected %}
+  <article class="member-access">
+    <h2 tabindex="-1" autofocus><bdi dir="ltr">{{ selected.account }}</bdi></h2>
+    <a href="{{ links.members(cid, page) }}#member-{{ selected.account }}">{{ t.backToMembers }}</a>
+    {% if selected.self %}<p>{{ t.selfGrant }}</p>{% endif %}
+    <dl>
+      <dt>{{ t.explicitGrant }}</dt><dd>{{ levelName(selected.level) }}</dd>
+      <dt>{{ t.public_level }}</dt><dd>{{ levelName(item.public_level) }}</dd>
+      <dt>{{ t.registered_level }}</dt><dd>{{ levelName(item.registered_level) }}</dd>
+      <dt>{{ t.collectionAccess }}</dt><dd>{{ levelName(selected.access) }}</dd>
+    </dl>
+    <p>{{ t.accessHint }}</p>
+    {% if selected.access and selected.access < levels.edit and selected.owns %}<p>{{ t.ownerAccess }}</p>{% endif %}
+    {% if not item.public_level %}<p>{{ t.localPrivateBoundary if local else t.privateBoundary }}</p>{% endif %}
+    {% if not local %}
+    <h3>{{ t.siteGrants }}</h3>
+    <p>{{ t.grantsUnavailable }}</p>
+    {% if privileges %}<a href="{{ privileges }}" rel="noreferrer">{{ t.sitePrivileges }}</a>{% endif %}
+    {% if item.require_site_grant %}<p>{{ t.siteRequired }}</p>{% endif %}
+    {% endif %}
+    {% if not selected.self %}
+    <form method="post" action="{{ path }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="revision" value="{{ item.policy_revision }}">
+      <input type="hidden" name="{{ 'account' if local else 'subject' }}" value="{{ selected.account }}">
+      <label>{{ t.level }}<select name="level" required>
+        {% if selected.level %}<option value="0">{{ t.revoke }}</option>{% else %}<option value="">{{ t['none'] }}</option>{% endif %}
+        {% for role in roles %}<option value="{{ loop.index }}"{% if selected.level == loop.index %} selected{% endif %}>{{ t[role] }}</option>{% endfor %}
+      </select></label>
+      <button name="action" value="grant">{{ t.saveGrant }}</button>
+    </form>
+    {% endif %}
+  </article>
+  {% else %}
+  <article class="choose-member"><h2>{{ t.chooseMember }}</h2></article>
+  {% endif %}
+</div>
+{% endblock %}

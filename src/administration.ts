@@ -1,11 +1,11 @@
 import { replaceMapping } from './alphabet.js';
-import type { Authority } from './session-store.js';
-import { isUuid } from './collections.js';
+import type { Actor, Authority, SessionStore } from './session-store.js';
+import { isUuid, uuidPattern } from './collections.js';
 import type { Pool, PoolClient } from 'pg';
 import { levels, validPlace } from './policy.js';
 
 export class AdminError extends Error {
-  constructor(readonly status: number, readonly lastAdmin = false) { super(); }
+  constructor(readonly status: number, readonly conflict?: 'lastAdmin' | 'selfGrant') { super(); }
 }
 
 type Form = Record<string, string>;
@@ -52,28 +52,57 @@ export async function createCollection(db: PoolClient, actor: string, form: Form
 }
 
 export type CollectionPolicySnapshot = ReturnType<typeof metadata> & ReturnType<typeof policy> & {
-  id: string; require_site_grant: boolean; content_revision: number; policy_revision: number; level: number; grants: { principal_id: string; level: number }[] | null;
+  id: string; require_site_grant: boolean; content_revision: number; policy_revision: number; level: number;
 };
 
-export async function loadPolicy(db: Pool | PoolClient, cid: string, actor: string, includeGrants = false) {
-  // A demotion must not expose grants from a newer snapshot.
+export async function loadPolicy(db: Pool | PoolClient, cid: string, actor: string, includeMappings = false) {
   const { rows: [item] } = await db.query<CollectionPolicySnapshot>(`
-    SELECT c.*, a.level, CASE WHEN $3 AND a.level=$4 THEN ARRAY(
-      SELECT json_build_object('principal_id', principal_id, 'level', level)
-      FROM collection_grants WHERE collection_id=c.id ORDER BY principal_id
-    ) END AS grants,
+    SELECT c.*, a.level,
     CASE WHEN $3 AND a.level=$4 THEN ARRAY(
       SELECT json_build_object('key', character_key, 'ids', array_agg(entry_id ORDER BY ordinal))
       FROM alphabet_mappings m JOIN active_entries e ON m.entry_id=e.id
       WHERE m.collection_id=c.id AND e.sign IS NOT NULL GROUP BY character_key ORDER BY character_key
     ) END AS mappings
     FROM collections c JOIN collection_access($2) a USING (id)
-    WHERE c.id=$1`, [cid, actor, includeGrants, levels.admin]);
+    WHERE c.id=$1`, [cid, actor, includeMappings, levels.admin]);
   return item as CollectionPolicySnapshot | undefined;
 }
 
+const memberPageSize = 12;
+type Member = { account: string; level: number; self: boolean };
+
+export function inspectMembers(sessions: SessionStore, actor: Actor, cid: string, page: number, member?: string) {
+  return sessions.write(actor, 'ordinary', async (db, authority) => {
+    // Serialize with grant changes, then check Admin before any account lookup.
+    await db.query('SELECT id FROM collections WHERE id=$1 FOR SHARE', [cid]);
+    const item = await loadPolicy(db, cid, actor.id);
+    if (!item) throw new AdminError(404);
+    requireLevel(item, levels.admin);
+    const account = authority.mode === 'local' ? 'p.id::text' : 'p.subject';
+    const { rows: [roster] } = await db.query<{ members: Member[]; total: number }>(`
+      WITH roster AS (
+        SELECT ${account} AS account, g.level, p.id=$3 AS self
+        FROM collection_grants g JOIN principals p ON p.id=g.principal_id
+        WHERE g.collection_id=$1 AND p.issuer=$2 AND ${account} ~* $4
+      )
+      SELECT count(*)::integer AS total,
+        ARRAY(SELECT row_to_json(r) FROM roster r ORDER BY account LIMIT $5 OFFSET $6) AS members
+      FROM roster
+    `, [cid, authority.issuer, actor.id, uuidPattern.source, memberPageSize, (page - 1) * memberPageSize]);
+    const selected = member === undefined ? undefined : (await db.query<Member & { access: number; owns: boolean }>(`
+      SELECT ${account} AS account, coalesce(g.level,0) AS level, p.id=$3 AS self, a.level AS access,
+        EXISTS (SELECT FROM entries WHERE collection_id=$1 AND owner_id=p.id AND deleted_at IS NULL) AS owns
+      FROM principals p JOIN collection_access(p.id) a ON a.id=$1
+      LEFT JOIN collection_grants g ON g.collection_id=a.id AND g.principal_id=p.id
+      WHERE p.issuer=$2 AND ${account}=$4
+    `, [cid, authority.issuer, actor.id, member])).rows[0];
+    return { item, ...roster, hasNext: page * memberPageSize < roster.total, selected };
+  });
+}
+
 export async function changeGrant(db: PoolClient, item: CollectionPolicySnapshot, actor: string,
-  target: string, level: number, action: string, authority: Authority) {
+  target: string, level: number, action: 'grant' | 'recover', authority: Authority) {
+  if (action !== 'recover' && target === actor) throw new AdminError(409, 'selfGrant');
   const { rows: [prior] } = await db.query(`
     SELECT principal_id, level FROM collection_grants WHERE collection_id=$1 AND principal_id=$2
   `, [item.id, target]);
@@ -83,7 +112,7 @@ export async function changeGrant(db: PoolClient, item: CollectionPolicySnapshot
       ${authority.mode === 'local' ? 'JOIN local_accounts a ON a.principal_id=p.id AND a.enabled' : ''}
       WHERE g.collection_id=$1 AND g.level=$3 AND g.principal_id<>$2 AND p.issuer=$4
     `, [item.id, target, levels.admin, authority.issuer]);
-    if (!admins.rowCount) throw new AdminError(409, true);
+    if (!admins.rowCount) throw new AdminError(409, 'lastAdmin');
   }
   if (level === 0) {
     if (!prior) throw new AdminError(422);
@@ -116,8 +145,13 @@ export async function administer(db: PoolClient, item: CollectionPolicySnapshot,
     return audit(db, actor, item.id, 'alphabet', item.policy_revision + 1, change.before, change.after);
   }
   if (form.action === 'grant') {
-    if (!form.account || !isUuid(form.account) || !/^[0-5]$/.test(form.level)) throw new AdminError(422);
-    const target = await db.query('SELECT id FROM principals WHERE id=$1 AND issuer=$2', [form.account, authority.issuer]);
+    // Existing forms use a principal key. Never fall back from one namespace to the other.
+    const global = form.subject !== undefined;
+    if (global && (authority.mode !== 'oidc' || form.account !== undefined)) throw new AdminError(422);
+    const identifier = global ? form.subject : form.account;
+    if (!identifier || !isUuid(identifier) || !/^[0-5]$/.test(form.level)) throw new AdminError(422);
+    const target = await db.query(`SELECT id FROM principals WHERE ${global ? 'subject' : 'id'}=$1 AND issuer=$2`,
+      [identifier, authority.issuer]);
     if (!target.rowCount) throw new AdminError(422);
     return changeGrant(db, item, actor, target.rows[0].id, Number(form.level), 'grant', authority);
   }

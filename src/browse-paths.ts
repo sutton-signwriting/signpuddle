@@ -162,6 +162,14 @@ export function newEntryForm(root: string) {
   return root + '/entries/new';
 }
 
+export function memberPage(query: Record<string, unknown>) {
+  const { page = '1', member } = query;
+  const validPage = typeof page === 'string' && /^[1-9]\d{0,7}$/.test(page);
+  const invalid = !validPage || Object.keys(query).some(key => key !== 'page' && key !== 'member') ||
+    (member !== undefined && (typeof member !== 'string' || !isUuid(member)));
+  return { page: validPage ? Number(page) : 1, member: !invalid && typeof member === 'string' ? member : undefined, invalid };
+}
+
 export function protectedPages(locale: Locale) {
   const collection = (cid: string) => localized(locale, browsePage({ cid }).root);
   const entry = (cid: string, eid: string) => localized(locale, browsePage({ cid, eid }).path());
@@ -171,6 +179,12 @@ export function protectedPages(locale: Locale) {
     drafts: localized(locale, '/drafts'),
     newCollection: localized(locale, '/collections/new'),
     admin: (cid: string) => collection(cid) + '/admin',
+    members(cid: string, page = 1, member?: string) {
+      const params = new URLSearchParams();
+      if (page > 1) params.set('page', String(page));
+      if (member) params.set('member', member);
+      return collection(cid) + '/admin/members' + (params.size ? '?' + params : '');
+    },
     recover: (cid: string) => collection(cid) + '/recover',
     imports: (cid: string, job?: string) => collection(cid) + '/imports' + (job ? '/' + job : ''),
     newEntry: (cid: string) => newEntryForm(collection(cid)),

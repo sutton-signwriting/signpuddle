@@ -72,8 +72,10 @@ export async function listCollections(db: Pool, filters: Filters, page: number, 
   return { ...result, hasNext: page * pageSize < result.total };
 }
 
+export const uuidPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+
 export function isUuid(id: string) {
-  return /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id);
+  return uuidPattern.test(id);
 }
 
 export async function collectionInfo(db: Pool, id: string, actor?: string) {

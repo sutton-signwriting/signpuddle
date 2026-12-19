@@ -1,23 +1,24 @@
-import { localized, pageContext } from './browse-paths.js';
+import { localized, memberPage, pageContext, switchLocale } from './browse-paths.js';
 import { Router, urlencoded } from 'express';
 import nunjucks from 'nunjucks';
 import type { Pool } from 'pg';
 import {
-  type Withdraw, administer, requireLevel, AdminError, createCollection, changeGrant, icons, kinds, loadPolicy,
+  type Withdraw, administer, requireLevel, AdminError, createCollection, changeGrant, icons, kinds, loadPolicy, inspectMembers,
 } from './administration.js';
 import { writeCollection } from './write-auth.js';
 import { isUuid } from './collections.js';
-import { locales, uiContext } from './catalogs/v1/index.js';
+import { languages, locales, uiContext } from './catalogs/v1/index.js';
 import type { Challenge } from './auth.js';
 import { levels, roles } from './policy.js';
 import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type SessionStore } from './session-store.js';
 
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
-export function administration(db: Pool, login: { origin: string; issuer?: string }, sessions: SessionStore, start: Challenge, withdraw: Withdraw, publishCollectionMedia: (cid: string) => Promise<void>, exportsEnabled: boolean) {
+export function administration(db: Pool, login: { origin: string; issuer?: string; isNexus?: boolean }, sessions: SessionStore, start: Challenge, withdraw: Withdraw, publishCollectionMedia: (cid: string) => Promise<void>, exportsEnabled: boolean) {
   const routes = Router({ caseSensitive: true, strict: true });
   const parse = urlencoded({ extended: false, limit: '32kb' });
-  const paths = ['/:locale/collections/new', '/:locale/collections/:cid/recover', '/:locale/collections/:cid/admin'];
+  const paths = ['/:locale/collections/new', '/:locale/collections/:cid/recover',
+    '/:locale/collections/:cid/admin', '/:locale/collections/:cid/admin/members'];
   routes.all(paths, (req, res, next) => {
     const locale = locales.find(tag => tag === req.params.locale);
     if (!locale || !['GET', 'HEAD', 'POST'].includes(req.method)) return next('route');
@@ -44,10 +45,10 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
     const recoveryPath = typeof selection === 'string' && isUuid(selection) ? links.recover(selection) : undefined;
     const path = !cid ? recoveryPath ?? links.newCollection : recover ? links.recover(cid) : links.admin(cid);
     const csrf = sessions.csrfToken(req);
-    const fail = (status: number, lastAdmin = false) => {
+    const fail = (status: number, conflict?: AdminError['conflict']) => {
       const messages: Record<number, string> = {
         401: t.signInRequired, 403: t.forbidden, 404: t.missing,
-        409: lastAdmin ? t.lastAdmin : t.conflict, 422: t.invalidCollection,
+        409: t[conflict ?? 'conflict'], 422: t.invalidCollection,
       };
       const message = messages[status] ?? t.unavailable;
       res.status(status).send(templates.render('error.njk', {
@@ -66,13 +67,27 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
     if (!actor) return fail(401);
     if (!actor.id) return write ? start(res, path, 'continue', actor.sessionId) : fail(401);
     try {
+      const members = req.path.endsWith('/members');
+      if (members && write) return fail(404);
+      if (members && cid && actor.recent) {
+        const { page, member, invalid } = memberPage(req.query);
+        const result = await inspectMembers(sessions, actor, cid, page, member);
+        const destination = links.members(cid, page, result.selected?.account);
+        const switches = locales.map(tag => ({ tag, name: languages[tag], href: switchLocale({ locale, path: destination }, tag) }));
+        res.status(invalid ? 422 : 200).send(templates.render('members.njk', {
+          ...context, ...result, cid, roles, levels, csrf, path, local: !login.issuer, switches,
+          privileges: login.isNexus && login.issuer + localized(locale, '/admin/grants'),
+          page, invalid, missing: member !== undefined && !result.selected,
+        }));
+        return;
+      }
       if (!settings && (!write || !actor.recent) && !await sessions.canCreateAndRecover(actor)) return fail(cid ? 404 : 403);
       if (selection !== undefined) return recoveryPath ? res.redirect(recoveryPath) : fail(422);
       const previous = cid ? await loadPolicy(db, cid, actor.id, settings && !write && actor.recent) : undefined;
       // Even a missing target must pass through the same fresh global check
       // as a hidden one, including during a UserInfo outage.
       if (cid && !previous && !(recover && write && actor.recent)) return fail(404);
-      if (settings && previous) requireLevel(previous, levels.manage);
+      if (settings && previous) requireLevel(previous, members ? levels.admin : levels.manage);
       if (settings && !exportsEnabled && req.body?.action === 'refresh') return fail(404);
       if (!write) {
         const build = settings && exportsEnabled && previous?.public_level && actor.recent &&
@@ -112,7 +127,8 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
         return start(res, path, 'continue', actor.sessionId);
       }
       if (error instanceof SessionEnded) return fail(401);
-      fail(error instanceof AdminError ? error.status : 503, error instanceof AdminError && error.lastAdmin);
+      if (error instanceof AdminError) return fail(error.status, error.conflict);
+      fail(503);
     }
   });
   return routes;

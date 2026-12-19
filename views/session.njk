@@ -4,7 +4,8 @@
 {% block content %}
   <h1 class="access-title">{{ t.session }}</h1>
   {% if id %}
-    <p class="account-id">{{ t.account }} <bdi>{{ id }}</bdi></p>
+    <p class="account-id">{{ t.internalId if subject else t.localAccount }} <bdi>{{ id }}</bdi></p>
+    {% if subject %}<p class="account-id">{{ t.globalAccount }} <bdi>{{ subject }}</bdi></p>{% endif %}
   {% endif %}
   {% if failed %}
     <p role="alert" tabindex="-1" autofocus>{{ t.continuationFailed if continued else t.authFailed }}</p>

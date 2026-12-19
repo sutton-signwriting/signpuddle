@@ -245,6 +245,149 @@ async function createPrivate() {
   return { actor, path, admin, submit };
 }
 
+async function waitForCollectionLock() {
+  for (let wait = 0; ; wait++) {
+    const blocked = await owner.query(`SELECT 1 FROM pg_stat_activity
+      WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))`);
+    if (blocked.rowCount) break;
+    assert.ok(wait < 150, 'The write should wait on the Collection');
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
+test('only a current Admin can inspect same-issuer members by Global Account UUID', async () => {
+  const { actor, admin, submit } = await createPrivate();
+  const person = await signIn();
+  assert.equal((await submit({ action: 'grant', account: person.id, level: 4 })).status, 303);
+  const foreign = randomUUID();
+  await owner.query(`WITH others AS (
+    INSERT INTO principals (issuer, subject) VALUES ('https://other.test',$1),('https://other.test',$2)
+    RETURNING id)
+    INSERT INTO collection_grants (collection_id,principal_id,level,grantor_id,origin)
+    SELECT $3,id,5,id,'manual' FROM others`, [foreign, person.sub, admin.split('/')[3]]);
+  const members = admin + '/members';
+  const settings = await (await get(admin, actor.cookie)).text();
+  assert.ok(settings.includes('href="' + members + '"'));
+  assert.ok(!settings.includes(person.id) && !settings.includes(foreign));
+  const roster = await get(members, actor.cookie);
+  assert.equal(roster.status, 200);
+  assert.equal(roster.headers.get('cache-control'), 'private, no-store');
+  const html = await roster.text();
+  assert.match(html, /Members \(2\)/);
+  assert.ok(html.includes(actor.sub) && html.includes(person.sub));
+  assert.ok(!html.includes(person.id) && !html.includes(actor.id) && !html.includes(foreign));
+  const detail = members + '?member=' + person.sub;
+  const selected = await (await get(detail, actor.cookie)).text();
+  assert.match(selected, /New signs/);
+  assert.match(selected, /Explicit grant.*Manage/s);
+  assert.match(selected, /Site Grants.*unavailable/s);
+  assert.doesNotMatch(selected, /\/admin\/grants/);
+  const own = await (await get(members + '?member=' + actor.sub, actor.cookie)).text();
+  assert.match(own, /Your access is read-only/);
+  assert.doesNotMatch(own, /Update grant/);
+  const missing = async id => (await get(members + '?member=' + id, actor.cookie)).text();
+  const empty = await missing(randomUUID());
+  assert.match(empty, /No matching account/);
+  assert.equal(await missing(foreign), empty);
+  assert.equal(await missing(person.id), empty);
+  assert.equal((await get(detail)).status, 401);
+  assert.equal((await get(detail, person.cookie)).status, 403);
+  await owner.query('BEGIN');
+  let pending;
+  try {
+    await owner.query('SELECT id FROM collections WHERE id=$1 FOR UPDATE', [admin.split('/')[3]]);
+    pending = get(detail, actor.cookie);
+    await waitForCollectionLock();
+    await owner.query('UPDATE collection_grants SET level=4 WHERE principal_id=$1', [actor.id]);
+    await owner.query('COMMIT');
+  } catch (error) {
+    await owner.query('ROLLBACK');
+    throw error;
+  }
+  const blocked = await pending;
+  assert.equal(blocked.status, 403);
+  assert.ok(!(await blocked.text()).includes(person.sub));
+  for (const path of [members, detail, members + '?member=bad', members + '?page=2']) {
+    const denied = await get(path, actor.cookie);
+    assert.equal(denied.status, 403);
+    assert.doesNotMatch(await denied.text(), new RegExp(person.sub + '|' + actor.sub + '|New signs'));
+  }
+});
+
+async function populateMembers(admin, actor) {
+  await owner.query(`WITH accounts AS (
+    INSERT INTO principals (issuer,subject)
+    SELECT $1, lpad(n::text,8,'0') || '-0000-4000-8000-000000000000' FROM generate_series(1,12) n
+    UNION ALL SELECT $1,'hidden@example.invalid' RETURNING id)
+    INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
+    SELECT $2,id,1,$3,'manual' FROM accounts`, [provider.issuer, admin.split('/')[3], actor.id]);
+}
+
+test('paging counts only same-issuer UUIDs and handles empty pages and invalid selections', async () => {
+  const { admin, actor } = await createPrivate();
+  await populateMembers(admin, actor);
+  const path = admin + '/members';
+  const read = async query => (await get(path + query, actor.cookie)).text();
+  const first = await read('');
+  assert.match(first, /Members \(13\)/);
+  assert.ok(first.includes(path + '?page=2'));
+  assert.doesNotMatch(first, /@example/);
+  const second = await read('?page=2');
+  assert.match(second, /Previous/);
+  assert.doesNotMatch(second, /Next|@example/);
+  assert.match(await read('?page=3'), /This page is empty.*First page/s);
+  for (const query of ['?page=-1', '?page=2&page=1', '?member=hidden@example.invalid',
+    '?member=' + actor.sub + '&member=' + actor.sub, '?member=' + actor.sub + '&issuer=other']) {
+    const response = await get(path + query, actor.cookie);
+    assert.equal(response.status, 422);
+    assert.doesNotMatch(await response.text(), /@example|Your access is read-only/);
+  }
+});
+
+test('inspection separates explicit grants, public defaults and private denial for a regional Admin', async () => {
+  const { actor, admin, path, submit } = await createPrivate();
+  provider.response.profile.site_grants = [{ ...globalAdmin, scope: 'region', country: 'US', region: 'US-CA' }];
+  const regional = await confirmed();
+  const detail = admin + '/members?member=' + regional.sub;
+  const inspect = async () => (await get(detail, actor.cookie)).text();
+  const privateView = await inspect();
+  assert.match(privateView, /Explicit grant.*None.*Collection access.*None/s);
+  assert.match(privateView, /Site Grants alone cannot open a private Collection/);
+  assert.doesNotMatch(privateView, /US-CA|synthetic.test/);
+  for (const url of [path, admin, admin + '/members', detail]) {
+    const denied = await get(url, regional.cookie);
+    assert.equal(denied.status, 404);
+    assert.doesNotMatch(await denied.text(), new RegExp(actor.sub + '|' + regional.sub + '|New signs'));
+  }
+  await owner.query(`INSERT INTO entries(collection_id,sign,owner_id)
+    VALUES ($1,'M520x520S10000490x490',$2)`, [path.split('/')[3], regional.id]);
+  assert.doesNotMatch(await inspect(), /this Entry Owner/);
+  assert.equal((await submit({ action: 'policy', ...creation, public_level: 1 })).status, 303);
+  assert.match(await inspect(), /Collection access.*View.*this Entry Owner can edit their own Entries/s);
+  assert.equal((await submit({ action: 'policy', ...creation, public_level: 1, registered_level: 3 })).status, 303);
+  assert.match(await inspect(), /Explicit grant.*None.*Public access.*View.*Signed-in access.*Edit.*Collection access.*Edit/s);
+  assert.equal((await submit({ action: 'grant', subject: regional.sub, level: 2 })).status, 303);
+  assert.match(await inspect(), /Explicit grant.*Add.*Collection access.*Edit/s);
+  assert.equal((await submit({ action: 'grant', subject: actor.sub, level: 1 })).status, 409);
+  assert.equal((await submit({ action: 'grant', subject: regional.id, level: 1 })).status, 422);
+  assert.equal((await submit({ action: 'grant', subject: actor.sub, account: regional.id, level: 4 })).status, 422);
+  assert.match(await inspect(), /Explicit grant.*Add.*Collection access.*Edit/s);
+});
+
+test('an Admin cannot change their own grant even with another Admin', async () => {
+  const { actor, admin, submit } = await createPrivate();
+  const deputy = await confirmed();
+  assert.equal((await submit({ action: 'grant', account: deputy.id, level: 5 })).status, 303);
+  for (const level of [0, 4, 5]) {
+    const denied = await submit({ action: 'grant', account: actor.id.toUpperCase(), level }, '2');
+    assert.equal(denied.status, 409);
+    assert.doesNotMatch(await denied.text(), new RegExp(deputy.id + '|' + deputy.sub));
+  }
+  assert.equal(revisionOf(await (await get(admin, actor.cookie)).text()), '2');
+  assert.deepEqual((await owner.query('SELECT action FROM audit_events ORDER BY revision')).rows,
+    [{ action: 'create' }, { action: 'grant' }]);
+});
+
 test('delegation is cumulative, local, revisioned and protects the last admin', async () => {
   const { actor, path, admin, submit } = await createPrivate();
   const other = await confirmed();
@@ -264,7 +407,7 @@ test('delegation is cumulative, local, revisioned and protects the last admin', 
     const settings = await get(admin, other.cookie);
     assert.equal(settings.status, level >= 4 ? 200 : 403);
     const html = await settings.text();
-    assert.equal(html.includes('name="account"'), level === 5);
+    assert.equal(html.includes(admin + '/members'), level === 5);
     if (level < 4) {
       assert.match(html, /Access denied/);
       assert.match(html, /href="\/en\/">Browse Collections/);
@@ -443,13 +586,7 @@ test('a confirmation expiring behind a Collection lock prevents even the withdra
   try {
     await owner.query('SELECT id FROM collections FOR UPDATE');
     request = submit({ action: 'archive' });
-    for (let wait = 0; ; wait++) {
-      const blocked = await owner.query(`SELECT 1 FROM pg_stat_activity
-        WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))`);
-      if (blocked.rowCount) break;
-      assert.ok(wait < 150, 'The write should wait on the Collection');
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
+    await waitForCollectionLock();
     t.mock.timers.tick(1000);
   } finally {
     await owner.query('ROLLBACK');
@@ -604,4 +741,68 @@ test('Cards switch among readable Collections and offer actions at Add and Manag
   await owner.query('DELETE FROM collection_grants');
   assert.doesNotMatch(await (await get(path, cookie)).text(), /Private garden|entries\/new/);
   assert.equal((await get(hidden + '?spoken=pt', cookie)).status, 404);
+});
+
+test('Split A keeps the member page, selection and localized focus with or without scripts', async t => {
+  const { admin, actor, submit } = await createPrivate();
+  const person = await signIn('ffffffff-aaaa-4000-8888-000000000001');
+  await populateMembers(admin, actor);
+  assert.equal((await submit({ ...metadata, name: 'Jardim'.repeat(30), action: 'metadata' })).status, 303);
+  assert.equal((await submit({ action: 'grant', account: person.id, level: 1 })).status, 303);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const javaScriptEnabled of [false, true]) {
+    const page = await browser.newPage({ javaScriptEnabled, hasTouch: true, ignoreHTTPSErrors: true });
+    t.after(() => page.close());
+    page.setDefaultTimeout(4000);
+    await page.context().addCookies([{ name: '__Host-signpuddle', value: actor.cookie.split('=')[1], url: origin }]);
+    const checkWidth = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    for (const [locale, members, next, label, back, unavailable, invalid] of [
+      ['en', 'Members', 'Next', 'Global Account UUID', 'Back to members', 'Details are unavailable', 'Check the page'],
+      ['pt-BR', 'Membros', 'Próxima', 'UUID da conta global', 'Voltar aos membros', 'Os detalhes não estão disponíveis', 'Verifique o número'],
+      ['ar', 'الأعضاء', 'التالي', 'معرّف الحساب العالمي', 'العودة إلى الأعضاء', 'تفاصيل الصلاحيات غير متاحة', 'تحقق من رقم'],
+    ]) {
+      const settings = origin + '/' + locale + admin.slice(3);
+      const roster = settings + '/members';
+      const detail = roster + '?page=2&member=' + person.sub;
+      for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+        await page.setViewportSize({ width, height });
+        await page.goto(settings);
+        await Promise.all([page.waitForURL(roster), page.getByRole('link', { name: members, exact: true }).tap()]);
+        assert.equal(await page.locator('html').getAttribute('dir'), locale === 'ar' ? 'rtl' : 'ltr');
+        await checkWidth();
+        await Promise.all([page.waitForURL(roster + '?page=2'), page.getByRole('link', { name: next, exact: true }).tap()]);
+        const row = page.getByRole('link', { name: new RegExp(person.sub) });
+        await row.focus();
+        await Promise.all([page.waitForURL(detail), page.keyboard.press('Enter')]);
+        assert.equal(await page.locator(':focus').innerText(), person.sub);
+        assert.ok(await page.getByText(unavailable).isVisible());
+        assert.equal(await row.isVisible(), width > 390);
+        if (width > 390) {
+          const list = await row.boundingBox();
+          const heading = await page.getByRole('heading', { name: person.sub }).boundingBox();
+          assert.ok(list.x + list.width <= heading.x || heading.x + heading.width <= list.x);
+          assert.equal(list.x > heading.x, locale === 'ar');
+        }
+        await checkWidth();
+        await Promise.all([page.waitForURL(roster + '?page=2#member-' + person.sub), page.getByRole('link', { name: back }).tap()]);
+        assert.ok(page.url().startsWith(roster + '?page=2'));
+        assert.ok(await row.evaluate(link => link === document.activeElement));
+        const input = page.getByLabel(label);
+        await input.fill('incomplete');
+        await Promise.all([page.waitForURL(/member=incomplete/), input.press('Enter')]);
+        assert.ok((await page.locator(':focus').innerText()).includes(invalid));
+        await checkWidth();
+        await input.fill(person.sub);
+        await Promise.all([page.waitForURL(detail), input.press('Enter')]);
+        assert.equal(await page.locator(':focus').innerText(), person.sub);
+        const target = locale === 'pt-BR' ? 'ar' : 'pt-BR';
+        const language = target === 'ar' ? 'العربية' : 'Português (Brasil)';
+        await Promise.all([page.waitForURL(detail.replace('/' + locale + '/', '/' + target + '/')),
+          page.getByRole('link', { name: language, exact: true }).tap()]);
+        await page.goBack();
+        assert.equal(page.url(), detail);
+      }
+    }
+  }
 });

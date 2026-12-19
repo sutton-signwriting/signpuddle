@@ -977,6 +977,19 @@ test('a Nexus session links to My account and Linked identities only at its conf
   const html = await page.text();
   assert.ok(html.includes('href="https://login-test.signwriting.org/pt-BR/account"'));
   assert.ok(html.includes('href="https://login-test.signwriting.org/pt-BR/connect-signpuddle"'));
+  const subject = '00000000-0000-4000-8000-000000000018';
+  assert.match(html, /ID interno do SignPuddle.*UUID da conta global.*00000000-0000-4000-8000-000000000018/s);
+  const headers = { cookie: '__Host-signpuddle=' + value };
+  const detail = base + collection + '/admin/members?member=' + subject;
+  await owner.query(`INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
+    SELECT $1,id,5,id,'manual' FROM principals WHERE subject=$2 AND issuer=$3`,
+  [collection.split('/')[3], subject, options.OIDC_ISSUER]);
+  const prompt = await (await fetch(detail, { headers })).text();
+  assert.doesNotMatch(prompt, new RegExp(subject + '|/admin/grants'));
+  await owner.query("UPDATE partner_sessions SET recent_auth_time=now() WHERE sid='test-claim'");
+  const access = await (await fetch(detail, { headers })).text();
+  assert.ok(access.includes('href="https://login-test.signwriting.org/ar/admin/grants"'));
+  assert.doesNotMatch(access, /login\.signwriting\.org|\/connect-signpuddle/);
   assert.doesNotMatch(html, /Secret|wrong.test/);
   assert.doesNotMatch(await (await session(base, '')).text(), /connect-signpuddle|\/account"/);
   const custom = await partner(primary);
