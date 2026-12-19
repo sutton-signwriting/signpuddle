@@ -111,17 +111,30 @@ test('an existing session gains private Edit then Admin only for its own issuer 
   assert.equal((await request(origin + '/en/', cookie)).status, 200);
   const cached = async () => (await owner.query("SELECT grant_cache->'grants' AS grants FROM partner_session_status")).rows[0].grants;
   assert.deepEqual(await cached(), siteGrants);
-  assert.equal((await request(path, cookie)).status, 404);
+  const policies = async () => (await owner.query(`SELECT id,policy_revision,public_level,registered_level,
+    principal_id,level FROM collections LEFT JOIN collection_grants ON collection_id=id ORDER BY id,principal_id`)).rows;
+  async function denied(url, session, status) {
+    const before = await policies();
+    const response = await request(url, session);
+    assert.equal(response.status, status);
+    const body = await response.text();
+    assert.doesNotMatch(body, /Flower|Invented 1[89]|Private phrase|Imaginary author/);
+    for (const { principal_id } of before) {
+      if (principal_id) assert.ok(!body.includes(principal_id));
+    }
+    assert.deepEqual(await policies(), before);
+  }
+  await denied(path, cookie, 404);
   assert.equal(await consumer.deliver(await sign({ iss: provider.issuer })), 'accepted');
   assert.deepEqual(await access(provider.issuer), [3, 0]);
   assert.match(await (await request(path, cookie)).text(), /Flower/);
-  assert.equal((await request(path + '/admin', cookie)).status, 403);
+  await denied(path + '/admin', cookie, 403);
   const admin = await sign({ iss: provider.issuer, username: 'secret', evidence: 'admin' });
   assert.equal(await consumer.deliver(admin), 'accepted');
   assert.deepEqual(await access(provider.issuer), [5, 0]);
   assert.equal((await request(path + '/admin', cookie)).status, 200);
-  assert.equal((await request(origin + '/en/collections/' + second.id, cookie)).status, 404);
-  assert.equal((await request(path)).status, 404);
+  await denied(origin + '/en/collections/' + second.id, cookie, 404);
+  await denied(path, '', 404);
   assert.deepEqual(await cached(), siteGrants);
 });
 
@@ -181,7 +194,7 @@ async function claimHistory() {
   return rows;
 }
 
-async function administrator() {
+async function setupGrantAdministrator() {
   const { rows: [writer] } = await owner.query('SELECT id FROM principals WHERE issuer=$1', [issuer]);
   const { rows: [admin] } = await owner.query(`INSERT INTO principals(issuer,subject)
     VALUES ($1,gen_random_uuid()) RETURNING id`, [issuer]);
@@ -197,7 +210,7 @@ async function administrator() {
 test('only a new qualifying name restores revoked Admin, even when the new name had Edit', async t => {
   const { run } = await snapshot(t);
   await run('--apply');
-  const change = await administrator();
+  const change = await setupGrantAdministrator();
   const admin = await sign({ username: 'secret', evidence: 'second' });
   await claims.deliver(admin);
   assert.deepEqual(await access(), [5, 0]);
@@ -210,10 +223,31 @@ test('only a new qualifying name restores revoked Admin, even when the new name 
   assert.deepEqual(await access(), [5, 4]);
 });
 
+test('a claim consumes pending Admin evidence from before import so backfill respects a later revocation', async t => {
+  const { run } = await snapshot(t);
+  const admin = await sign({ username: 'secret', evidence: 'admin' });
+  await claims.deliver(admin);
+  await run('--apply');
+  const change = await setupGrantAdministrator();
+  await claims.deliver(await sign());
+  assert.deepEqual(await access(), [5, 0]);
+  await change(18, 0);
+  await claims.backfill();
+  await claims.deliver(admin);
+  assert.deepEqual(await access(), [0, 0]);
+  const { rows } = await owner.query(`SELECT evidence,disposition,a.revision FROM audit_events a
+    JOIN claim_bindings b ON b.id=a.binding_id JOIN pending_grants g ON g.collection_id=a.collection_id
+      AND g.source=b.source AND g.username=b.username ORDER BY a.revision`);
+  assert.deepEqual(rows, [
+    { evidence: 'proof-18', disposition: 'bound', revision: 2 },
+    { evidence: 'admin', disposition: 'bound', revision: 3 },
+  ]);
+});
+
 test('a higher local grant stays intact and a new Admin claim replaces a downgrade', async t => {
   const { run } = await snapshot(t);
   await run('--apply');
-  const change = await administrator();
+  const change = await setupGrantAdministrator();
   await change(18, 4);
   const grant = async () => (await owner.query(`SELECT level,origin,grantor_id,changed_at FROM collection_grants
     JOIN principals ON principal_id=id WHERE issuer=$1 AND subject=$2`, [issuer, sub])).rows[0];
@@ -235,7 +269,7 @@ test('competing claims wait for an administrator and consume each name once afte
   const { run, source } = await snapshot(t);
   source.exec("INSERT INTO puddleuser VALUES ('sgn18','Alias',2)");
   await run('--apply');
-  const change = await administrator();
+  const change = await setupGrantAdministrator();
   await claims.deliver(await sign({ username: 'secret', evidence: 'admin' }));
   const edit = await sign();
   const add = await sign({ username: 'Alias', evidence: 'add' });
@@ -326,7 +360,7 @@ test('a mismatched new name cannot trigger restoration and a drifted bound Admin
   const { run, source } = await snapshot(t);
   source.exec("INSERT INTO puddleuser VALUES ('sgn18','Alias',4)");
   await run('--apply');
-  const change = await administrator();
+  const change = await setupGrantAdministrator();
   await claims.deliver(await sign({ username: 'secret', evidence: 'admin' }));
   await change(18, 0);
   await owner.query("UPDATE pending_grants SET revision=revision+1 WHERE username='Alias'");

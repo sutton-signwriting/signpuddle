@@ -7,21 +7,22 @@ import { isUuid } from './collections.js';
 import { httpsOrigin } from './login.js';
 
 type Registration = { issuer: string; audience: string; key: CryptoKey };
-type Binding = { id: string; principal_id: string; username: string; evidence: string };
+type Binding = { id: string; principal_id: string; username: string };
+type Collection = { id: string; legacy_sgn: number; current: object };
 
 async function resolve(db: PoolClient, binding: Binding) {
   // Lock policies in a stable order, then read pending rows from a fresh snapshot.
-  const { rows } = await db.query<{ id: string; legacy_sgn: number; current: object }>(`
+  const { rows } = await db.query<Collection>(`
     SELECT c.id,c.legacy_sgn,${collectionPolicySql} AS current FROM collections c
     JOIN pending_grants g ON g.collection_id=c.id
     WHERE g.source='sp20' AND g.username=$1 AND g.disposition='pending'
       AND c.published AND c.archived_at IS NULL ORDER BY c.id FOR UPDATE OF c`, [binding.username]);
   if (!rows.length) return;
-  const { rows: names } = await db.query<{ username: string }>(`SELECT username FROM claim_bindings
-    WHERE principal_id=$1 AND source='sp20'`, [binding.principal_id]);
+  const { rows: names } = await db.query<Binding>(`SELECT id,principal_id,username FROM claim_bindings
+    WHERE principal_id=$1 AND source='sp20' ORDER BY id`, [binding.principal_id]);
   const usernames = names.map(row => row.username);
   const keys = usernames.map(username => sourceKey('grants', username));
-  for (const { id, legacy_sgn, current } of rows) {
+  for (const collection of rows) {
     const { rows: grants } = await db.query<{
       username: string; disposition: string; level: number; digest: Buffer | null;
     }>(`SELECT g.username,g.disposition,g.level,m.digest FROM pending_grants g
@@ -29,34 +30,55 @@ async function resolve(db: PoolClient, binding: Binding) {
       LEFT JOIN migration_items m ON m.collection_id=g.collection_id AND m.source=g.source
         AND m.entity='grants' AND m.source_key=claimed.source_key AND m.revision=g.revision AND m.outcome='accepted'
       WHERE g.collection_id=$1 AND g.source='sp20' AND g.disposition IN ('pending','bound') FOR UPDATE OF g`,
-    [id, usernames, keys]);
+    [collection.id, usernames, keys]);
     const valid = grants.filter(grant => grant.digest?.equals(digest(grant.level)));
     const trigger = grants.find(grant => grant.username === binding.username && grant.disposition === 'pending');
     if (!trigger) continue;
-    const { rows: [prior] } = await db.query(`SELECT level FROM collection_grants
-      WHERE collection_id=$1 AND principal_id=$2`, [id, binding.principal_id]);
-    const result = valid.includes(trigger) ? 'applied' : 'mismatch';
-    const level = result === 'applied' ? Math.max(prior?.level ?? 0, ...valid.map(g => g.level)) : prior?.level ?? 0;
-    const policy = (level: number) => ({ grant: { principal_id: binding.principal_id, level } });
-    if (result === 'applied') {
+    const { rows: [prior] } = await db.query<{ level: number }>(`SELECT level FROM collection_grants
+      WHERE collection_id=$1 AND principal_id=$2`, [collection.id, binding.principal_id]);
+    if (!valid.includes(trigger)) {
+      await recordGrant(db, collection, binding, prior?.level, 'mismatch');
+      continue;
+    }
+    const level = valid.reduce((highest, grant) => Math.max(highest, grant.level), prior?.level ?? 0);
+    await recordGrant(db, collection, binding, prior?.level, level);
+
+    // Proof may predate import. Consume every pending name ranked here before
+    // a later administrator change can be reversed by ordinary backfill.
+    const pending = new Set(valid.filter(g => g.disposition === 'pending').map(g => g.username));
+    for (const name of names) {
+      if (name.id !== binding.id && pending.has(name.username)) {
+        await recordGrant(db, collection, name, level, level);
+      }
+    }
+  }
+}
+
+async function recordGrant(db: PoolClient, { id, legacy_sgn, current }: Collection, binding: Binding,
+  prior: number | undefined, restored: number | 'mismatch') {
+  const result = restored === 'mismatch' ? 'mismatch' : 'applied';
+  const level = restored === 'mismatch' ? prior ?? 0 : restored;
+  if (result === 'applied') {
+    if (level > (prior ?? 0)) {
       await db.query(`INSERT INTO collection_grants(collection_id,principal_id,level,origin)
         VALUES ($1,$2,$3,'legacy-claim') ON CONFLICT (collection_id,principal_id)
-        DO UPDATE SET level=excluded.level, origin=excluded.origin, grantor_id=NULL, changed_at=clock_timestamp()
-        WHERE collection_grants.level < excluded.level`, [id, binding.principal_id, level]);
-      // Advance only a matching import checkpoint. A local policy edit must still conflict.
-      await db.query(`WITH changed AS (
-        UPDATE collections SET policy_revision=policy_revision+1 WHERE id=$1 RETURNING policy_revision
-      ) UPDATE migration_items SET revision=changed.policy_revision FROM changed
-        WHERE collection_id=$1 AND source='sp20' AND entity='collections'
-          AND outcome='accepted' AND source_key=$2 AND digest=$3 AND revision=changed.policy_revision-1`,
-      [id, sourceKey('collections', legacy_sgn), digest(current)]);
+        DO UPDATE SET level=excluded.level, origin=excluded.origin, grantor_id=NULL, changed_at=clock_timestamp()`,
+      [id, binding.principal_id, level]);
     }
-    await db.query(`UPDATE pending_grants SET disposition=$3
-      WHERE collection_id=$1 AND source='sp20' AND username=$2`, [id, binding.username, result === 'applied' ? 'bound' : 'review']);
-    await db.query(`INSERT INTO audit_events(operator_name,collection_id,action,revision,binding_id,old_policy,new_policy,result)
-      SELECT session_user,id,'legacy-claim',policy_revision,$2,$3,$4,$5 FROM collections WHERE id=$1`,
-    [id, binding.id, prior ? policy(prior.level) : null, policy(level), result]);
+    // Advance only a matching import checkpoint. A local policy edit must still conflict.
+    await db.query(`WITH changed AS (
+      UPDATE collections SET policy_revision=policy_revision+1 WHERE id=$1 RETURNING policy_revision
+    ) UPDATE migration_items SET revision=changed.policy_revision FROM changed
+      WHERE collection_id=$1 AND source='sp20' AND entity='collections'
+        AND outcome='accepted' AND source_key=$2 AND digest=$3 AND revision=changed.policy_revision-1`,
+    [id, sourceKey('collections', legacy_sgn), digest(current)]);
   }
+  await db.query(`UPDATE pending_grants SET disposition=$3
+    WHERE collection_id=$1 AND source='sp20' AND username=$2`, [id, binding.username, result === 'applied' ? 'bound' : 'review']);
+  const policy = (level: number) => ({ grant: { principal_id: binding.principal_id, level } });
+  await db.query(`INSERT INTO audit_events(operator_name,collection_id,action,revision,binding_id,old_policy,new_policy,result)
+    SELECT session_user,id,'legacy-claim',policy_revision,$2,$3,$4,$5 FROM collections WHERE id=$1`,
+  [id, binding.id, prior ? policy(prior) : null, policy(level), result]);
 }
 
 async function verify(token: string, { key, issuer, audience }: Registration) {
@@ -107,7 +129,7 @@ export function legacyClaims(pool: Pool, { issuer, audience, key }: Registration
           SELECT issuer,'sp20',$3,id,$4 FROM principals WHERE issuer=$1 AND subject=$2 ON CONFLICT DO NOTHING`,
         [issuer, sub, username, evidence]);
         // Read again after waiting on either unique constraint, including concurrent delivery.
-        const { rows: [binding] } = await db.query<Binding & { subject: string }>(`SELECT b.*, p.subject
+        const { rows: [binding] } = await db.query<Binding & { subject: string; evidence: string }>(`SELECT b.*, p.subject
           FROM claim_bindings b JOIN principals p ON p.id=b.principal_id
           WHERE b.issuer=$1 AND b.source='sp20' AND (b.username=$2 OR b.evidence=$3)
           ORDER BY (b.username=$2) DESC LIMIT 1`, [issuer, username, evidence]);
