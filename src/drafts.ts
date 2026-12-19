@@ -50,20 +50,25 @@ export function writerRole({ eid }: Target) {
   return eid ? 'writer-edit' : 'add';
 }
 
-export async function prepareTarget(db: PoolClient, target: Target, binding?: Binding) {
-  const { cid, eid, owner } = target;
-  type StoredEntry = Omit<Fields, 'terms'> & { created_by: string | null; revision: number; terms: TaggedTerm[] };
+export async function lockPublishedEntry(db: PoolClient, { cid, eid }: Target) {
+  type StoredEntry = Omit<Fields, 'terms'> & { entry_reference: string; created_by: string | null; revision: number; terms: TaggedTerm[] };
   const { rows: [row] } = await db.query<StoredEntry>(`
-    SELECT e.created_by, e.revision, e.topic, e.sign, e.signtext, e.text, e.source, e.detail, e.attribution,
+    SELECT e.entry_reference, e.created_by, e.revision, e.topic, e.sign, e.signtext, e.text, e.source, e.detail, e.attribution,
       ${orderedTerms('terms')} AS terms
     FROM entries e WHERE e.collection_id=$1 AND e.id=$2 AND deleted_at IS NULL FOR UPDATE
   `, [cid, eid]);
+  if (!row) throw new AdminError(404);
+  return row;
+}
+
+export async function prepareTarget(db: PoolClient, target: Target, binding?: Binding) {
+  const { cid, eid, owner } = target;
+  const row = eid ? await lockPublishedEntry(db, target) : undefined;
   const entry = row && {
     ...row, terms: termLines(row.terms.map(item => item.term)),
     // An empty array records known untagged terms. Only older edits lack a snapshot.
     term_context: row.terms.some(item => item.language) ? row.terms : [],
   };
-  if (eid && !entry) throw new AdminError(404);
   const { rows: [draft] } = await db.query<Draft>(`
     SELECT * FROM drafts WHERE owner_id=$1 AND collection_id=$2 AND entry_id IS NOT DISTINCT FROM $3 FOR UPDATE
   `, [owner, cid, eid]);
@@ -206,6 +211,7 @@ export function selectVersion(sessions: SessionStore, actor: Actor, target: Targ
     async prepare({ db }) {
       const { draft, entry } = await prepareTarget(db, target);
       if (form.action === 'reconcile') {
+        if (!entry) throw new AdminError(409);
         const compared = checkComparison(form, draft, entry);
         return { selected: reconcile(form, compared.draft, entry), base: compared.base };
       }

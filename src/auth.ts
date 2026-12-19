@@ -18,6 +18,22 @@ const windowName = '__Host-signpuddle-window';
 const readerName = '__Host-signpuddle-reader';
 const focusName = '__Host-signpuddle-focus';
 
+const deletedName = '__Host-signpuddle-deleted';
+
+function deletedMarker(session: string, cid: string) {
+  return digest('deleted:' + session + ':' + cid.toLowerCase()).toString('base64url');
+}
+
+export function markDeleted(res: Response, session: string, cid: string) {
+  res.cookie(deletedName, deletedMarker(session, cid), { ...cookie, maxAge: 60_000 });
+}
+
+export function showDeleted(res: Response, session: string, cid: string) {
+  if (parseCookie(res.req.headers.cookie ?? '')[deletedName] !== deletedMarker(session, cid)) return false;
+  res.clearCookie(deletedName, cookie);
+  return true;
+}
+
 const reassignedName = '__Host-signpuddle-reassigned';
 
 function reassignedMarker(session: string, target: string, count: number) {

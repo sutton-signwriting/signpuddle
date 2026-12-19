@@ -14,7 +14,7 @@ import {
   tools, toolPage, toolLink, signText, browseLanguage, browsePage, supportedLocale, localized, switchLocale,
   layouts, afterRemoval, splitContext, splitPath, missingPageQuery, signInLink, searchPage, searchForm, newEntryForm, pageContext,
 } from './browse-paths.js';
-import { prepareReader, showReassigned, type Challenge } from './auth.js';
+import { prepareReader, showDeleted, showReassigned, type Challenge } from './auth.js';
 import { AuthorizationRequired, SessionEnded, type SessionStore } from './session-store.js';
 import { render, renderDisplay, renderEntryImage } from './render.js';
 import { displayTerms, entryWriting, findEntry, notation, preview } from './entries.js';
@@ -388,6 +388,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       })),
     }));
     res.send(templates.render('browse.njk', {
+      deleted: detail && detail.level >= levels.manage && principal?.id && req.method === 'GET' &&
+        showDeleted(res, principal.sessionId, detail.id),
       bookmark, modeLink, search: cid && searchPage(cid, {}),
       ...context,
       signIn, switches: switches(),

@@ -5,8 +5,9 @@ import { rateLimit } from 'express-rate-limit';
 import nunjucks from 'nunjucks';
 import type { Pool } from 'pg';
 import { reassignment } from './reassignment.js';
-import { AdminError, type Withdraw } from './administration.js';
-import { markReassigned, showReassigned, type Challenge } from './auth.js';
+import type { EntryStorage } from './media-publication.js';
+import { AdminError } from './administration.js';
+import { markDeleted, markReassigned, showReassigned, type Challenge } from './auth.js';
 import { languages, locales, timestampFor, uiContext } from './catalogs/v1/index.js';
 import { entryTopic, isUuid, topicLimit } from './collections.js';
 import { preflightCollection, writeCollection } from './write-auth.js';
@@ -15,7 +16,7 @@ import { InvalidField, deleteEntry, entryTerms, publish, validateEntry } from '.
 import { render } from './render.js';
 import {
   type Binding, type Fields, checkComparison, compareDraft, deposit, editorFields, fields, issueForm, limits, publishedFields,
-  listDrafts, prepareTarget, recoveries, selectVersion, saveDraft, writerRole,
+  listDrafts, lockPublishedEntry, prepareTarget, recoveries, selectVersion, saveDraft, writerRole,
 } from './drafts.js';
 import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type SessionStore } from './session-store.js';
 
@@ -43,7 +44,16 @@ function comparisonRetry(form: Record<string, string>) {
   return retry;
 }
 
-export function writing(db: Pool, login: { origin: string; issuer?: string }, sessions: SessionStore, start: Challenge, withdraw: Withdraw) {
+async function previewImages(payload: Pick<Fields, 'sign' | 'signtext'>) {
+  const images = [];
+  for (const field of ['sign', 'signtext'] as const) {
+    const value = payload[field];
+    if (value) images.push({ field, value, data: (await render(field, value, 'svg'))?.toString('base64') });
+  }
+  return images;
+}
+
+export function writing(db: Pool, login: { origin: string; issuer?: string }, sessions: SessionStore, start: Challenge, storage: EntryStorage) {
   const routes = Router({ strict: true, caseSensitive: true });
   const parse = urlencoded({ extended: false, limit: '128kb', parameterLimit: 80 });
   const throttle = rateLimit({
@@ -82,6 +92,14 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         401: t.writerLogin, 403: t.forbidden, 404: t.missing, 409: bulk ? t.contributionConflict : assigning ? t.assignmentConflict : t.draftConflict,
         413: t.formTooLarge, 422: assigning ? t.invalidRecipient : comparison ? t.chooseFields : t.invalidEntry,
       };
+      if (deleting && cid && eid && [409, 413, 422, 503].includes(status)) {
+        const conflict = status === 409;
+        const message = conflict ? t.deleteConflict : status === 422 ? t.deleteInvalid : messages[status] ?? t.unavailable;
+        return res.status(status).send(templates.render('error.njk', {
+          ...context, message, recovery: conflict ? links.entry(cid, eid) : path,
+          recoveryLabel: conflict ? t.currentEntry : t.reviewDeletion,
+        }));
+      }
       const recovery = assigning && [409, 422, 503].includes(status) && path;
       const retryAccount = recovery && post &&
         csrf && req.body?.csrf === csrf && isUuid(req.body.account) && req.body.account;
@@ -181,15 +199,17 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         }));
       }
       if (deleting) {
-        const { item, prepared: { entry } } = await preflightCollection(sessions, actor, target, 'manage', prepareTarget);
+        const { item, prepared: entry } = await preflightCollection(sessions, actor, target, 'manage', lockPublishedEntry);
         if (!post) {
           return res.send(templates.render('delete.njk', {
-            ...context, path, csrf, cancel, entry, item, recent: actor.recent,
+            ...context, path, csrf, cancel, switches, item, recent: actor.recent,
+            payload: entry, meaning: displayTerms(entry.terms, locale), images: await previewImages(entry),
           }));
         }
         if (!actor.recent) throw new ConfirmationRequired();
         if (req.body.action === 'confirm') return res.redirect(303, path);
-        await deleteEntry(sessions, actor, target, item, req.body.revision, withdraw);
+        await deleteEntry(sessions, actor, target, item, req.body.revision, storage);
+        markDeleted(res, actor.sessionId, cid);
         return res.redirect(303, collection);
       }
       if (post && !submission && !transfer && comparison !== 'compare') {
@@ -238,7 +258,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
               copy.payload.topic = invalidTopic;
             } else if (attempt === 'preview' || attempt === 'publish') terms = checkFields(copy.payload);
           }
-          const stale = draft && draft.base_revision !== (entry?.revision ?? null);
+          const stale = draft && entry && draft.base_revision !== entry.revision;
           const binding = !stale && await issueForm(db, target, csrf, entry?.revision ?? null, draft, entry?.term_context);
           const payload = { ...(copy?.payload ?? draft?.payload ?? fields(entry ?? {})) };
           const copies = await recoveries(db, target);
@@ -261,13 +281,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           return { item, draft, binding, payload, saved, meaning, base: entry?.revision, copies, stale, changed, ...comparisonFields };
         },
       });
-      const images = [];
-      if (attempt === 'preview' && !invalid) {
-        for (const field of ['sign', 'signtext'] as const) {
-          const value = editor.payload[field];
-          if (value) images.push({ field, value, data: (await render(field, value, 'svg'))?.toString('base64') });
-        }
-      }
+      const images = attempt === 'preview' && !invalid ? await previewImages(editor.payload) : [];
       res.status(invalid ? 422 : 200).send(templates.render('writer.njk', {
         ...context, ...editor, switches, timestamp, searchForm, root: collection, path, limits, topicLimit, csrf, cancel, eid,
         images, invalid, feedback, attempt, editorFields, choices: comparison ? req.body : {},

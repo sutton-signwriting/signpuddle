@@ -56,7 +56,7 @@ export function createApp(db: Pool, env: NodeJS.ProcessEnv, additional: Withdraw
     if (env.MEDIA_ROOT) app.use(privateExports(db, auth.sessions, auth.registration.origin, env.MEDIA_ROOT));
     app.use(imports(db, auth.registration, auth.sessions, auth.challenge));
     if (media) app.use(mediaRoutes(db, media, auth.registration, auth.sessions, auth.challenge));
-    app.use(writing(db, auth.registration, auth.sessions, auth.challenge, withdraw));
+    app.use(writing(db, auth.registration, auth.sessions, auth.challenge, { pool: db, store: media, additional }));
     app.use(administration(db, auth.registration, auth.sessions, auth.challenge, withdraw, publishCollectionMedia, !!media));
   }
   app.use(browse(db, auth?.sessions, auth?.challenge, !!media, auth?.registration));

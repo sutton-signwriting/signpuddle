@@ -557,7 +557,7 @@ test('a newer Entry or expired confirmation prevents deletion and withdrawal', a
     assert.equal(entry, eid);
     sessions.events.push('withdraw');
   };
-  const remove = revision => deleteEntry(sessions, actor, { ...target, eid }, item, revision, withdraw);
+  const remove = revision => deleteEntry(sessions, actor, { ...target, eid }, item, revision, { pool: db, additional: withdraw });
   sessions.authority.grants = [regional];
   await assert.rejects(remove('1'), { status: 403 });
   sessions.authority.grants = [{ ...regional, role: 'manage' }];
@@ -580,7 +580,7 @@ test('a newer Entry or expired confirmation prevents deletion and withdrawal', a
 
 test('an Entry removed during authorization stays missing even without the required Site Grant', async () => {
   const { eid, item } = await restrictedEntry();
-  const remove = () => deleteEntry(sessions, actor, { ...target, eid }, item, '1', async () => sessions.events.push('withdraw'));
+  const remove = () => deleteEntry(sessions, actor, { ...target, eid }, item, '1', { pool: db, additional: async () => sessions.events.push('withdraw') });
   await assert.rejects(whileLocked('collections', remove, 'UPDATE entries SET deleted_at=now()'), { status: 404 });
   assert.deepEqual(sessions.events, []);
 });

@@ -45,6 +45,9 @@ export interface MediaStorage {
   exportPointer(cid: string): Promise<string | undefined>;
   unlinkExportPointer(cid: string): Promise<void>;
   linkExport(cid: string, target: string): Promise<void>;
+  stageExport(cid: string, generation: string): Promise<{
+    directory: string; restore(): Promise<void>; discard(): Promise<void>;
+  }>;
   removeExportGenerations(cid: string, generation?: string): Promise<void>;
   withdraw(cid: string, file?: Projection): Promise<void>;
   inventory(): Promise<string[]>;
@@ -231,6 +234,30 @@ export class DiskMedia implements MediaStorage {
 
   async linkExport(cid: string, target: string) {
     await symlink(target, exportPaths(this.root, uuid(cid)).pointer);
+  }
+
+  // Keep the selected generation outside nginx until the database outcome
+  // is known. The normal export-stage cleanup covers an interrupted deletion.
+  async stageExport(cid: string, generation: string) {
+    const paths = exportPaths(this.root, uuid(cid));
+    const source = paths.directory(uuid(generation));
+    const stage = join(this.root, 'export-stage', randomUUID());
+    const directory = join(stage, generation);
+    await mkdir(stage, { recursive: true, mode: 0o700 });
+    const discard = () => rm(stage, { recursive: true, force: true });
+    try {
+      await rename(source, directory);
+    } catch (error) {
+      await discard();
+      throw error;
+    }
+    return {
+      directory, discard,
+      async restore() {
+        await mkdir(paths.generations, { recursive: true });
+        await rename(directory, source);
+      },
+    };
   }
 
   async removeExportGenerations(cid: string, generation?: string) {

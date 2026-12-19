@@ -146,7 +146,7 @@ async function complete(dir: string, cid: string, manifest: Manifest, collection
   }
 }
 
-async function savedGeneration(db: PoolClient, store: MediaStorage, cid: string, expected?: string) {
+async function savedGeneration(db: PoolClient, store: MediaStorage, cid: string, expected?: string, staged?: string) {
   const { rows: [saved] } = await db.query(`SELECT x.generation, x.manifest, c.kind, c.content_revision,
       EXISTS(SELECT FROM public_alphabet WHERE collection_id=c.id) AS alphabet
     FROM collections c JOIN exports x ON x.collection_id=c.id AND x.actor_id IS NULL
@@ -155,7 +155,7 @@ async function savedGeneration(db: PoolClient, store: MediaStorage, cid: string,
   const revision = saved.manifest?.revision;
   const current = revision === saved.content_revision ? saved : undefined;
   if (revision <= saved.content_revision &&
-      await complete(store.exportDirectory(cid, saved.generation), cid, saved.manifest, current)) return saved.generation;
+      await complete(staged ?? store.exportDirectory(cid, saved.generation), cid, saved.manifest, current)) return saved.generation;
 }
 
 async function removePublication(store: MediaStorage, cid: string) {
@@ -164,6 +164,8 @@ async function removePublication(store: MediaStorage, cid: string) {
 }
 
 export type WithdrawnExport = {
+  stageForDeletion(): Promise<void>;
+  discardStage(): Promise<void>;
   restore(db: PoolClient): Promise<void>;
   retire(): Promise<void>;
 };
@@ -180,10 +182,20 @@ export async function withdrawExports(db: PoolClient, store: MediaStorage, cid: 
   const generation = target.split('/').at(-1)!;
   if (!isUuid(generation) || target !== exportTarget(cid, generation)) throw Error('Invalid export pointer');
   await store.unlinkExportPointer(cid);
+  let stage: Awaited<ReturnType<MediaStorage['stageExport']>> | undefined;
   return {
+    async stageForDeletion() {
+      stage = await store.stageExport(cid, generation);
+      await store.removeExportGenerations(cid);
+    },
+    async discardStage() { await stage?.discard(); },
     async restore(client) {
       // Creating the link exclusively cannot replace an intervening publication.
-      if (await savedGeneration(client, store, cid, generation)) await store.linkExport(cid, target);
+      if (await store.exportPointer(cid) !== undefined) return;
+      if (await savedGeneration(client, store, cid, generation, stage?.directory)) {
+        await stage?.restore();
+        await store.linkExport(cid, target);
+      }
     },
     retire: () => store.removeExportGenerations(cid, generation),
   };

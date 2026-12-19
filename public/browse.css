@@ -463,6 +463,7 @@ main:has(> .access-title) { max-width: 34rem; margin: clamp(1rem, 6vh, 4rem) aut
 .draft-copies dd:empty::before { content: "—"; }
 .draft-copies [dir=ltr] { font-family: monospace; }
 #saved-copy { background: #f3f2fd; border-color: var(--accent); }
+.discard > a { display: inline-flex; align-items: center; min-height: 44px; }
 .discard label { display: flex; gap: .75rem; align-items: center; min-height: 44px; }
 .discard input[type=checkbox] { margin: 0; width: 1.4rem; height: 1.4rem; }
 

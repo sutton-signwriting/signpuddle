@@ -1,5 +1,4 @@
 {% extends "layout.njk" %}
-{% from "entry-meaning.njk" import termTitle, description, details with context %}
 {% block languageLinks %}
   {% if not stale %}
   {# Implicit submission from Topic must stay in the current language. #}
@@ -123,26 +122,7 @@
 {% if images.length %}
 <section aria-labelledby="preview-title">
   <h2 id="preview-title" tabindex="-1" autofocus>{{ t.preview }}</h2>
-  <article class="split">
-    <div>
-      {% for image in images %}
-      <div class="writing" dir="ltr">
-        {% if image.data %}
-        <div class="surface" tabindex="0" role="region" aria-label="{{ t[image.field] }}">
-          <img class="{{ image.field }}" src="data:image/svg+xml;base64,{{ image.data }}" alt="{{ t[image.field] }}">
-        </div>
-        {% else %}<p dir="{{ dir }}">{{ t.noImage }}</p>{% endif %}
-        <p>{{ image.value }}</p>
-      </div>
-      {% endfor %}
-    </div>
-    <div class="meaning">
-      <h3>{{ termTitle(meaning.terms) }}</h3>
-      {{ description(payload) }}
-      {% if payload.editCredit %}<p>{{ t.editor }} · <bdi>{{ payload.editCredit }}</bdi></p>{% endif %}
-      <dl>{{ details(payload, item.language, meaning.termLanguages) }}</dl>
-    </div>
-  </article>
+  {% include "entry-preview.njk" %}
 </section>
 {% endif %}
 {% if not stale %}

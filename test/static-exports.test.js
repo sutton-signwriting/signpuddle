@@ -15,7 +15,7 @@ import { administration } from '../dist/admin.js';
 import { writing } from '../dist/writer.js';
 import { withdrawal } from '../dist/media-publication.js';
 import { mediaRoutes } from '../dist/media.js';
-import { DiskMedia } from '../dist/media-storage.js';
+import { checkStorage, DiskMedia } from '../dist/media-storage.js';
 import { SessionEnded } from '../dist/session-store.js';
 import { grantWebAccess, httpsFixture } from '../support/login.js';
 import { startDatabase } from '../support/service.js';
@@ -422,6 +422,7 @@ test('an uppercase alias cannot invalidate the committed lowercase publication',
 });
 
 async function attachment(t) {
+  await checkStorage(db, new DiskMedia(root));
   const eid = '10000000-0000-4000-8000-000000000001';
   const { rows: [actor] } = await owner.query(`INSERT INTO principals(issuer,subject)
     VALUES ('https://synthetic.test',gen_random_uuid()) RETURNING id`);
@@ -442,7 +443,7 @@ async function attachment(t) {
     async write(who, check, change) {
       try {
         return await transaction(db, async client => {
-          const result = await change(client, { grants: [] }, async () => {});
+          const result = await change(client, { grants: [] }, async () => sessions.recheck?.());
           if (check === 'privileged') await sessions.afterChange?.(client);
           return result;
         });
@@ -456,7 +457,7 @@ async function attachment(t) {
   const withdraw = withdrawal(store, async () => {});
   app.use(mediaRoutes(db, store, { origin }, sessions));
   app.use(administration(db, { origin }, sessions, undefined, withdraw));
-  app.use(writing(db, { origin }, sessions, undefined, withdraw));
+  app.use(writing(db, { origin }, sessions, undefined, { pool: db, store, additional: async () => {} }));
   const post = (path, fields) => fetch(origin + '/en/collections/' + cid + path, {
     method: 'POST', headers: { origin }, redirect: 'manual',
     body: new URLSearchParams({ csrf: 'csrf', revision: '1', confirm: 'yes', ...fields }),
@@ -464,7 +465,7 @@ async function attachment(t) {
   const entry = '/entries/' + eid;
   const remove = () => post(entry + '/media/' + file.id + '/delete');
   return {
-    sessions, saved, dir, remove,
+    sessions, store, saved, dir, remove,
     async rollbackRemoval(intervene) {
       sessions.afterChange = () => { throw new SessionEnded(); };
       sessions.afterRollback = intervene;
@@ -475,6 +476,47 @@ async function attachment(t) {
     restrict: () => post('/admin', { action: 'policy', country: 'BR', public_level: '0', registered_level: '0' }),
   };
 }
+
+test('Entry deletion rechecks the session after waiting for storage and before withdrawing anything', async t => {
+  const { store, sessions, saved, deleteEntry } = await attachment(t);
+  const events = [];
+  t.mock.method(store, 'exclusive', (id, work) => DiskMedia.prototype.exclusive.call(store, id, async () => {
+    events.push('locked');
+    sessions.recheck = () => { throw new SessionEnded(); };
+    return work();
+  }));
+  for (const name of ['unlinkExportPointer', 'withdraw']) {
+    t.mock.method(store, name, async () => { events.push(name); });
+  }
+  assert.equal((await deleteEntry()).status, 401);
+  assert.deepEqual(events, ['locked']);
+  await assertLive(saved);
+  assert.deepEqual(await publication(), saved);
+  assert.equal((await owner.query('SELECT FROM active_entries')).rowCount, 1);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+});
+
+test('an expired deletion restores a download without attachments and never replaces a successor', async t => {
+  const { sessions, saved, deleteEntry } = await attachment(t);
+  await owner.query('DELETE FROM media');
+  sessions.afterChange = async () => {
+    await assertWithdrawn();
+    throw new SessionEnded();
+  };
+  assert.equal((await deleteEntry()).status, 401);
+  await assertLive(saved);
+  let successor;
+  sessions.afterRollback = async () => {
+    await owner.query('UPDATE collections SET content_revision=2 WHERE id=$1', [cid]);
+    await work();
+    successor = await publication();
+  };
+  assert.equal((await deleteEntry()).status, 401);
+  assert.notEqual(successor.generation, saved.generation);
+  await assertLive(successor);
+  assert.deepEqual(await readdir(join(root, 'exports/generations', cid)), [successor.generation]);
+  assert.deepEqual(await readdir(join(root, 'export-stage')), []);
+});
 
 test('removal without a live pointer leaves retained generations for reconciliation', async t => {
   const { dir, remove } = await attachment(t);

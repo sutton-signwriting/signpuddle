@@ -19,7 +19,7 @@ async function exerciseOrigin(t, frozen, access) {
   const root = await mkdtemp('/tmp/nexus-nginx-');
   t.after(() => rm(root, { recursive: true }));
   const uuid = '00000000-0000-4000-8000-000000000001';
-  const notice = '__Host-signpuddle-media=' + 'a'.repeat(43);
+  const notice = '__Host-signpuddle-media=' + 'a'.repeat(43) + '; __Host-signpuddle-deleted=' + 'b'.repeat(43);
   const media = '/' + uuid + '/' + uuid + '/' + uuid + '.gif';
   const entry = '/' + uuid + '/entries.json';
   let config = '';

@@ -2,6 +2,7 @@
 {% from "tool-links.njk" import toolAnchor with context %}
 {% block title %}{% if cid %}{{ items[0].name }}{% else %}{{ t.collections }}{% endif %}{% endblock %}
 {% block content %}
+  {% if deleted %}<p role="status" tabindex="-1" autofocus>{{ t.entryDeleted }}</p>{% endif %}
   {% if cid %}<a href="{{ home }}">{{ t.browse }}</a>{% endif %}
   {% if not cid %}<h1>{{ t.collections }} ({{ total }})</h1>
   {% if canCreate %}<p><a href="{{ links.newCollection }}">{{ t.createCollection }}</a></p>{% endif %}
@@ -78,7 +79,7 @@
   {% set filterAction = item.url %}
   {% include "result-filters.njk" %}
   {% if not cards.length %}
-  <p role="status" tabindex="-1" autofocus>
+  <p role="status" tabindex="-1"{% if not deleted %} autofocus{% endif %}>
     {% if firstPage %}{{ t.emptyPage }} <a href="{{ firstPage }}">{{ t.firstPage }}</a>
     {% elif list %}{{ t.noSaved if list == "saved" else t.noMine }} <a href="{{ allLink }}">{{ t.browseEntries }}</a>
     {% elif topic %}{{ t.noMatches }} <a href="{{ clearTopic }}">{{ t.clearTopic }}</a>

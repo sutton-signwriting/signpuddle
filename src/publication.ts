@@ -1,7 +1,8 @@
 import type { PoolClient } from 'pg';
 import type { Actor, SessionStore } from './session-store.js';
-import { AdminError, type CollectionPolicySnapshot, type Withdraw } from './administration.js';
-import { limits, prepareTarget, writerRole, type Draft, type Fields, type Target } from './drafts.js';
+import { entryWithdrawal, type EntryStorage } from './media-publication.js';
+import { AdminError, type CollectionPolicySnapshot } from './administration.js';
+import { limits, lockPublishedEntry, prepareTarget, writerRole, type Draft, type Fields, type Target } from './drafts.js';
 import { preflightCollection, writeCollection } from './write-auth.js';
 import { matchTermLanguages, parseTerms, validTerms, type TaggedTerm } from './term-lines.js';
 import { publishedContent, recordPublication, recordRevision } from './entry-history.js';
@@ -95,20 +96,23 @@ export async function saveEntry(db: PoolClient, { cid, eid, owner }: Target,
 }
 
 export function deleteEntry(sessions: SessionStore, actor: Actor, target: Target, previous: CollectionPolicySnapshot,
-  revision: string, withdraw: Withdraw) {
+  revision: string, storage: EntryStorage) {
+  if (!target.eid) throw new AdminError(404);
+  const files = entryWithdrawal(storage, previous.id, target.eid);
   return writeCollection(sessions, actor, {
     target, previous, role: 'manage',
+    withLock: previous.public_level ? files.withLock : undefined,
     async prepare({ db }) {
-      const { entry } = await prepareTarget(db, target);
-      if (!entry || String(entry.revision) !== revision) throw new AdminError(409);
+      const entry = await lockPublishedEntry(db, target);
+      if (String(entry.revision) !== revision) throw new AdminError(409);
     },
     async commit({ db, item }) {
-      if (item.public_level) await withdraw(item.id, db, target.eid!);
+      if (item.public_level) await files.withdraw(db);
       const { rows: [deleted] } = await db.query(`UPDATE entries SET deleted_at=clock_timestamp(),
         updated_at=clock_timestamp(), updated_by=$1, revision=revision+1
         WHERE collection_id=$2 AND id=$3 RETURNING id, revision`, [target.owner, target.cid, target.eid]);
       await recordRevision(db, deleted, ['deleted']);
       await recordChange(db, target, deleted, 'entry-delete');
     },
-  });
+  }).catch(files.rollback).finally(files.cleanup);
 }

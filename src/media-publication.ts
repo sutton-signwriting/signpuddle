@@ -1,3 +1,4 @@
+import { failures } from './monitor.js';
 import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type { Withdraw } from './administration.js';
@@ -6,7 +7,7 @@ import { withdrawExports, type WithdrawnExport } from './static-exports.js';
 
 export { checkStorage };
 
-type Publication = { reconcile?: boolean; key?: string; restoreExport?: WithdrawnExport };
+type Publication = { eid?: string; reconcile?: boolean; key?: string; restoreExport?: WithdrawnExport };
 
 async function attachments(db: PoolClient, cid: string, eid?: string, { reconcile = false, key }: Publication = {}) {
   const { rows } = await db.query<Projection & { sha256: Buffer; state: string }>(`
@@ -17,20 +18,54 @@ async function attachments(db: PoolClient, cid: string, eid?: string, { reconcil
   return rows;
 }
 
+async function requireNoPublication(db: PoolClient, cid: string, eid?: string) {
+  if ((await attachments(db, cid, eid)).length || (await db.query('SELECT FROM media_installation WHERE exports_enabled')).rowCount) {
+    throw Error('MEDIA_ROOT is required to withdraw files');
+  }
+}
+
 export function withdrawal(store: MediaStorage | undefined, additional: Withdraw): Withdraw {
-  return async (cid, db, eid) => {
-    const files = await attachments(db, cid, eid);
-    if (!store && (files.length || (await db.query('SELECT FROM media_installation WHERE exports_enabled')).rowCount)) throw Error('MEDIA_ROOT is required to withdraw files');
-    if (store) {
+  return async (cid, db) => {
+    if (!store) await requireNoPublication(db, cid);
+    else {
       await checkStorage(db, store);
       await store.exclusive(cid, async () => {
         await withdrawExports(db, store, cid);
-        if (eid) {
-          for (const file of files) await store.withdraw(cid, file);
-        } else await store.withdraw(cid);
+        await store.withdraw(cid);
       });
     }
-    await additional(cid, db, eid);
+    await additional(cid, db);
+  };
+}
+
+export type EntryStorage = { pool: Pool; store?: MediaStorage; additional: Withdraw };
+
+export function entryWithdrawal({ pool, store, additional }: EntryStorage, cid: string, eid: string) {
+  let withdrawn: Publication | undefined;
+  const failed = () => { failures.unavailable++; };
+  return {
+    withLock<T>(work: () => Promise<T>) {
+      return store ? store.exclusive(cid, work) : work();
+    },
+    async withdraw(db: PoolClient) {
+      if (!store) await requireNoPublication(db, cid, eid);
+      else {
+        await checkStorage(db, store);
+        const files = await attachments(db, cid, eid);
+        withdrawn = { eid, restoreExport: await withdrawExports(db, store, cid, true) };
+        if (withdrawn.restoreExport) await withdrawn.restoreExport.stageForDeletion();
+        else await store.removeExportGenerations(cid);
+        for (const file of files) await store.withdraw(cid, file);
+      }
+      await additional(cid, db, eid);
+    },
+    async rollback(error: unknown): Promise<never> {
+      if (store && withdrawn) await publishMedia(pool, store, cid, withdrawn).catch(failed);
+      throw error;
+    },
+    async cleanup() {
+      await withdrawn?.restoreExport?.discardStage().catch(failed);
+    },
   };
 }
 
@@ -55,7 +90,7 @@ export async function publishMedia(pool: Pool, store: MediaStorage, cid: string,
     // Query again inside it before using the locked policy.
     await store.exclusive(cid, async () => {
       await checkStorage(db, store);
-      const files = await attachments(db, cid, undefined, job);
+      const files = await attachments(db, cid, job.eid, job);
       if (!item?.visible) await store.withdraw(cid);
       if (reconcile) await store.prune(cid, files, !!item?.visible);
 
@@ -80,7 +115,8 @@ export async function publishMedia(pool: Pool, store: MediaStorage, cid: string,
         }
         if (item?.visible) await store.publish(cid, file);
       }
-      if (item?.visible && job.restoreExport && files.length) {
+      // Entries without attachments may still have a public download.
+      if (item?.visible && job.restoreExport && (files.length || job.eid)) {
         await job.restoreExport.restore(db);
       }
     });

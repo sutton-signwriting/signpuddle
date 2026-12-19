@@ -534,16 +534,47 @@ test('deletion requires manage, recent sign-in, confirmation, current revision a
     SELECT c.id,p.id,4,p.id,'manual' FROM collections c, principals p WHERE legacy_sgn=42`);
   await page.goto(origin + entry);
   await page.getByRole('link', { name: 'Delete Entry' }).click();
+  assert.match(await page.getByRole('main').innerText(), /Current revision 1/);
+  const review = page.getByRole('main');
+  assert.match(await review.innerText(), /Jardim/);
+  assert.match(await review.innerText(), /Flor · Flower/);
+  assert.match(await review.innerText(), /attachments.*search.*downloads/i);
+  assert.match(await review.innerText(), /A sample passage/);
+  assert.match(await review.innerText(), /Left and right lanes/);
+  for (const name of ['Sign', 'Passage']) {
+    assert.ok(await review.getByRole('img', { name, exact: true }).evaluate(img => img.naturalWidth > 0));
+  }
+  assert.equal(await review.getByRole('checkbox').count(), 0);
   await page.getByRole('button', { name: 'Confirm recent sign-in' }).click();
   await page.waitForURL(origin + path);
+  assert.equal((await get(entry)).status, 200);
+  assert.equal(await page.getByLabel('Confirm deletion').isChecked(), false);
   const csrf = await page.locator('[name=csrf]').inputValue();
   const cookie = (await page.context().cookies(origin)).map(c => c.name + '=' + c.value).join('; ');
   const data = { csrf, action: 'delete', revision: '1' };
-  assert.equal((await post(path, cookie, data)).status, 422);
-  await owner.query('UPDATE entries SET revision=2');
-  assert.equal((await post(path, cookie, { ...data, confirm: 'yes' })).status, 409);
+  let withdrawals = 0;
+  withdraw = async () => { withdrawals++; };
+  const confirmed = { ...data, confirm: 'yes' };
+  assert.equal((await post(path, cookie, confirmed, 'https://other.test')).status, 403);
+  assert.equal((await post(path, cookie, { ...confirmed, csrf: 'invalid' })).status, 403);
+  const missing = await post(path, cookie, data);
+  assert.equal(missing.status, 422);
+  assert.match(await missing.text(), /Review the Entry and confirm deletion/);
+  assert.equal((await post(edit, cookie, {
+    ...await form(edit, cookie), action: 'publish', sign, terms: 'Rose', text: 'New publication',
+  })).status, 303);
+  const conflict = await post(path, cookie, confirmed);
+  assert.equal(conflict.status, 409);
+  const feedback = await conflict.text();
+  assert.match(feedback, /Nothing was deleted/);
+  assert.ok(feedback.includes('href="' + entry + '"'));
+  assert.doesNotMatch(feedback, /draft|New publication|name="revision"/i);
+  assert.match(await readPage(entry, cookie), /New publication/);
+  assert.equal(withdrawals, 0);
   withdraw = async () => { throw Error(); };
-  assert.equal((await post(path, cookie, { ...data, confirm: 'yes', revision: '2' })).status, 503);
+  const failed = await post(path, cookie, { ...confirmed, revision: '2' });
+  assert.equal(failed.status, 503);
+  assert.ok((await failed.text()).includes('href="' + path + '"'));
   assert.equal((await get(entry)).status, 200);
   let withdrawn;
   withdraw = async id => { withdrawn = id; };
@@ -556,6 +587,161 @@ test('deletion requires manage, recent sign-in, confirmation, current revision a
   assert.match(await (await get(collection)).text(), /Entries \(0\)/);
   assert.equal((await owner.query('SELECT 1 FROM entries WHERE legacy_sid=1 AND deleted_at IS NOT NULL AND revision=3')).rowCount, 1);
 });
+
+test('deletion checks fresh regional Manage and reloads policy and permissions after the Collection lock', async () => {
+  const cookie = await signIn();
+  const path = entry + '/delete';
+  await owner.query(`UPDATE partner_sessions SET recent_auth_time=now();
+    UPDATE collections SET registered_level=1, require_site_grant=true WHERE legacy_sgn=42;
+    INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
+    SELECT collection_id,p.id,4,p.id,'manual' FROM entries, principals p`);
+  const manage = { ...appointment, role: 'manage' };
+  provider.response.profile.site_grants = [manage];
+  const { csrf } = await form(path, cookie);
+  const remove = () => post(path, cookie, { csrf, revision: '1', action: 'delete', confirm: 'yes' });
+  let withdrawals = 0;
+  withdraw = async () => { withdrawals++; };
+  for (const grants of [[], [appointment], [{ ...manage, region: 'BR-RJ' }]]) {
+    provider.response.profile.site_grants = grants;
+    const denied = await remove();
+    assert.equal(denied.status, 403);
+    assert.doesNotMatch(await denied.text(), /Flower|Jardim|name="revision"/);
+  }
+  provider.response.profile.site_grants = [manage];
+  for (const [change, status] of [
+    ['UPDATE collections SET policy_revision=policy_revision+1', 409],
+    ['UPDATE collection_grants SET level=3', 403],
+  ]) {
+    provider.response.onUserInfo = () => owner.query('BEGIN; SELECT FROM collections FOR UPDATE');
+    const pending = remove();
+    try {
+      await waitForBlockedWriter();
+      await owner.query(change);
+    } finally {
+      delete provider.response.onUserInfo;
+      await owner.query('COMMIT');
+    }
+    const response = await pending;
+    assert.equal(response.status, status);
+    assert.doesNotMatch(await response.text(), /Flower|Jardim|name="revision"/);
+  }
+  assert.doesNotMatch(await readPage(entry, cookie), /Delete Entry/);
+  await owner.query('DELETE FROM collection_grants; UPDATE collections SET public_level=0,registered_level=0');
+  const hidden = await remove();
+  assert.equal(hidden.status, 404);
+  assert.doesNotMatch(await hidden.text(), /Flower|Jardim|Current Entry|name="revision"/);
+  assert.equal(withdrawals, 0);
+  assert.equal((await owner.query('SELECT FROM active_entries WHERE revision=1')).rowCount, 1);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+});
+
+test('deleted work disappears from word and symbol search, Saved, Mine and My drafts', async t => {
+  const page = await browserPage(t);
+  await owner.query(`UPDATE partner_sessions SET recent_auth_time=now();
+    UPDATE entries SET owner_id=(SELECT id FROM principals);
+    INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
+    SELECT collection_id,p.id,4,p.id,'manual' FROM entries, principals p`);
+  await page.goto(origin + entry);
+  await page.getByRole('button', { name: 'Save to account' }).click();
+  await page.getByRole('button', { name: 'Remove from account' }).waitFor();
+  await page.goto(origin + edit);
+  await page.getByRole('button', { name: 'Save draft' }).click();
+  const read = async path => {
+    const response = await page.request.get(origin + path);
+    assert.equal(response.status(), 200);
+    return response.text();
+  };
+  const paths = [collection, collection + '?list=saved', collection + '?list=mine',
+    collection + '/search?q=Flo&mode=prefix', collection + '/search?type=symbol&q=100'];
+  for (const path of paths) assert.ok((await read(path)).includes(entry), path);
+  assert.ok((await read('/en/drafts')).includes(edit));
+  await page.goto(origin + entry + '/delete');
+  await page.getByLabel('Confirm deletion').check();
+  await page.getByRole('button', { name: 'Delete Entry' }).click();
+  await page.getByRole('status').filter({ hasText: 'Entry deleted.' }).waitFor();
+  for (const path of paths) {
+    const html = await read(path);
+    assert.ok(!html.includes(entry), path);
+    assert.doesNotMatch(html, /Flower|A sample passage/);
+  }
+  assert.match(await read(collection + '?list=saved'), /No saved Entries/);
+  assert.match(await read(collection + '?list=mine'), /None of your Entries/);
+  assert.match(await read('/en/drafts'), /You have no drafts available/);
+});
+
+for (const javaScriptEnabled of [false, true]) {
+  test('localized deletion, cancellation and revision recovery with JavaScript ' + javaScriptEnabled, async t => {
+    const page = await browserPage(t, javaScriptEnabled, { width: 390, height: 844 });
+    await owner.query(`INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
+      SELECT c.id,p.id,4,p.id,'manual' FROM collections c, principals p WHERE legacy_sgn=42;
+      UPDATE partner_sessions SET recent_auth_time=now()`);
+    const link = name => page.getByRole('link', { name, exact: true });
+    const focused = locator => locator.and(page.locator(':focus')).waitFor();
+    const fits = async () => assert.ok(await page.evaluate(async () => {
+      await document.fonts.ready;
+      return document.documentElement.scrollWidth <= innerWidth;
+    }), page.url());
+    for (const labels of [
+      { locale: 'en', remove: 'Delete Entry', confirm: 'Confirm deletion', cancel: 'Cancel', current: 'Current Entry',
+        conflict: 'Nothing was deleted', done: 'Entry deleted.', consequence: 'future downloads' },
+      { locale: 'pt-BR', remove: 'Excluir entrada', confirm: 'Confirmar exclusão', cancel: 'Cancelar', current: 'Entrada atual',
+        conflict: 'Nada foi excluído', done: 'Entrada excluída.', consequence: 'próximos downloads' },
+      { locale: 'ar', remove: 'حذف المدخل', confirm: 'تأكيد الحذف', cancel: 'إلغاء', current: 'المدخل الحالي',
+        conflict: 'لم يُحذف شيء', done: 'حُذف المدخل.', consequence: 'التنزيلات المستقبلية' },
+    ]) {
+      const { locale, remove, confirm, cancel, current, conflict, done, consequence } = labels;
+      const root = origin + collection.replace('/en/', '/' + locale + '/');
+      for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+        await page.setViewportSize({ width, height });
+        const { rows: [row] } = await owner.query(`INSERT INTO entries(collection_id,sign)
+          SELECT id,$1 FROM collections WHERE legacy_sgn=42 RETURNING id,entry_reference`, [sign]);
+        const term = 'Magnolia'.repeat(24);
+        await owner.query('INSERT INTO terms(entry_id,ordinal,term) VALUES($1,1,$2)', [row.id, term]);
+        const url = root + '/entries/' + row.id;
+        await page.goto(url + '/delete');
+        await focused(page.getByRole('heading', { name: remove, exact: true }));
+        assert.equal(await page.evaluate(() => document.dir), locale === 'ar' ? 'rtl' : 'ltr');
+        assert.ok(await page.getByText('#' + row.entry_reference, { exact: true }).isVisible());
+        assert.ok(await page.getByText(term, { exact: true }).isVisible());
+        assert.ok(await page.getByText(consequence).isVisible());
+        assert.equal(await link('English').getAttribute('href'), collection + '/entries/' + row.id + '/delete');
+        await fits();
+        if (width === 390) {
+          await link(cancel).tap();
+          await page.waitForURL(url);
+          assert.equal(page.url(), url);
+          await page.goBack();
+          assert.equal(page.url(), url + '/delete');
+        }
+        const checkbox = page.getByRole('checkbox', { name: confirm });
+        const submit = page.getByRole('button', { name: remove });
+        await submit.click();
+        await focused(checkbox);
+        await page.keyboard.press('Space');
+        await page.keyboard.press('Tab');
+        await focused(submit);
+        await owner.query("UPDATE entries SET revision=2,text='Revised' WHERE id=$1", [row.id]);
+        await page.keyboard.press('Enter');
+        await focused(page.getByRole('heading', { name: conflict }));
+        await fits();
+        await link(current).click();
+        assert.equal(page.url(), url);
+        assert.ok(await page.getByText('Revised', { exact: true }).isVisible());
+        await link(remove).click();
+        assert.equal(await checkbox.isChecked(), false);
+        await checkbox.check();
+        await submit.click();
+        assert.equal(page.url(), root);
+        const notice = page.getByRole('status').filter({ hasText: done });
+        await focused(notice);
+        await fits();
+        assert.equal((await page.request.get(url)).status(), 404);
+        await page.reload();
+        assert.equal(await notice.count(), 0);
+      }
+    }
+  });
+}
 
 test('an Entry Owner with View can resume, recover and reconcile before publishing', async t => {
   const page = await browserPage(t);

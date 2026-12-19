@@ -671,6 +671,76 @@ test('replacement rejects a changed attachment object even at the same Entry rev
   assert.equal((await form()).revision, '2');
 });
 
+test('private deletion revokes the attachment and prepared download and omits the Entry from a new download', async () => {
+  assert.equal((await upload()).status, 303);
+  const media = await link();
+  const download = collection + '/exports/entries.json';
+  const prepared = await post(download, { csrf: (await form()).csrf });
+  assert.equal(prepared.status, 303);
+  const job = prepared.headers.get('location');
+  await owner.query('UPDATE collections SET published=false WHERE legacy_sgn=43');
+  assert.equal(await exportWorker(db, root)(), true);
+  assert.equal((await (await get(job)).json()).entries.length, 1);
+  assert.equal((await get(media)).status, 200);
+  assert.equal((await post(entry + '/delete', { action: 'delete', confirm: 'yes' })).status, 303);
+  assert.equal((await get(media)).status, 404);
+  assert.equal((await get(job)).status, 404);
+  assert.deepEqual((await (await get(download)).json()).entries, []);
+});
+
+test('Entry deletion restores media and the live export on failure and withdraws both before commit', async t => {
+  await owner.query('UPDATE collections SET public_level=1 WHERE legacy_sgn=42');
+  await owner.query('UPDATE collections SET published=false WHERE legacy_sgn=43');
+  assert.equal((await upload()).status, 303);
+  assert.equal(await exportWorker(db, root)(), true);
+  const nginx = await proxy(t);
+  const media = nginx + await link();
+  const download = nginx + '/exports/' + cid + '/entries.csv';
+  const csv = await (await fetch(download)).text();
+  assert.match(csv, /flower.png/);
+  const path = entry + '/delete';
+  const fields = { ...await form(path), action: 'delete', confirm: 'yes' };
+  const remove = changes => get(path, {
+    method: 'POST', redirect: 'manual', headers: { origin, cookie },
+    body: new URLSearchParams({ ...fields, ...changes }),
+  });
+  const intact = async () => {
+    assert.equal((await get(entry)).status, 200);
+    assert.deepEqual(Buffer.from(await (await fetch(media)).arrayBuffer()), png);
+    assert.equal(await (await fetch(download)).text(), csv);
+    assert.equal((await form(path)).revision, '2');
+    assert.equal((await owner.query("SELECT FROM audit_events WHERE action='entry-delete'")).rowCount, 0);
+  };
+  let withdrawn = 0;
+  t.after(() => { withdrawing = undefined; });
+  withdrawing = async () => {
+    assert.equal((await fetch(media)).status, 404);
+    assert.equal((await fetch(download)).status, 404);
+    assert.equal((await owner.query('SELECT FROM public_entries')).rowCount, 1);
+    if (++withdrawn === 1) throw Error('storage failure');
+  };
+  assert.equal((await remove({ revision: '1' })).status, 409);
+  assert.equal(withdrawn, 0);
+  await intact();
+  assert.equal((await remove()).status, 503);
+  assert.equal(withdrawn, 1);
+  await intact();
+  await owner.query('REVOKE INSERT ON audit_events FROM health_probe');
+  try { assert.equal((await remove()).status, 503); }
+  finally { await owner.query('GRANT INSERT ON audit_events TO health_probe'); }
+  await intact();
+  assert.equal((await remove()).status, 303);
+  assert.equal(withdrawn, 3);
+  assert.equal((await get(entry)).status, 404);
+  assert.equal((await fetch(media)).status, 404);
+  assert.equal((await fetch(download)).status, 404);
+  assert.equal(await exportWorker(db, root)(), true);
+  const rebuilt = await fetch(download);
+  assert.equal(rebuilt.status, 200);
+  assert.doesNotMatch(await rebuilt.text(), /Flower|flower.png/);
+  assert.deepEqual(await readdir(join(root, 'export-stage')), []);
+});
+
 test('nginx serves the same attachment and export after removal rolls back, then withdraws both on retry', async t => {
   await owner.query('UPDATE collections SET public_level=1 WHERE legacy_sgn=42');
   await owner.query('UPDATE collections SET published=false WHERE legacy_sgn=43');

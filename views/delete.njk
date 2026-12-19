@@ -1,21 +1,20 @@
 {% extends "layout.njk" %}
 {% block title %}{{ t.deleteEntry }}{% endblock %}
 {% block content %}
-<h1>{{ t.deleteEntry }}</h1>
-<article>
-  <h2>{{ item.name }} · {{ entry.terms or t.entry }}</h2>
-  <p dir="ltr">{{ entry.sign or entry.signtext }}</p>
-  <p>{{ t.deleteHelp }}</p>
-  <form method="post" action="{{ path }}" class="discard">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    {% if recent %}
-    <input type="hidden" name="revision" value="{{ entry.revision }}">
-    <label><input type="checkbox" name="confirm" value="yes" required> {{ t.confirmDelete }}</label>
-    <button name="action" value="delete">{{ t.deleteEntry }}</button>
-    {% else %}
-    <button name="action" value="confirm">{{ t.confirm }}</button>
-    {% endif %}
-    <a href="{{ cancel }}">{{ t.cancel }}</a>
-  </form>
-</article>
+<h1 tabindex="-1" autofocus>{{ t.deleteEntry }}</h1>
+<h2><bdi>{{ item.name }}</bdi> · {{ t.entry }} <bdi>#{{ payload.entry_reference }}</bdi></h2>
+<p>{{ t.currentRevision }} {{ payload.revision }}</p>
+{% include "entry-preview.njk" %}
+<p>{{ t.deleteHelp }}</p>
+<form method="post" action="{{ path }}" class="discard">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {% if recent %}
+  <input type="hidden" name="revision" value="{{ payload.revision }}">
+  <label><input type="checkbox" name="confirm" value="yes" required> {{ t.confirmDelete }}</label>
+  <button name="action" value="delete">{{ t.deleteEntry }}</button>
+  {% else %}
+  <button name="action" value="confirm">{{ t.confirm }}</button>
+  {% endif %}
+  <a href="{{ cancel }}">{{ t.cancel }}</a>
+</form>
 {% endblock %}
