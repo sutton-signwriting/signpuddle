@@ -113,7 +113,7 @@ test('visitors filter and switch interface locale without JavaScript', async (t)
   const arabic = entry.replace('/en/', '/ar/');
   assert.equal(page.url(), origin + arabic + '?from=browse');
   assert.equal(await page.locator('[rel=bookmark]').getAttribute('href'), arabic);
-  assert.equal(await page.locator('#sign form').getAttribute('action'), arabic + '/preview#input-sign');
+  assert.equal(await page.locator('form:has(#input-sign)').getAttribute('action'), arabic + '/preview');
   await page.locator('[rel=up]').click();
   await page.locator('article a[href*="country="]').click();
   assert.equal(page.url(), origin + '/ar/?country=BR');
@@ -219,6 +219,25 @@ test('Collection links to active Entries with ordered terms and escaped public a
   assert.equal((await fetch(origin + entry.replace(id + '1', id + '2'))).status, 404);
 });
 
+test('Notation returns only the requested selectable encoding', async () => {
+  const response = await fetch(origin + entry + '/preview', {
+    method: 'POST', body: new URLSearchParams({
+      field: 'sign', sign: 'AS10011L520x520S10000490x490', signEncoding: 'FSW', signOutput: 'SWU',
+    }),
+  });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('cache-control'), /no-store/);
+  assert.match(await response.text(), /𝠀񀀒𝠂𝤚𝤚񀀁𝣼𝣼/);
+  const swu = '𝠀񀀒𝠂𝤚𝤚񀀁𝣼𝣼';
+  for (const signtext of [swu + ' L520x520S10000490x490', swu + 'junk', Array(65).fill(swu).join(' ')]) {
+    const denied = await fetch(origin + entry + '/preview', {
+      method: 'POST', body: new URLSearchParams({ field: 'signtext', signtext, signtextEncoding: 'SWU' }),
+    });
+    assert.equal(denied.status, 422);
+    assert.match(await denied.text(), /Invalid SignWriting/);
+  }
+});
+
 test('no-JS preview converts only explicit SWU and offers selectable copy text', async (t) => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -226,16 +245,18 @@ test('no-JS preview converts only explicit SWU and offers selectable copy text',
   page.setDefaultTimeout(4000);
   await page.goto(origin + entry);
   assert.ok(await page.locator('article img').first().evaluate(img => img.naturalWidth > 0));
-  await page.getByRole('button', { name: 'Copy as SWU' }).first().click();
-  const swu = await page.getByLabel('SWU output').inputValue();
+  await page.getByRole('combobox', { name: 'Output encoding' }).first().selectOption('SWU');
+  await page.getByRole('button', { name: 'Preview' }).first().click();
+  const swu = await page.getByLabel('Output encoding · SWU').inputValue();
   assert.equal(swu, '𝠀񀀒𝠂𝤚𝤚񀀁𝣼𝣼');
-  await page.locator('[name=value]').first().fill(swu);
+  await page.locator('[name=sign]').first().fill(swu);
   await page.getByRole('button', { name: 'Preview' }).first().click();
   assert.ok(await page.getByRole('alert').isVisible());
-  assert.equal(await page.locator(':focus').getAttribute('name'), 'value');
-  await page.locator('[name=encoding]').first().selectOption('SWU');
+  assert.equal(await page.locator(':focus').getAttribute('name'), 'sign');
+  await page.locator('[name=signEncoding]').selectOption('SWU');
+  await page.locator('[name=signOutput]').selectOption('FSW');
   await page.getByRole('button', { name: 'Preview' }).first().click();
-  assert.equal(await page.locator('output').innerText(), 'AS10011L520x520S10000490x490');
+  assert.equal(await page.getByLabel('Output encoding · FSW').inputValue(), 'AS10011L520x520S10000490x490');
   await owner.query('UPDATE collections SET published=false WHERE legacy_sgn=42');
   try {
     await page.getByRole('button', { name: 'Preview' }).first().click();
@@ -256,7 +277,7 @@ test('renders bounded SVG and PNG and rechecks visibility for every Entry route'
     assert.equal(Buffer.from(await png.arrayBuffer()).subarray(1,4).toString(), 'PNG');
   }
   const post = { method: 'POST', body: new URLSearchParams({
-    field: 'signtext', encoding: 'FSW', value: Array(40).fill('M749x749S10000250x250').join(' '),
+    field: 'signtext', signtext: Array(40).fill('M749x749S10000250x250').join(' '),
   }) };
   const fallback = await (await fetch(origin + entry + '/preview', post)).text();
   assert.match(fallback, /Image unavailable/);
@@ -302,7 +323,7 @@ test('PostgreSQL and preview agree on complete glyphs and sequence markers', asy
     ['M520x520S10000490x490 S38700463x496', true],
   ]) {
     const response = await fetch(origin + entry + '/preview', {
-      method: 'POST', body: new URLSearchParams({ field: 'signtext', encoding: 'FSW', value }),
+      method: 'POST', body: new URLSearchParams({ field: 'signtext', signtext: value }),
     });
     assert.equal(response.status, valid ? 200 : 422, value);
     const insert = owner.query('INSERT INTO entries(collection_id,signtext) VALUES ($1,$2)', [id + '3', value]);

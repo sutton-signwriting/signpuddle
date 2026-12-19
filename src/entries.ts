@@ -30,14 +30,35 @@ export async function findEntry(db: Pool, cid: string, eid: string, actor?: stri
 }
 
 export function preview(body: Record<string, unknown> = {}) {
-  const { value, encoding, action } = body;
+  const { value, encoding } = body;
   const field: 'sign' | 'signtext' = body.field === 'signtext' ? 'signtext' : 'sign';
   const form = { field, value: typeof value === 'string' ? value : '', encoding };
   if (body.field !== field || (encoding !== 'FSW' && encoding !== 'SWU')) return { ...form, invalid: true as const };
   try {
     const fsw = canonical(field, form.value, encoding);
-    return { ...form, field, fsw, swu: action === 'copy' ? asSwu(fsw) : null, invalid: false as const };
+    return { ...form, fsw, invalid: false as const };
   } catch {
     return { ...form, invalid: true as const };
   }
+}
+
+export function notation(entry: Entry, body?: Record<string, unknown>) {
+  function draft(field: 'sign' | 'signtext') {
+    const value = body?.[field];
+    return {
+      value: typeof value === 'string' ? value : entry[field],
+      encoding: body?.[field + 'Encoding'] ?? 'FSW',
+      output: body?.[field + 'Output'] ?? 'FSW',
+    };
+  }
+  const drafts = { sign: draft('sign'), signtext: draft('signtext') };
+  if (!body) return { drafts, result: null };
+  const field = body.field;
+  if ((field !== 'sign' && field !== 'signtext') || !entry[field]) return { drafts, result: { invalid: true as const } };
+  const { encoding, output } = drafts[field];
+  const result = preview({ field, encoding, value: body[field] });
+  if (result.invalid || (output !== 'FSW' && output !== 'SWU')) {
+    return { drafts, result: { field, invalid: true as const } };
+  }
+  return { drafts, result: { ...result, text: output === 'SWU' ? asSwu(result.fsw) : result.fsw } };
 }

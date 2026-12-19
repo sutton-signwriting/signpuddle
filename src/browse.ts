@@ -15,7 +15,7 @@ import {
 import type { Challenge } from './auth.js';
 import { AuthorizationRequired, type SessionStore } from './session-store.js';
 import { render, renderDisplay, renderEntryImage } from './render.js';
-import { findEntry, preview } from './entries.js';
+import { findEntry, notation, preview } from './entries.js';
 import { fields, termLanguage, sorts, collectionInfo, findCollection, listCollections } from './collections.js';
 import { Router, urlencoded, type RequestHandler } from 'express';
 import type { Pool } from 'pg';
@@ -31,7 +31,7 @@ function place(country: string, locale: string) {
 
 async function entryPage(
   entry: NonNullable<Awaited<ReturnType<typeof findEntry>>>,
-  result: ReturnType<typeof preview> | null,
+  result: ReturnType<typeof notation>['result'],
   context: object,
 ) {
   const image = result && !result.invalid ? await render(result.field, result.fsw, 'svg') : null;
@@ -301,11 +301,11 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
           const tag = termLanguage(language);
           return { term, tag, label: tag && names.of(tag) };
         });
-        const previewResult = req.method === 'POST' ? preview(req.body) : null;
+        const { drafts, result: previewResult } = notation(entry, req.method === 'POST' ? req.body ?? {} : undefined);
         res.status(previewResult?.invalid ? 422 : 200).send(await entryPage(entry, previewResult, {
           csrf: sessions?.csrfToken(req), media: media && await attachments(db, cid, eid, principal?.id),
           termLanguages: [...new Set(terms.map(item => item.label).filter(Boolean))],
-          ...context, terms, cid, levels, signIn, root, destination: entryUrl(eid), switches: switches(),
+          ...context, drafts, terms, cid, levels, signIn, root, destination: entryUrl(eid), switches: switches(),
           back: split && localized(locale, split.back) + '#' + (split.hit ?? 'card') + '-' + entry.id, hit: split?.hit,
         }));
         return;

@@ -54,34 +54,45 @@
     </div>
   </div>
   {% if media %}{% include "media.njk" %}{% endif %}
+  <form class="notation" method="post" action="{{ destination }}/preview" autocomplete="off">
+  <h2>{{ t.notation }}</h2>
+  {% if result and result.invalid and not result.field %}<p role="alert" tabindex="-1" autofocus>{{ t.invalidSign }}</p>{% endif %}
   {% for field in ["sign", "signtext"] %}
     {% if entry[field] %}
     {% set active = result and result.field == field %}
+    {% set draft = drafts[field] %}
     <section id="{{ field }}">
-      <h2>{{ t[field] }}</h2>
+      <h3>{{ t[field] }}</h3>
       <p dir="ltr" id="notation-{{ field }}">{% for token in entry[field].split(" ") %}<span id="{{ field }}-{{ loop.index }}"{% if hit == field + "-" + loop.index %} tabindex="-1" autofocus{% endif %}>{{ token }}</span>{% if not loop.last %} {% endif %}{% endfor %}</p>
-      <form method="post" action="{{ destination }}/preview#input-{{ field }}">
-        <input type="hidden" name="field" value="{{ field }}">
+      <div class="actions">
         <label>{{ t.encoding }}
-          <select name="encoding"><option>FSW</option><option{% if active and result.encoding == "SWU" %} selected{% endif %}>SWU</option></select>
+          <select name="{{ field }}Encoding"><option>FSW</option><option{% if draft.encoding == "SWU" %} selected{% endif %}>SWU</option></select>
         </label>
-        <label>{{ t[field] }}<textarea data-compose="{{ field }}" dir="ltr" name="value" id="input-{{ field }}"
-          {% if active and result.invalid %}autofocus aria-invalid="true" aria-describedby="error-{{ field }}"{% endif %} required maxlength="4096">{% if active %}{{ result.value }}{% else %}{{ entry[field] }}{% endif %}</textarea></label>
-        <button>{{ t.preview }}</button>
-        <button name="action" value="copy">{{ t.copy }}</button>
-      </form>
+        <label>{{ t[field] }}<textarea data-compose="{{ field }}" dir="ltr" name="{{ field }}" id="input-{{ field }}"
+          {% if active and result.invalid %}autofocus aria-invalid="true" aria-describedby="error-{{ field }}"{% endif %} maxlength="4096">
+{{ draft.value }}</textarea></label>
+        <label>{{ t.outputEncoding }}
+          <select name="{{ field }}Output"><option>FSW</option><option{% if draft.output == "SWU" %} selected{% endif %}>SWU</option></select>
+        </label>
+        <button name="field" value="{{ field }}">{{ t.preview }}</button>
+      </div>
       {% if active %}
         {% if result.invalid %}<p role="alert" id="error-{{ field }}">{{ t.invalidSign }}</p>
         {% else %}
-        {% if image %}<img src="data:image/svg+xml;base64,{{ image }}" alt="{{ t.preview }} · {{ result.fsw }}">
-        {% else %}<p>{{ t.noImage }}</p>{% endif %}
-        <p>FSW <output dir="ltr">{{ result.fsw }}</output></p>
-        {% if result.swu %}<label>{{ t.swu }}<textarea readonly dir="ltr">{{ result.swu }}</textarea></label>{% endif %}
+        {% if image %}<img src="data:image/svg+xml;base64,{{ image }}" alt="{{ t.preview }} · {{ t[field] }}">
+        {% else %}<p role="status">{{ t.noImage }}</p>{% endif %}
+        <div class="notation-result">
+          <label>{{ t.outputEncoding }} · {{ draft.output }}<textarea readonly autofocus dir="ltr">{{ result.text }}</textarea></label>
+          <button type="button" hidden>{{ t.copy }}</button>
+          <p role="status" data-copied="{{ t.copied }}" data-fallback="{{ t.copySelected }}"></p>
+        </div>
+        <script type="module" src="/assets/notation.js"></script>
         {% endif %}
       {% endif %}
     </section>
     {% endif %}
   {% endfor %}
+  </form>
 </article>
 {% include "compose.njk" %}
 {% endblock %}

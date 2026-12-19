@@ -258,3 +258,8 @@ nav.modes { gap: .5rem; border: 0; margin-block: 1rem .5rem; }
 .filters:has(option[value="exact"]:checked) fieldset { display: none; }
 .filters fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .filters fieldset label { display: inline-flex; align-items: center; gap: .35rem; min-height: 44px; margin-inline-end: .75rem; }
+.entry .notation { display: block; }
+.notation .actions { align-items: end; margin-block: 1rem; }
+.notation label:has(textarea) { display: block; flex-basis: 100%; }
+.notation-result button[hidden] { display: none; }
+.notation-result button { margin-top: .75rem; }

@@ -157,6 +157,11 @@ lane.onchange = () => { sign.box = lane.value; draw(); };
 maker.querySelector('fsw-palette').addEventListener('sgnw-select', event => addSymbol(event.detail.symbol));
 board.addEventListener('sgnw-sign-change', event => loadSign(event.detail.sign));
 
+function inputEncoding(input) {
+  const controls = input.form.elements;
+  return controls[input.dataset.compose + 'Encoding'] ?? controls.encoding;
+}
+
 for (const input of document.querySelectorAll('[data-compose]')) {
   const field = input.dataset.compose;
   const button = document.createElement('button');
@@ -171,7 +176,7 @@ for (const input of document.querySelectorAll('[data-compose]')) {
     error.textContent = '';
     button.ariaDisabled = 'true';
     const original = input.value;
-    const encoding = input.form.elements.encoding;
+    const encoding = inputEncoding(input);
     try {
       sizes ??= await (await fetch('/assets/symbols.json')).json();
       await Promise.all(['Line', 'Fill'].map(name => document.fonts.load('30px SuttonSignWriting' + name)));
@@ -238,7 +243,7 @@ function editPassage(value, accept) {
   reuse.hidden = !current?.value;
   reuse.onclick = async () => {
     try {
-      const token = await validate('sign', current.value, current.form.elements.encoding?.value);
+      const token = await validate('sign', current.value, inputEncoding(current)?.value);
       if (dialog.open) append(token);
     } catch (err) {
       dialog.querySelector('[role=alert]').textContent = message(err);
