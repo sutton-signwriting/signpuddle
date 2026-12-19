@@ -1,6 +1,6 @@
 import { asSwu, canonical, isEncoding, type Field } from './signwriting.js';
 import type { Pool } from 'pg';
-import { entryScope, isUuid, orderedTerms } from './collections.js';
+import { readScope, entryScope, isUuid, orderedTerms } from './collections.js';
 
 type Entry = {
   level: number;
@@ -18,6 +18,15 @@ type Entry = {
   created_at: Date;
   updated_at: Date;
 };
+
+export async function entryReference(db: Pool, { cid, eid }: { cid: string; eid: string }, actor?: string) {
+  const { rows: [entry] } = await db.query<{ reference: string }>(`
+    ${readScope(actor)}
+    SELECT e.entry_reference::text AS reference FROM readable r JOIN entries e ON e.id=r.id
+    WHERE r.collection_id=$2 AND r.id=$3
+  `, [actor, cid, eid]);
+  return entry?.reference;
+}
 
 export async function findEntry(db: Pool, cid: string, eid: string, actor?: string) {
   if (!isUuid(cid) || !isUuid(eid)) return;

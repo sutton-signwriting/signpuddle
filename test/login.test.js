@@ -994,7 +994,8 @@ test('OIDC restores the filtered list, Collection page, Entry and SignMaker sour
     assert.equal(link, '/auth/sign-in?returnTo=' + encodeURIComponent(path));
     const start = await get(link);
     assert.equal(start.status, 303);
-    assert.doesNotMatch(location(start), /returnTo|Libras|collections/);
+    assert.doesNotMatch(location(start), /returnTo|Libras|collections|signpuddle=|request_uri/);
+    assert.equal(primary.pushes.length, 0);
     const result = await (await follow(start, '')).finish();
     assert.equal(result.status, 303);
     assert.equal(location(result), path);

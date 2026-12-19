@@ -1,7 +1,8 @@
 import { destination, localized, resolveDestination, signedInDestination, sessionPath, signInLink, supportedLocale } from './browse-paths.js';
+import { entryReference } from './entries.js';
 import { parseCookie } from 'cookie';
 import type { Sessions } from './sessions.js';
-import { digest, handle, sessionName, type SessionStore } from './session-store.js';
+import { digest, sessionName, type SessionStore } from './session-store.js';
 import { exchange, recentAge, type Intent, type Login } from './login.js';
 import nunjucks from 'nunjucks';
 import { Router, urlencoded, type ErrorRequestHandler, type RequestHandler, type Response } from 'express';
@@ -111,13 +112,19 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     const target = destination(path, intent);
     if (!target) return failure(res, 400);
     res.locals.locale = target.locale ?? res.locals.locale;
+    const initiator = intent === 'sign-in' ? await sessions.signInInitiator(res.req, target.path) : undefined;
+    let reference;
+    if (login.isNexus && intent === 'sign-in' && target.entry) {
+      reference = await entryReference(db, target.entry, initiator?.actor);
+      if (!reference) return failure(res, 404);
+    }
     const config = await login.configuration();
     const state = oidc.randomState();
     const binding = oidc.randomState();
     const nonce = oidc.randomNonce();
     const verifier = oidc.randomPKCECodeVerifier();
     const scope = 'openid profile remember_session' + (login.allowRenewal ? ' offline_access' : '');
-    const url = oidc.buildAuthorizationUrl(config, {
+    const parameters = {
       redirect_uri: login.callback, response_type: 'code',
       scope: intent === 'sign-in' ? scope : 'openid profile',
       ...(intent === 'continue' ? { prompt: 'none' } : {}),
@@ -126,13 +133,16 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
       ui_locales: res.locals.locale,
       state, nonce, code_challenge_method: 'S256',
       code_challenge: await oidc.calculatePKCECodeChallenge(verifier),
-    });
+    };
+    const url = reference
+      ? await oidc.buildAuthorizationUrlWithPAR(config, { ...parameters, signpuddle: 'read:' + reference })
+      : oidc.buildAuthorizationUrl(config, parameters);
     await db.query('DELETE FROM auth_transactions WHERE expires_at <= clock_timestamp()');
     await db.query(`INSERT INTO auth_transactions
       (state_digest, browser_digest, issuer, client_id, redirect_uri, intent, nonce, verifier, return_path, session_id, initiator_digest)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
       [digest(state), digest(binding), login.issuer, login.clientId, login.callback, intent, nonce, verifier, target.path, sessionId,
-        intent === 'sign-in' ? digest(handle(res.req) ?? '') : null]);
+        initiator?.binding]);
     res.cookie(bindingName, binding, { ...cookie, maxAge: 600_000 }).redirect(303, url.href);
   }
   routes.get('/auth/callback', async (req, res) => {
@@ -142,12 +152,12 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     const state = url.searchParams.get('state');
     if (!binding || !state) return failure(res, 400);
     const { rows: [transaction] } = await db.query<{
-      nonce: string; verifier: string; return_path: string; intent: Intent; session_id: string | null; initiator_digest: Buffer | null;
+      expires_at: Date; nonce: string; verifier: string; return_path: string; intent: Intent; session_id: string | null; initiator_digest: Buffer | null;
     }>(`
       DELETE FROM auth_transactions
       WHERE state_digest=$1 AND browser_digest=$2 AND issuer=$3 AND client_id=$4 AND redirect_uri=$5
         AND expires_at > clock_timestamp()
-      RETURNING nonce, verifier, return_path, intent, session_id, initiator_digest
+      RETURNING expires_at, nonce, verifier, return_path, intent, session_id, initiator_digest
     `, [digest(state), digest(binding), login.issuer, login.clientId, login.callback]);
     if (!transaction) return failure(res, 400);
     res.clearCookie(bindingName, cookie);
@@ -158,7 +168,8 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     if (params.get('iss') !== login.issuer || ['state', 'iss', 'code', 'error'].some(key => params.getAll(key).length > 1)) {
       return failure(res, 400);
     }
-    if (transaction.intent === 'sign-in' && !transaction.initiator_digest?.equals(digest(handle(req) ?? ''))) {
+    const initiator = transaction.intent === 'sign-in' ? await sessions.signInInitiator(req, target.path) : undefined;
+    if (initiator && !transaction.initiator_digest?.equals(initiator.binding)) {
       return failure(res, 403);
     }
     function resume(path: string, failed = false) {
@@ -189,7 +200,7 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
       if (!session?.id) return failure(res, 403);
       return resume(target.path);
     }
-    const session = await sessions.open(req, authorization);
+    const session = await sessions.open(req, authorization, transaction.expires_at, initiator?.sessionId);
     if (!session) return failure(res, 403);
     res.cookie(sessionName, session.value, { ...cookie, maxAge: session.maxAge })
       .redirect(303, signedInDestination(target, session.locale));

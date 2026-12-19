@@ -24,3 +24,10 @@
 Extend the synthetic HTTPS issuer per Login 29. Inspect the pushed body and browser URL, reject direct or foreign endpoints and duplicate callbacks. Check real redirect, consent cancellation, locale, no leaked state and no session on failure.
 
 Use synthetic data only and isolate all test services. Check the localized flow in Playwright Chromium with JavaScript off and on, including pt-BR and RTL Arabic at phone, tablet and desktop sizes. Verify keyboard focus and readable feedback. Follow the [spec testing decisions](../spec.md#testing-decisions) and record the ticket check against the starting commit.
+
+## Verification evidence
+
+- The Codex session log reports `gpt-6.3-astra`. This run used `-p astra` per the ticket’s execution profile for security-sensitive PAR and sign-in return handling. The starting commit was `2a86316b931c81005ee65d87f25825a38b7f43eb`.
+- The first HTTP assertion exposed the direct authorization parameters in the browser URL. `test/entry-login.test.js` now checks the exact pushed fields, Basic authentication, single-use authorization URL, PKCE exchange, UUID and legacy continuity, pre-existing and new Entries, a 16-digit reference, hidden and mismatched Entries, untrusted discovery, failed pushes and renewal grants.
+- Callback tests exercise replay, duplicate parameters, issuer, browser, session and destination substitution, logout during UserInfo, subject mismatch and expiration. Success and cancellation reconstruct a validated reading anchor. `test/login.test.js` checks ordinary unpaired sign-in, token validation, remembered sessions, renewal and challenges.
+- Chromium follows real redirects between isolated HTTPS services with JavaScript off and on in English, Brazilian Portuguese and RTL Arabic. It cancels sign-in at 390 × 844, cancels consent at 768 × 1024 and accepts at 1440 × 900. Assertions cover keyboard activation, visit bookmarks, focus, localized failure feedback, overflow, referrer isolation and session cookies.

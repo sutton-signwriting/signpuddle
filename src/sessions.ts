@@ -146,7 +146,15 @@ export class Sessions extends SessionStore {
     return !ended.rowCount;
   }
 
-  async open(req: Request, authorization: Authorization) {
+  async signInInitiator(req: Request, path: string) {
+    const value = handle(req);
+    const current = value && await this.liveSnapshot(value);
+    const sessionId = current ? current.row.id : undefined;
+    const actor = current && current.at < seconds(current.row.access_expires_at) ? current.row.principal_id : undefined;
+    return { actor, sessionId, binding: digest(JSON.stringify([value, sessionId, path])) };
+  }
+
+  async open(req: Request, authorization: Authorization, expires: Date, sessionId?: string) {
     const { sub, sid, authTime, accessToken, expiresAt, remembered, absolute } = authorization;
     const locale = preferredLocale(authorization.locale);
     const id = randomUUID();
@@ -155,6 +163,8 @@ export class Sessions extends SessionStore {
     const value = randomBytes(32).toString('base64url');
     return this.transaction(async db => {
       if (!await this.lockAndCheckSid(db, authorization)) return;
+      // Logout or another sign-in can win while the issuer is answering UserInfo.
+      if (sessionId && (!previous || (await this.liveSnapshot(previous, db))?.row.id !== sessionId)) return;
       const result = await db.query(`
         WITH principal AS (
           INSERT INTO principals (issuer, subject, locale) VALUES ($1, $2, $3)
@@ -168,11 +178,11 @@ export class Sessions extends SessionStore {
             (handle_digest, principal_id, client_id, sid, signed_in_at, last_activity,
               access_token, access_expires_at, remembered, id, refresh_ciphertext)
           SELECT $6, id, $7, $8, to_timestamp($9), $5, $10, to_timestamp($11), $12, $14, $15 FROM principal
-          WHERE clock_timestamp() < least(to_timestamp($11), to_timestamp($13)) RETURNING id
+          WHERE clock_timestamp() < least(to_timestamp($11), to_timestamp($13), $16::timestamptz) RETURNING id
         )
         INSERT INTO partner_session_status (session_id) SELECT id FROM opened
       `, [this.login.issuer, sub, locale, previous && digest(previous), new Date(Date.now()),
-        digest(value), this.login.clientId, sid, authTime, accessToken, expiresAt, remembered, absolute, id, ciphertext]);
+        digest(value), this.login.clientId, sid, authTime, accessToken, expiresAt, remembered, absolute, id, ciphertext, expires]);
       if (!result.rowCount) throw Error('Expired Login authorization');
       return { value, locale, maxAge: remembered ? absolute * 1000 - Date.now() : undefined };
     });
@@ -263,12 +273,13 @@ export class Sessions extends SessionStore {
     setTimeout(() => this.retryClosures(), 60_000).unref();
   }
 
-  private async liveSnapshot(value: string) {
-    const { rows: [row] } = await this.db.query<SessionRow & { at: Date }>(`
+  private async liveSnapshot(value: string, lock?: PoolClient) {
+    const { rows: [row] } = await (lock ?? this.db).query<SessionRow & { at: Date }>(`
       SELECT s.id, s.principal_id, p.locale, s.signed_in_at, s.remembered, s.last_activity,
         s.access_expires_at, s.recent_auth_time, clock_timestamp() AS at
       FROM partner_sessions s JOIN partner_session_status st ON st.session_id=s.id, principals p
       WHERE ${matchesSession} AND st.closing_at IS NULL
+      ${lock ? 'FOR UPDATE OF st' : ''}
     `, this.binding(value));
     if (!row) return;
     const at = Math.max(seconds(row.at), Math.floor(Date.now() / 1000));

@@ -44,6 +44,7 @@ export async function login(listen, host, client = 'synthetic') {
   const app = express();
   const issuer = await listen(host, app);
   const metadata = {
+    pushed_authorization_request_endpoint: issuer + '/push',
     issuer, authorization_endpoint: issuer + '/authorize', token_endpoint: issuer + '/exchange',
     jwks_uri: issuer + '/keys', userinfo_endpoint: issuer + '/me', end_session_endpoint: issuer + '/end',
     revocation_endpoint: issuer + '/revoke', authorization_response_iss_parameter_supported: true,
@@ -84,12 +85,55 @@ export async function login(listen, host, client = 'synthetic') {
   app.get('/keys', (_req, res) => response.keysUnavailable ? res.sendStatus(503) : res.json({ keys: [
     signingKey(), ...outgoing,
   ] }));
+  const pushes = [];
+  const requests = new Map();
+  app.post('/push', express.urlencoded({ extended: false }), (req, res) => {
+    if (response.pushUnavailable) return res.sendStatus(503);
+    if (req.headers.authorization !== basic || req.body.client_id !== client) return res.sendStatus(401);
+    if (!/^read:[1-9][0-9]{0,15}$/.test(req.body.signpuddle)) return res.sendStatus(400);
+    const request_uri = 'urn:ietf:params:oauth:request_uri:' + randomUUID();
+    pushes.push(req.body);
+    requests.set(request_uri, req.body);
+    res.status(201).json({ request_uri, expires_in: 60 });
+  });
   app.get('/authorize', (req, res) => {
-    const { state, nonce, code_challenge, redirect_uri } = req.query;
+    if (req.query.signpuddle !== undefined) return res.sendStatus(400);
+    let params = req.query;
+    if (params.request_uri !== undefined) {
+      if (params.client_id !== client || Object.keys(params).length !== 2) return res.sendStatus(400);
+      const pushed = requests.get(params.request_uri);
+      if (!pushed) return res.sendStatus(400);
+      requests.delete(params.request_uri);
+      params = pushed;
+    }
+    if (response.interactive) return prompt(res, params, 'Continue');
+    approve(res, params);
+  });
+  const prompts = new Map();
+  function prompt(res, params, action) {
+    const id = randomUUID();
+    prompts.set(id, { params, action });
+    res.send(`<form action="/decision/${id}" method="post">
+      <button name="action" value="accept">${action}</button>
+      <button name="action" value="cancel">Cancel</button></form>`);
+  }
+  app.post('/decision/:id', express.urlencoded({ extended: false }), (req, res) => {
+    const pending = prompts.get(req.params.id);
+    if (!pending) return res.sendStatus(400);
+    prompts.delete(req.params.id);
+    const { params, action } = pending;
+    if (req.body.action === 'cancel') {
+      const query = new URLSearchParams({ state: params.state, iss: issuer, error: 'access_denied' });
+      return res.redirect(303, params.redirect_uri + '?' + query);
+    }
+    if (action === 'Continue') return prompt(res, params, 'Allow');
+    approve(res, params);
+  });
+  function approve(res, { state, nonce, code_challenge, redirect_uri }) {
     const code = randomUUID();
     codes.set(code, { nonce, code_challenge, redirect_uri });
     res.redirect(redirect_uri + '?' + new URLSearchParams({ state, iss: issuer, code }));
-  });
+  }
   app.post('/exchange', express.urlencoded({ extended: false }), async (req, res) => {
     if (req.headers.authorization !== basic) return res.status(401).json({ error: 'invalid_client' });
     const refresh = req.body.grant_type === 'refresh_token';
@@ -143,7 +187,7 @@ export async function login(listen, host, client = 'synthetic') {
     if (!tokens.has(req.headers.authorization?.replace(/^Bearer /, ''))) return res.sendStatus(401);
     res.json({ sub: subject, locale: 'pt-BR', site_grants: [], ...response.profile });
   });
-  return { issuer, metadata, logoutToken, response, renewals, exchanges, revocations, rotate, get lastIssued() { return lastIssued; }, get signer() { return key.privateKey; } };
+  return { issuer, metadata, pushes, logoutToken, response, renewals, exchanges, revocations, rotate, get lastIssued() { return lastIssued; }, get signer() { return key.privateKey; } };
 }
 
 export async function grantCollectionAccess(owner) {

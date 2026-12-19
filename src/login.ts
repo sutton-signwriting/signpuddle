@@ -94,11 +94,15 @@ export function configureLogin(env: NodeJS.ProcessEnv) {
       id_token_signed_response_alg: 'RS256', require_auth_time: true, [oidc.clockTolerance]: 0,
     }, oidc.ClientSecretBasic(secret), { [oidc.customFetch]: request, timeout: 5, execute: [oidc.enableNonRepudiationChecks] });
     const metadata = config.serverMetadata();
-    if (metadata.issuer !== issuer || [metadata.authorization_endpoint, metadata.token_endpoint,
-      metadata.userinfo_endpoint, metadata.jwks_uri, metadata.end_session_endpoint, metadata.revocation_endpoint]
-      .some(endpoint => !endpoint || new URL(endpoint).origin !== issuer)) {
+    const push = metadata.pushed_authorization_request_endpoint;
+    const endpoints = [metadata.authorization_endpoint, metadata.token_endpoint, metadata.userinfo_endpoint,
+      metadata.jwks_uri, metadata.end_session_endpoint, metadata.revocation_endpoint];
+    if (preset && push !== undefined) endpoints.push(push);
+    if (metadata.issuer !== issuer || endpoints.some(endpoint => !endpoint || new URL(endpoint).origin !== issuer)) {
       throw Error('Invalid Login discovery');
     }
+    // openid-client copies authorization endpoint parameters into both the push and browser URL.
+    if (preset && /[?#]/.test(metadata.authorization_endpoint!)) throw Error('Invalid Login discovery');
     return config;
   };
   return {

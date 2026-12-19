@@ -6,7 +6,7 @@ import { wordQuery } from './word-search.js';
 import { fields, isUuid, entryTopic, termLanguage, sorts, type Filters, type Sort } from './collections.js';
 import { locales, uiContext, type Locale } from './catalogs/v1/index.js';
 
-type Destination = { locale: Locale | undefined; path: string };
+type Destination = { locale: Locale | undefined; path: string; entry?: { cid: string; eid: string; hit?: string } };
 
 export function supportedLocale(value: unknown) {
   if (typeof value === 'string') return locales.find(tag => tag.toLowerCase() === value.toLowerCase());
@@ -23,13 +23,15 @@ export function switchLocale(target: Destination, locale: Locale) {
 }
 
 export function resolveDestination(target: Destination, fallback: Locale) {
-  return target.locale ? target.path : switchLocale(target, fallback);
+  const path = target.locale ? target.path : switchLocale(target, fallback);
+  return target.entry?.hit ? path + '#' + target.entry.hit : path;
 }
 
 // A visit selection can still be read after sign-in, even with no account saves.
 // Keep the visit's result options on Split without importing its list.
 export function signedInDestination(target: Destination, fallback: Locale) {
   const path = resolveDestination(target, fallback);
+  if (target.entry) return path;
   const [base, query] = path.split('?');
   const options = new URLSearchParams(query);
   if (options.get('list') !== 'saved') return path;
@@ -192,7 +194,7 @@ function protectedReturn(locale: Locale, path: string, intent: Intent) {
   if (path === pages.newEntry(cid) || path === pages.imports(cid)) return intent !== 'step-up';
   if (!isUuid(id)) return false;
   if (path === pages.edit(cid, id)) return intent !== 'step-up';
-  return path === pages.entry(cid, id) || path === pages.delete(cid, id) || path === pages.imports(cid, id);
+  return (intent !== 'sign-in' && path === pages.entry(cid, id)) || path === pages.delete(cid, id) || path === pages.imports(cid, id);
 }
 
 export function searchForm(root: string, type: 'word' | 'sign' | 'symbol' | 'query' = 'word') {
@@ -407,10 +409,12 @@ export function destination(value: unknown, intent: Intent | 'bookmark' = 'sign-
   }
   params.delete('ui');
   const values = Object.fromEntries(params);
-  if (cid && eid && params.size) {
+  if (cid && eid) {
+    const entry = { cid, eid };
+    if (!params.size) return { locale, path, entry };
     const split = splitContext(cid, eid, values);
     if (!split) return;
-    return { locale, path: locale ? localized(locale, split.path) : split.path };
+    return { locale, entry: { ...entry, hit: split.hit }, path: locale ? localized(locale, split.path) : split.path };
   }
   if (search) {
     const parsed = searchPage(search[1], values, locale);
