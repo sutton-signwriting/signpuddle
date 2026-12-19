@@ -1925,3 +1925,29 @@ test('late SignMaker validation cannot interrupt corrections to Entry notation o
     assert.equal(await field.inputValue(), sign);
   }
 });
+
+test('a delayed SignMaker rejection preserves a newer coordinate correction and focus', async t => {
+  const page = await browserPage(t, true);
+  await page.goto(origin + create);
+  const field = page.locator('[name=sign]');
+  await field.fill(sign);
+  await editorButton(page)('SignMaker');
+  const x = page.getByRole('spinbutton', { name: 'X' });
+  await x.fill('749');
+  await x.press('Tab');
+  const pending = Promise.withResolvers();
+  await page.route('**/validate-fsw', pending.resolve, { times: 1 });
+  await editorButton(page)('Accept');
+  const route = await pending.promise;
+  await x.fill('480');
+  await x.press('Tab');
+  await x.focus();
+  await route.continue();
+  await page.getByRole('button', { name: 'Accept', disabled: false }).waitFor();
+  assert.ok(await x.evaluate(el => el === document.activeElement));
+  assert.ok(await page.getByText(/Invalid SignWriting/).isHidden());
+  assert.equal(await field.inputValue(), sign);
+  await editorButton(page)('Accept');
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  assert.equal(await field.inputValue(), 'L520x520S10000480x490');
+});

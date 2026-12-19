@@ -40,18 +40,19 @@ function openEditor(dialog, field, value, accept) {
   dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
   button.disabled = false;
   button.onclick = async function submit() {
+    const candidate = value();
+    const current = () => dialog.open && button.onclick === submit && candidate === value();
     button.disabled = true;
     try {
-      const candidate = value();
       // Removing the entire optional passage clears the field. No FSW is returned.
       const clear = !candidate && field === 'signtext' && document.querySelector('#editor');
       const result = clear ? '' : await validate(field, candidate);
-      if (dialog.open && button.onclick === submit && result === value()) {
+      if (current() && result === candidate) {
         accept(result);
         dialog.close();
       }
     } catch (err) {
-      if (dialog.open && button.onclick === submit) showError(error, err);
+      if (current()) showError(error, err);
     } finally {
       if (button.onclick === submit) button.disabled = false;
     }
