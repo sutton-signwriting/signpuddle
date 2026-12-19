@@ -78,7 +78,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
         ...context, message,
         recovery: retryReview ?? (recover && status === 404 ? links.newCollection + '#recover'
           : recover && [409, 422, 503].includes(status) ? './recover'
-          : !cid && status === 503 ? links.newCollection
+          : !cid && status === 503 ? path
           : reviewId && (status === 503 || status === 422) ? path
           : members && cid && status === 422 ? links.members(cid) : undefined),
         recoveryLabel: !settings ? (status === 404 ? t.recoverById : t.tryAgain)

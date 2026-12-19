@@ -1253,6 +1253,24 @@ test('recovery and administration resume at the selected form without replaying 
   assert.doesNotMatch(page, /New signs/);
 });
 
+test('an issuer outage during ID selection retries the same recovery privately', async () => {
+  provider.response.profile.site_grants = [globalAdmin];
+  const { cookie } = await confirmed();
+  provider.response.userInfoUnavailable = true;
+  const selection = await get(create + '?recover=' + hidden.split('/').at(-1), cookie);
+  assert.equal(selection.status, 503);
+  const html = await selection.text();
+  assert.doesNotMatch(html, /Private garden|Libras/);
+  const retry = /href="([^"]+)">Try again/.exec(html)[1];
+  assert.equal(retry, hidden + '/recover');
+  provider.response.userInfoUnavailable = false;
+  const resumed = await (await get(retry, cookie)).text();
+  assert.doesNotMatch(resumed, /Private garden|Libras/);
+  grantConfirmation(resumed);
+  assert.equal((await get(hidden, cookie)).status, 404);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+});
+
 test('an expired token at ID selection resumes only the selected recovery and requires fresh confirmation', async () => {
   provider.response.profile.site_grants = [globalAdmin];
   const { cookie, csrf } = await confirmed();
