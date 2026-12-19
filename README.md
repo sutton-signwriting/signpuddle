@@ -771,13 +771,17 @@ This contract awaits agreement and testing with Login.
 - Call `deliver` for each envelope and `backfill` after import or resume and
   periodically to catch overlapping commits. Backfill uses previously verified
   local bindings. Each name resolves in one transaction across eligible
-  Collections. Incomplete or archived Collections stay inactive. Multiple
-  verified names for one principal contribute their highest imported level
-  in each Collection. Exact duplicates cannot reapply a consumed row.
+  Collections. Incomplete or archived Collections stay inactive. A new
+  verified name restores access only where it has a pending grant matching
+  its import checkpoint. In those Collections, use the highest verified
+  level across that principal's names, including previously bound grants.
+  This can restore revoked or downgraded access. Stronger grants stay intact.
+  Matching deliveries only acknowledge the binding. Backfill consumes
+  newly eligible rows once and leaves later administrator changes intact.
 - Invalid deliveries and conflicts leave a digest in `claim_reviews` for
-  correlation with Login. The first binding is immutable. Changed pending
-  levels, local grants and prior revocations send matching rows to
-  `disposition='review'`. Audit records reference the binding. Investigate
+  correlation with Login. The first binding is immutable. A pending grant
+  with a missing or mismatched checkpoint goes to `disposition='review'`.
+  Audit records reference the binding. Investigate
   with Login and the Collection administrator before making any corrections.
   Keep raw tokens, identities and evidence out of logs.
 

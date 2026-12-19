@@ -7,7 +7,7 @@ import { Attachments, type Storage } from './legacy-media.js';
 import type { PoolClient, Pool } from 'pg';
 import { AdminError } from './administration.js';
 import { collection, entry, group, positive, readCollection, readGrants, orphanOwners, type Row } from './legacy-snapshot.js';
-import { Report, Replay, type Mode, type Run } from './legacy-report.js';
+import { collectionPolicySql, Report, Replay, type Mode, type Run } from './legacy-report.js';
 
 async function importGrants(replay: Replay, cid: string, grants: Row[]) {
   const { db, report, mode } = replay.run;
@@ -184,9 +184,7 @@ async function importCollection(run: Run, sgn: number, grants: Row[], storage: S
   await db.query(apply ? 'BEGIN' : 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   if (apply) await db.query('SELECT pg_advisory_xact_lock(1720,$1)', [sgn]);
   const { rows: [prior] } = await db.query(`SELECT id,policy_revision,published,archived_at,public_level,
-    json_build_object('name',name,'description',description,'kind',kind,'icon',icon,'language',language,
-      'country',country,'region',region,'public_level',public_level,'registered_level',registered_level,
-      'review',policy_review) AS current FROM collections
+    ${collectionPolicySql} AS current FROM collections
     WHERE legacy_sgn=$1 ${apply ? 'FOR UPDATE' : ''}`, [sgn]);
   let cid = prior?.id;
   if (cid) await replay.load(cid);

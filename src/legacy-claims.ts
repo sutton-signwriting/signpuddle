@@ -2,7 +2,7 @@ import { transaction } from './transaction.js';
 import { createHash } from 'node:crypto';
 import { errors, jwtVerify } from 'jose';
 import type { Pool, PoolClient } from 'pg';
-import { digest } from './legacy-report.js';
+import { collectionPolicySql, digest, sourceKey } from './legacy-report.js';
 import { isUuid } from './collections.js';
 import { httpsOrigin } from './login.js';
 
@@ -11,34 +11,45 @@ type Binding = { id: string; principal_id: string; username: string; evidence: s
 
 async function resolve(db: PoolClient, binding: Binding) {
   // Lock policies in a stable order, then read pending rows from a fresh snapshot.
-  const { rows } = await db.query<{ id: string }>(`SELECT c.id FROM collections c
+  const { rows } = await db.query<{ id: string; legacy_sgn: number; current: object }>(`
+    SELECT c.id,c.legacy_sgn,${collectionPolicySql} AS current FROM collections c
     JOIN pending_grants g ON g.collection_id=c.id
     WHERE g.source='sp20' AND g.username=$1 AND g.disposition='pending'
       AND c.published AND c.archived_at IS NULL ORDER BY c.id FOR UPDATE OF c`, [binding.username]);
-  for (const { id } of rows) {
-    const { rows: [grant] } = await db.query(`SELECT g.level, m.digest FROM pending_grants g
+  if (!rows.length) return;
+  const { rows: names } = await db.query<{ username: string }>(`SELECT username FROM claim_bindings
+    WHERE principal_id=$1 AND source='sp20'`, [binding.principal_id]);
+  const usernames = names.map(row => row.username);
+  const keys = usernames.map(username => sourceKey('grants', username));
+  for (const { id, legacy_sgn, current } of rows) {
+    const { rows: grants } = await db.query<{
+      username: string; disposition: string; level: number; digest: Buffer | null;
+    }>(`SELECT g.username,g.disposition,g.level,m.digest FROM pending_grants g
+      JOIN unnest($2::text[], $3::bytea[]) AS claimed(username,source_key) ON claimed.username=g.username
       LEFT JOIN migration_items m ON m.collection_id=g.collection_id AND m.source=g.source
-        AND m.entity='grants' AND m.source_key=$3 AND m.revision=g.revision AND m.outcome='accepted'
-      WHERE g.collection_id=$1 AND g.source='sp20' AND g.username=$2 AND g.disposition='pending' FOR UPDATE OF g`,
-    [id, binding.username, digest(['grants', binding.username])]);
-    if (!grant) continue;
-    const { rows: [prior] } = await db.query(`SELECT level,origin FROM collection_grants
+        AND m.entity='grants' AND m.source_key=claimed.source_key AND m.revision=g.revision AND m.outcome='accepted'
+      WHERE g.collection_id=$1 AND g.source='sp20' AND g.disposition IN ('pending','bound') FOR UPDATE OF g`,
+    [id, usernames, keys]);
+    const valid = grants.filter(grant => grant.digest?.equals(digest(grant.level)));
+    const trigger = grants.find(grant => grant.username === binding.username && grant.disposition === 'pending');
+    if (!trigger) continue;
+    const { rows: [prior] } = await db.query(`SELECT level FROM collection_grants
       WHERE collection_id=$1 AND principal_id=$2`, [id, binding.principal_id]);
-    const override = prior ? prior.origin !== 'legacy-claim' : !!(await db.query(
-      'SELECT 1 FROM prior_grants WHERE collection_id=$1 AND principal_id=$2 LIMIT 1', [id, binding.principal_id])).rowCount;
-    const result = !grant.digest?.equals(digest(grant.level)) ? 'mismatch' : override ? 'local-override' : 'applied';
-    const level = result === 'applied' ? Math.max(grant.level, prior?.level ?? 0) : prior?.level ?? 0;
+    const result = valid.includes(trigger) ? 'applied' : 'mismatch';
+    const level = result === 'applied' ? Math.max(prior?.level ?? 0, ...valid.map(g => g.level)) : prior?.level ?? 0;
     const policy = (level: number) => ({ grant: { principal_id: binding.principal_id, level } });
     if (result === 'applied') {
       await db.query(`INSERT INTO collection_grants(collection_id,principal_id,level,origin)
         VALUES ($1,$2,$3,'legacy-claim') ON CONFLICT (collection_id,principal_id)
-        DO UPDATE SET level=excluded.level, changed_at=clock_timestamp()`, [id, binding.principal_id, level]);
+        DO UPDATE SET level=excluded.level, origin=excluded.origin, grantor_id=NULL, changed_at=clock_timestamp()
+        WHERE collection_grants.level < excluded.level`, [id, binding.principal_id, level]);
       // Advance only a matching import checkpoint. A local policy edit must still conflict.
       await db.query(`WITH changed AS (
         UPDATE collections SET policy_revision=policy_revision+1 WHERE id=$1 RETURNING policy_revision
       ) UPDATE migration_items SET revision=changed.policy_revision FROM changed
         WHERE collection_id=$1 AND source='sp20' AND entity='collections'
-          AND revision=changed.policy_revision-1`, [id]);
+          AND outcome='accepted' AND source_key=$2 AND digest=$3 AND revision=changed.policy_revision-1`,
+      [id, sourceKey('collections', legacy_sgn), digest(current)]);
     }
     await db.query(`UPDATE pending_grants SET disposition=$3
       WHERE collection_id=$1 AND source='sp20' AND username=$2`, [id, binding.username, result === 'applied' ? 'bound' : 'review']);
@@ -92,7 +103,7 @@ export function legacyClaims(pool: Pool, { issuer, audience, key }: Registration
       const { sub, username, evidence } = claim;
       return transaction(pool, async db => {
         await db.query(`INSERT INTO principals(issuer,subject) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [issuer, sub]);
-        await db.query(`INSERT INTO claim_bindings(issuer,source,username,principal_id,evidence)
+        const inserted = await db.query(`INSERT INTO claim_bindings(issuer,source,username,principal_id,evidence)
           SELECT issuer,'sp20',$3,id,$4 FROM principals WHERE issuer=$1 AND subject=$2 ON CONFLICT DO NOTHING`,
         [issuer, sub, username, evidence]);
         // Read again after waiting on either unique constraint, including concurrent delivery.
@@ -103,7 +114,7 @@ export function legacyClaims(pool: Pool, { issuer, audience, key }: Registration
         if (binding.username !== username || binding.subject !== sub || binding.evidence !== evidence) {
           return review(db, token, 'conflict', binding.id);
         }
-        await resolve(db, binding);
+        if (inserted.rowCount) await resolve(db, binding);
         return 'accepted';
       });
     },

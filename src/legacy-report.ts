@@ -67,6 +67,11 @@ export function sourceKey(entity: Entity, id: unknown) {
   return digest([entity, id]);
 }
 
+// The importer and claim consumer must hash the same policy fields.
+export const collectionPolicySql = `json_build_object('name',name,'description',description,'kind',kind,'icon',icon,'language',language,
+      'country',country,'region',region,'public_level',public_level,'registered_level',registered_level,
+      'review',policy_review)`;
+
 export class Replay {
   private previous = new Map<string, Checkpoint>();
   constructor(readonly run: Run) {}
