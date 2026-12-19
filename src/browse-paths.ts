@@ -394,6 +394,9 @@ export function destination(value: unknown, intent: Intent | 'bookmark' = 'sign-
   if (!search && !eid && value.length > 2048) return;
   const allowed = new Set<string>(search ? searchKeys : eid ? ['from', ...searchKeys, ...collectionKeys]
     : browseKeys(cid, eid));
+  // Only unprefixed apex bookmarks can select a legacy UI. Validate the raw
+  // query here before the bookmark resolver maps that number to a locale.
+  if (intent === 'bookmark' && !locale) allowed.add('ui');
   // URLSearchParams silently replaces malformed UTF-8 and accepts stray percent signs.
   if (query) {
     try { decodeURIComponent(query); } catch { return; }
@@ -402,8 +405,9 @@ export function destination(value: unknown, intent: Intent | 'bookmark' = 'sign-
   for (const [key, data] of params) {
     if (!allowed.delete(key) || unsafeReturnValue(key, data)) return;
   }
+  params.delete('ui');
   const values = Object.fromEntries(params);
-  if (cid && eid && query) {
+  if (cid && eid && params.size) {
     const split = splitContext(cid, eid, values);
     if (!split) return;
     return { locale, path: locale ? localized(locale, split.path) : split.path };

@@ -144,8 +144,14 @@ test('paired nginx keeps apex reading links anonymous and isolates the www servi
   }
   const localized = await apex('/?ui=7');
   assert.equal(localized.headers.get('location'), origin + '/pt-BR/');
-  assert.equal((await apex('/?ui=7&ui=8')).status, 404);
-  assert.equal((await apex('/?ui=7&code=x')).status, 404);
+  const oldEntry = await apex(entry.slice('/pt-BR'.length) + '?ui=7');
+  assert.equal(oldEntry.headers.get('location'), origin + entry);
+  assert.equal((await apex('/en/?ui=7')).status, 404);
+  for (const query of ['ui=7&ui=8', 'ui=7&code=x', 'ui=bad', 'language=%FF', 'ui=7&language=%FF', 'ui=7&language=%']) {
+    const invalid = await apex('/?' + query);
+    assert.equal(invalid.status, 404, query);
+    assert.equal(invalid.headers.get('location'), null);
+  }
   const before = seen.length;
   for (const path of [entry, '/auth/callback', '/auth/sign-out', '/account-claims', '/oidc/backchannel-logout']) {
     const response = await apex(path, 'POST');

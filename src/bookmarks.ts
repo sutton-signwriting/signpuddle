@@ -86,14 +86,10 @@ export function apexBookmarks(db: Pool, origin: string): RequestHandler {
     res.set('Cache-Control', 'no-store');
     res.set('Referrer-Policy', 'no-referrer');
     if (req.method !== 'GET' && req.method !== 'HEAD') return res.status(405).end();
-    const params = new URLSearchParams(req.originalUrl.slice(req.path.length));
-    const ui = params.getAll('ui');
-    if (ui.length > 1 || (ui.length && !positive(ui[0]))) return res.status(404).end();
-    params.delete('ui');
-    const path = ui.length ? req.path + (params.size ? '?' + params : '') : req.originalUrl;
-    const target = destination(path, 'bookmark');
-    if (!target || (ui.length && target.locale)) return res.status(404).end();
-    const locale = ui.length && await legacyLocale(db, ui[0]);
+    const target = destination(req.originalUrl, 'bookmark');
+    const ui = req.query.ui;
+    if (!target || (ui !== undefined && (typeof ui !== 'string' || !positive(ui)))) return res.status(404).end();
+    const locale = await legacyLocale(db, ui);
     res.redirect(302, origin + (locale ? localized(locale, target.path) : target.path));
   };
 }
