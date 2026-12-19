@@ -47,7 +47,17 @@ beforeEach(async () => {
   for (const key of Object.keys(provider.response)) delete provider.response[key];
   serve(provider);
   withdraw = async () => {};
-  await owner.query('TRUNCATE collections, principals CASCADE');
+  // PostgreSQL can abort a cascading fixture reset on a deadlock. Retry only
+  // that rolled-back statement, never the test or its application requests.
+  const reset = 'TRUNCATE collections, principals CASCADE';
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await owner.query(reset);
+      break;
+    } catch (error) {
+      if (error.code !== '40P01' || attempt >= 2) throw error;
+    }
+  }
   await owner.query(await readFile('db/demo.sql', 'utf8'));
   await owner.query('UPDATE collections SET registered_level=2 WHERE public_level=1');
 });
@@ -1810,12 +1820,6 @@ test('Entry SignMaker keeps SWU on cancel and returns only the accepted sign wit
   assert.equal(await field.inputValue(), 'AS10011L520x520S10000490x490');
 });
 
-async function closeToolPage(page) {
-  // Finish outstanding tool requests before the next fixture truncates the database.
-  await page.waitForLoadState('networkidle');
-  await page.context().close();
-}
-
 async function assertDialogFits(dialog, width, height, actions) {
   assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
   for (const name of actions) {
@@ -1865,7 +1869,7 @@ test('localized SignMaker previews an edited Entry seed and hands it to Customiz
         assert.equal(page.url(), root + 'customize');
         assert.equal(await page.locator('textarea').inputValue(), edited);
       }
-      await closeToolPage(page);
+      await page.context().close();
     }
   }
 });
@@ -2053,7 +2057,7 @@ for (const javaScriptEnabled of [false, true]) {
         assert.equal((await handoff).headers()['cache-control'], 'private, no-store');
         assert.equal(await page.locator('textarea').inputValue(), edited);
       }
-      await closeToolPage(page);
+      await page.context().close();
     }
   });
 }
