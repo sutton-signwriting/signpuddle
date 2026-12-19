@@ -78,11 +78,15 @@ async function lockCollection(db: PoolClient, actor: string, cid: string, role: 
 // and Site Grant checks, repeat the decision on the locked row before drafts.
 async function checkWriterEntry(db: PoolClient, item: CollectionPolicySnapshot, target: EntryTarget, mode: 'read' | 'lock') {
   const { rows: [entry] } = await db.query(`
-    SELECT can_edit_entry($3, owner_id, $4) AS allowed FROM entries
+    SELECT can_edit_entry($3, owner_id, $4) AS allowed, owner_revision FROM entries
     WHERE collection_id=$1 AND id=$2 AND deleted_at IS NULL ${mode === 'lock' ? 'FOR UPDATE' : ''}
   `, [item.id, target.eid, item.level, target.owner]);
   if (!entry) throw new AdminError(404);
   if (!entry.allowed) throw new AdminError(403);
+  // A former owner may own the Entry again without an intervening publication.
+  // Editors have independent authority and do not rely on this ownership.
+  if (mode === 'lock' && item.level < levels.edit && target.ownerRevision !== undefined &&
+      target.ownerRevision !== entry.owner_revision) throw new AdminError(409);
 }
 
 // Finish the ordinary preflight before contacting Login for a required Site

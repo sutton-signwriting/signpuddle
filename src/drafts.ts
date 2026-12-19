@@ -6,7 +6,7 @@ import { matchTermLanguages, parseTerms, termLines, type TaggedTerm } from './te
 import { writeCollection } from './write-auth.js';
 import { digest, type Actor, type SessionStore } from './session-store.js';
 
-export type Target = { owner: string; cid: string; eid: string | null };
+export type Target = { owner: string; cid: string; eid: string | null; ownerRevision?: number };
 export const limits = { sign: 4096, signtext: 4096, terms: 4096, text: 8000, source: 2000, detail: 4000, attribution: 200 };
 export type Fields = Record<keyof typeof limits, string> & { topic?: string; editCredit?: string };
 export const editorFields = ['terms', 'topic', 'sign', 'signtext', 'text', 'detail', 'source', 'attribution'] as const;
@@ -14,7 +14,7 @@ type TermContext = TaggedTerm[] | null;
 type StoredFields = { payload: Fields; term_context: TermContext };
 export type Draft = StoredFields & { id: string; revision: number; base_revision: number | null };
 export type Binding = {
-  id: string; owner_id: string; draft_id: string | null; draft_revision: number | null; base_revision: number | null;
+  id: string; owner_id: string; owner_revision: number; draft_id: string | null; draft_revision: number | null; base_revision: number | null;
 };
 
 export function fields(body: Partial<Fields>) {
@@ -78,8 +78,8 @@ export async function issueForm(db: PoolClient, { owner, cid, eid }: Target, csr
   const token = randomBytes(32).toString('base64url');
   await db.query('DELETE FROM draft_recoveries WHERE consumed_at IS NULL AND expires_at <= clock_timestamp()');
   await db.query(`INSERT INTO draft_recoveries
-    (binding_digest, owner_id, collection_id, entry_id, base_revision, draft_id, draft_revision, term_context)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+    (binding_digest, owner_id, collection_id, entry_id, base_revision, draft_id, draft_revision, term_context, owner_revision)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,coalesce((SELECT owner_revision FROM entries WHERE id=$4),0))`,
     [digest(csrf + ':' + token), owner, cid, eid, base, draft?.id, draft?.revision,
       JSON.stringify(draft?.term_context ?? publishedTerms ?? undefined)]);
   return token;
@@ -92,7 +92,7 @@ export async function deposit(db: Pool, cid: string, eid: string | null, csrf: s
     UPDATE draft_recoveries SET consumed_at=clock_timestamp(), payload=$4
     WHERE binding_digest=$1 AND collection_id=$2 AND entry_id IS NOT DISTINCT FROM $3
       AND consumed_at IS NULL AND expires_at>clock_timestamp()
-    RETURNING id, owner_id, draft_id, draft_revision, base_revision
+    RETURNING id, owner_id, owner_revision, draft_id, draft_revision, base_revision
   `, [digest(csrf + ':' + token), cid, eid, payload]);
   if (!binding) throw new AdminError(403);
   return binding;
@@ -105,7 +105,7 @@ function checkRevision(binding: Binding, draft?: Draft, entry?: { revision: numb
 
 async function lockRecovery(db: PoolClient, { owner, cid, eid }: Target, id: string) {
   const { rows: [copy] } = await db.query<Binding & StoredFields>(`
-    SELECT id, owner_id, draft_id, draft_revision, base_revision, payload, term_context FROM draft_recoveries
+    SELECT id, owner_id, owner_revision, draft_id, draft_revision, base_revision, payload, term_context FROM draft_recoveries
     WHERE id=$1 AND owner_id=$2 AND collection_id=$3 AND entry_id IS NOT DISTINCT FROM $4
       AND consumed_at IS NOT NULL FOR UPDATE
   `, [id, owner, cid, eid]);

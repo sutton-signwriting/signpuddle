@@ -1,3 +1,4 @@
+import { assignmentConfirmation } from '../support/reassignment.js';
 import { startClaimWorker as runClaimWorker } from '../dist/claim-worker.js';
 import { transaction } from '../dist/transaction.js';
 import { changeGrant } from '../dist/administration.js';
@@ -895,8 +896,8 @@ test('reviewed historical reassignment survives import replay and a later claim,
     assert.equal(result.status, 200);
     const html = await result.text();
     assert.match(html, name);
-    const token = /name="review" value="([^"]+)"/.exec(html)[1];
-    return () => post(path, { ...fields, action: 'reassign', review: token });
+    const confirmation = assignmentConfirmation(html, recipient.id);
+    return () => post(path, confirmation);
   }
   const confirm = await review(entries[0], /Old name/);
   const stale = await review(entries[1], /Early/);

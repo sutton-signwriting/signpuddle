@@ -1,5 +1,7 @@
 -- Ownership can change and change back without a new publication.
 ALTER TABLE entries ADD COLUMN owner_revision integer NOT NULL DEFAULT 0;
+ALTER TABLE draft_recoveries ADD COLUMN owner_revision integer NOT NULL DEFAULT 0;
+
 CREATE FUNCTION advance_owner_revision() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   NEW.owner_revision := OLD.owner_revision + 1;

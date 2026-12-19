@@ -6,7 +6,7 @@ import nunjucks from 'nunjucks';
 import type { Pool } from 'pg';
 import { reassignment } from './reassignment.js';
 import { AdminError, type Withdraw } from './administration.js';
-import type { Challenge } from './auth.js';
+import { markReassigned, type Challenge } from './auth.js';
 import { languages, locales, timestampFor, uiContext } from './catalogs/v1/index.js';
 import { entryTopic, isUuid, topicLimit } from './collections.js';
 import { preflightCollection, writeCollection } from './write-auth.js';
@@ -73,10 +73,14 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         401: t.writerLogin, 403: t.forbidden, 404: t.missing, 409: assigning ? t.assignmentConflict : t.draftConflict,
         413: t.formTooLarge, 422: assigning ? t.invalidRecipient : comparison ? t.chooseFields : t.invalidEntry,
       };
+      const recovery = assigning && [409, 422, 503].includes(status) && path;
+      const retryAccount = recovery && post &&
+        csrf && req.body?.csrf === csrf && isUuid(req.body.account) && req.body.account;
       res.status(status).send(templates.render('error.njk', {
         ...context, message: messages[status] ?? t.unavailable, signIn: status === 401 && signInLink(path),
         comparisonRetry: comparison && [422, 503].includes(status) && comparisonRetry(req.body),
-        recovery: assigning && [409, 422, 503].includes(status) && path, recoveryLabel: t.reassignEntry,
+        recovery, recoveryLabel: t.reassignEntry,
+        assignmentRetry: retryAccount && { account: retryAccount, csrf },
         held, retry: !assigning && !deleting && (status === 409 || (held && [403, 503].includes(status)) ||
           (comparison && [422, 503].includes(status))) && path,
       }));
@@ -151,12 +155,15 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         const drafts = await sessions.write(actor, 'ordinary', client => listDrafts(client, owner));
         return res.send(templates.render('drafts.njk', { ...context, drafts, switches, timestamp }));
       }
-      const target = { owner, cid, eid };
+      const target = { owner, cid, eid, ownerRevision: submission?.binding.owner_revision };
       const collection = links.collection(cid);
       const cancel = eid ? links.entry(cid, eid) : collection;
       if (assigning && eid) {
-        const result = await reassignment(db, sessions, actor, { owner, cid, eid }, req.body);
-        if ('changed' in result) return res.redirect(303, cancel);
+        const result = await reassignment(db, sessions, actor, target, req.body);
+        if ('changed' in result) {
+          markReassigned(res, actor.sessionId, eid);
+          return res.redirect(303, cancel);
+        }
         return res.status('invalid' in result && result.invalid ? 422 : 200).send(templates.render('reassign.njk', {
           ...context, ...result, path, csrf, cancel, switches,
         }));

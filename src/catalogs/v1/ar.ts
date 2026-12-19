@@ -115,7 +115,7 @@ export default {
   keepPublished: 'الاحتفاظ بالمنشور', keepDraft: 'الاحتفاظ بالمسودة', emptyField: 'فارغ',
   reassignEntry: 'نقل ملكية المدخل', currentOwner: 'المالك الحالي',
   ownershipHelp: 'لا يزال المستلم بحاجة إلى إذن لعرض هذه المجموعة. لا تتغير نسبة العمل أو الأذونات.',
-  historicalOwner: 'اسم المستخدم التاريخي',
+  reassigned: 'تم نقل ملكية المدخل.', historicalOwner: 'اسم المستخدم التاريخي',
   recipient: 'معرّف حساب المستلم', reviewAssignment: 'مراجعة نقل الملكية', confirmAssignment: 'تأكيد نقل الملكية',
   invalidRecipient: 'أدخل معرّف حساب آخر موجود.', assignmentConflict: 'تغيّرت تفاصيل نقل الملكية. راجع المدخل والمستلم من جديد.',
   deleteEntry: 'حذف المدخل', confirmDelete: 'تأكيد الحذف', deleteHelp: 'سيُزال المدخل من المجموعة.',

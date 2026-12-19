@@ -1,10 +1,12 @@
+import { assignmentConfirmation } from '../support/reassignment.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { revisionForm, sample } from '../support/media.js';
 import assert from 'node:assert/strict';
 import { createApp } from '../dist/app.js';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { before, beforeEach, test } from 'node:test';
 import { Client, Pool } from 'pg';
 import { startDatabase } from '../support/service.js';
@@ -771,11 +773,31 @@ test('local reassignment checks the recipient is still enabled at confirmation',
   const review = async account => {
     const response = await post(path, cookie, { csrf, account, action: 'review' });
     assert.equal(response.status, 200);
-    return { csrf, account, action: 'reassign', review: /name="review" value="([^"]+)"/.exec(await response.text())[1] };
+    return assignmentConfirmation(await response.text(), account);
   };
   const stale = await review(first.id);
-  assert.equal(cli(['disable', 'Former recipient']), 0);
-  assert.equal((await post(path, cookie, stale)).status, 409);
+  // Stop the CLI between disabling the recipient and closing their session.
+  await owner.query('BEGIN');
+  let disable, pending;
+  try {
+    await owner.query('SELECT FROM local_sessions WHERE principal_id=$1 FOR UPDATE', [first.id]);
+    disable = promisify(execFile)(process.execPath, ['dist/account.js', 'disable', 'Former recipient'],
+      { env: { ...local, DATABASE_URL: operatorUrl } });
+    for (let waits = 1; waits <= 2; waits++) {
+      for (let attempt = 0; ; attempt++) {
+        const blocked = await owner.query('SELECT FROM pg_locks WHERE NOT granted');
+        if (blocked.rowCount >= waits) break;
+        assert.ok(attempt < 200, 'Expected a waiting account change or reassignment');
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      if (waits === 1) pending = post(path, cookie, stale);
+    }
+  } finally {
+    await owner.query('ROLLBACK');
+    await disable;
+  }
+  assert.equal((await pending).status, 409);
+  assert.equal((await owner.query('SELECT owner_id FROM entries WHERE id=$1', [entry.id])).rows[0].owner_id, id);
   const assignments = async () => (await owner.query(`SELECT new_policy->>'owner_id' AS recipient FROM audit_events
     WHERE action='entry-reassign' AND new_policy->>'entry_id'=$1`, [entry.id])).rows;
   assert.deepEqual(await assignments(), []);

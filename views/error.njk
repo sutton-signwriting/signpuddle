@@ -6,7 +6,13 @@
   <h1 tabindex="-1" autofocus>{{ message }}</h1>
   {% if held %}<p>{{ t.retained }}</p>{% endif %}
   <nav>
-    {% if recovery %}<a href="{{ recovery }}">{{ recoveryLabel }}</a>{% endif %}
+    {% if assignmentRetry %}
+    <form action="{{ recovery }}" method="post">
+      <input type="hidden" name="csrf" value="{{ assignmentRetry.csrf }}">
+      <input type="hidden" name="account" value="{{ assignmentRetry.account }}">
+      <button name="action" value="review">{{ t.reviewAssignment }}</button>
+    </form>
+    {% elif recovery %}<a href="{{ recovery }}">{{ recoveryLabel }}</a>{% endif %}
     {% if comparisonRetry %}
     <form action="{{ retry }}" method="post">
       {% for key, value in comparisonRetry %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}

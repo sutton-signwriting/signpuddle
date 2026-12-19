@@ -18,6 +18,23 @@ const windowName = '__Host-signpuddle-window';
 const readerName = '__Host-signpuddle-reader';
 const focusName = '__Host-signpuddle-focus';
 
+const reassignedName = '__Host-signpuddle-reassigned';
+
+function reassignedMarker(session: string, entry: string) {
+  return digest('reassigned:' + session + ':' + entry).toString('base64url');
+}
+
+export function markReassigned(res: Response, session: string, entry: string) {
+  res.cookie(reassignedName, reassignedMarker(session, entry), { ...cookie, maxAge: 60_000 });
+}
+
+export function showReassigned(res: Response, session: string, entry: string) {
+  const marker = parseCookie(res.req.headers.cookie ?? '')[reassignedName];
+  if (marker !== reassignedMarker(session, entry)) return false;
+  res.clearCookie(reassignedName, cookie);
+  return true;
+}
+
 function browserSecret(value?: string) {
   return value && /^[\w-]{43}$/.test(value) ? value : undefined;
 }

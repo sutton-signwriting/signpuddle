@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { AdminError, loadPolicy } from './administration.js';
 import { trustedOwners, type ImportedOwnership } from './legacy-owners.js';
+import { lockAccount } from './local-accounts.js';
 import { isUuid } from './collections.js';
 import { ConfirmationRequired, type Actor, type Authority, type SessionStore } from './session-store.js';
 import { preflightCollection, writeCollection, type EntryTarget } from './write-auth.js';
@@ -22,8 +23,15 @@ async function historicalOwners(db: PoolClient, entry: Entry) {
   return owners.map(owner => owner.username);
 }
 
-async function recipient(db: PoolClient, authority: Authority, account: string) {
+async function recipient(db: PoolClient, authority: Authority, account: string, actor: string) {
   if (!isUuid(account)) return;
+  // Account disable holds this lock until session deletion commits. For the
+  // manager's own account we already hold the session lock it needs.
+  if (authority.mode === 'local' && account.toLowerCase() !== actor) {
+    const { rows: [local] } = await db.query('SELECT login FROM local_accounts WHERE principal_id=$1', [account]);
+    if (!local) return;
+    await lockAccount(db, local.login);
+  }
   const { rows: [person] } = await db.query<{ id: string }>(`SELECT p.id FROM principals p
     ${authority.mode === 'local' ? 'JOIN local_accounts a ON a.principal_id=p.id AND a.enabled' : ''}
     WHERE p.id=$1 AND p.issuer=$2`, [account, authority.issuer]);
@@ -58,7 +66,7 @@ export async function reassignment(pool: Pool, sessions: SessionStore, actor: Ac
       if (!row) throw new AdminError(404);
       const entry = { ...row, historical: await historicalOwners(db, row) };
       if (!form || form.action === 'confirm') return { entry };
-      const account = await recipient(db, authority, form.account);
+      const account = await recipient(db, authority, form.account, actor.id);
       if (!account || account === entry.owner_id) {
         if (form.action === 'reassign') throw new AdminError(409);
         return { entry, invalid: true, account: form.account };

@@ -115,7 +115,7 @@ export default {
   keepPublished: 'Manter publicação', keepDraft: 'Manter rascunho', emptyField: 'Vazio',
   reassignEntry: 'Reatribuir entrada', currentOwner: 'Responsável atual',
   ownershipHelp: 'O destinatário ainda precisa de acesso para ver esta coleção. Os créditos e as permissões não mudam.',
-  historicalOwner: 'Nome de usuário histórico',
+  reassigned: 'Entrada reatribuída.', historicalOwner: 'Nome de usuário histórico',
   recipient: 'ID da conta do destinatário', reviewAssignment: 'Revisar reatribuição', confirmAssignment: 'Confirmar reatribuição',
   invalidRecipient: 'Informe o ID de outra conta existente.', assignmentConflict: 'A reatribuição mudou. Revise a entrada e o destinatário novamente.',
   deleteEntry: 'Excluir entrada', confirmDelete: 'Confirmar exclusão', deleteHelp: 'Esta ação remove a entrada da coleção.',

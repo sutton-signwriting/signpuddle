@@ -115,7 +115,7 @@ export default {
   keepPublished: 'Keep published', keepDraft: 'Keep draft', emptyField: 'Empty',
   reassignEntry: 'Reassign Entry', currentOwner: 'Current owner',
   ownershipHelp: 'The recipient still needs access to view this Collection. Credit and permissions stay the same.',
-  historicalOwner: 'Historical username',
+  reassigned: 'Entry reassigned.', historicalOwner: 'Historical username',
   recipient: 'Recipient account ID', reviewAssignment: 'Review reassignment', confirmAssignment: 'Confirm reassignment',
   invalidRecipient: 'Enter a different, existing account ID.', assignmentConflict: 'The reassignment changed. Review the Entry and recipient again.',
   deleteEntry: 'Delete Entry', confirmDelete: 'Confirm deletion', deleteHelp: 'This removes the Entry from the Collection.',

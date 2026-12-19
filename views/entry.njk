@@ -4,6 +4,7 @@
 {% from "entry-meaning.njk" import termTitle, description, details with context %}
 {% block title %}{{ terms[0].term or t.entry }}{% endblock %}
 {% block content %}
+{% if reassigned %}<p role="status" tabindex="-1" autofocus>{{ t.reassigned }}</p>{% endif %}
 {% if back %}<a rel="up" href="{{ back }}">{{ t.returnResults }}</a> · {% endif %}
 <a href="{{ root }}">{{ t.entries }} · <bdi>{{ entry.collection_name }}</bdi></a>
 <article class="entry">

@@ -1,3 +1,4 @@
+import { assignmentConfirmation } from '../support/reassignment.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -2683,15 +2684,22 @@ test('reassignment requires Manage and recent sign-in before showing the current
   assert.match(page, /recipient still needs.*Collection/);
 });
 
-async function reviewAssignment(manager, account, path = reassign) {
-  const { csrf } = await form(path, manager);
-  const response = await post(path, manager, { csrf, action: 'review', account });
+async function reviewAssignment(manager, account) {
+  const { csrf } = await form(reassign, manager);
+  const response = await post(reassign, manager, { csrf, action: 'review', account });
   assert.equal(response.status, 200);
-  const review = await response.text();
-  assert.match(review, new RegExp(account));
-  const token = /name="review" value="([^"]+)"/.exec(review)?.[1];
-  assert.ok(token);
-  return { csrf, action: 'reassign', review: token, account };
+  return assignmentConfirmation(await response.text(), account);
+}
+
+async function retryAssignment(response, manager, account) {
+  const html = await response.text();
+  assert.doesNotMatch(html, /Confirm reassignment/);
+  const value = key => new RegExp('name="' + key + '" value="([^"]+)"').exec(html)?.[1];
+  assert.equal(value('account'), account);
+  assert.equal(value('action'), 'review');
+  const retry = await post(reassign, manager, { csrf: value('csrf'), action: value('action'), account });
+  assert.equal(retry.status, 200);
+  return assignmentConfirmation(await retry.text(), account);
 }
 
 test('reassignment moves Mine and View-only editing while preserving credit, grants and the previous owner’s draft', async () => {
@@ -2746,27 +2754,33 @@ test('reassignment binds the recipient, Entry, policy, owner and revision to one
   assert.equal((await post(reassign, manager, confirmation, alternate.issuer)).status, 403);
   assert.equal((await post(reassign, manager, { ...confirmation, account: ids.manager })).status, 409);
   assert.equal((await post(collection + '/entries/' + other.id + '/reassign', manager, confirmation)).status, 409);
-  for (const change of [
-    'UPDATE collections SET policy_revision=policy_revision+1',
-    'UPDATE entries SET revision=revision+1',
-    'UPDATE entries SET owner_id=NULL',
+  const owners = async () => (await owner.query('SELECT owner_id FROM entries')).rows.map(row => row.owner_id);
+  assert.deepEqual(await owners(), [ids.previous, ids.previous]);
+  for (const [change, expected] of [
+    ['UPDATE collections SET policy_revision=policy_revision+1', ids.previous],
+    ['UPDATE entries SET revision=revision+1', ids.previous],
+    ['UPDATE entries SET owner_id=NULL', null],
   ]) {
     const review = await reviewAssignment(manager, ids.recipient);
     await owner.query(change);
     assert.equal((await post(reassign, manager, review)).status, 409);
+    assert.deepEqual(await owners(), [expected, expected]);
   }
   await owner.query('UPDATE entries SET owner_id=$1', [ids.previous]);
   assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
   const approved = await reviewAssignment(manager, ids.recipient);
   await owner.query("ALTER TABLE audit_events ADD CONSTRAINT fail_assignment CHECK (action <> 'entry-reassign')");
+  let failure;
   try {
-    assert.equal((await post(reassign, manager, approved)).status, 503);
+    failure = await post(reassign, manager, approved);
+    assert.equal(failure.status, 503);
   } finally {
     await owner.query('ALTER TABLE audit_events DROP CONSTRAINT fail_assignment');
   }
   assert.equal((await owner.query('SELECT FROM entries WHERE owner_id=$1', [ids.previous])).rowCount, 2);
   assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
-  assert.equal((await post(reassign, manager, approved)).status, 303);
+  const retried = await retryAssignment(failure, manager, ids.recipient);
+  assert.equal((await post(reassign, manager, retried)).status, 303);
   assert.equal((await post(reassign, manager, approved)).status, 409);
   assert.equal((await post(reassign, manager, await reviewAssignment(manager, ids.previous))).status, 303);
   assert.equal((await post(reassign, manager, approved)).status, 409);
@@ -2796,7 +2810,10 @@ test('reassignment rechecks Site Grants and Manage after review and keeps hidden
   } finally {
     await owner.query('ROLLBACK');
   }
-  assert.equal((await pending).status, 403);
+  const revoked = await pending;
+  assert.equal(revoked.status, 403);
+  assert.doesNotMatch(await revoked.text(), new RegExp('Flower|' + ids.previous + '|' + ids.recipient));
+  assert.deepEqual((await owner.query('SELECT owner_id FROM entries')).rows, [{ owner_id: ids.previous }]);
   await owner.query('DELETE FROM collection_grants');
   const hidden = await post(reassign, manager, confirmation);
   assert.equal(hidden.status, 404);
@@ -2828,7 +2845,9 @@ test('reassignment rejects a newer publication committed while confirmation wait
   }
   const rejected = await pending;
   assert.equal(rejected.status, 409);
-  assert.match(await rejected.text(), /Review the Entry and recipient again/);
+  assert.match(await rejected.clone().text(), /Review the Entry and recipient again/);
+  const refreshed = await retryAssignment(rejected, manager, ids.recipient);
+  assert.notEqual(refreshed.review, confirmation.review);
   assert.deepEqual((await owner.query('SELECT owner_id,revision FROM entries')).rows, [{ owner_id: ids.previous, revision: 2 }]);
   assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
 });
@@ -2853,10 +2872,10 @@ for (const javaScriptEnabled of [false, true]) {
       return document.documentElement.scrollWidth <= innerWidth;
     }));
     let transfers = 0;
-    for (const [locale, open, review, confirm, cancel, invalid] of [
-      ['en', 'Reassign Entry', 'Review reassignment', 'Confirm reassignment', 'Cancel', 'Enter a different, existing account ID.'],
-      ['pt-BR', 'Reatribuir entrada', 'Revisar reatribuição', 'Confirmar reatribuição', 'Cancelar', 'Informe o ID de outra conta existente.'],
-      ['ar', 'نقل ملكية المدخل', 'مراجعة نقل الملكية', 'تأكيد نقل الملكية', 'إلغاء', 'أدخل معرّف حساب آخر موجود.'],
+    for (const [locale, open, review, confirm, cancel, invalid, done] of [
+      ['en', 'Reassign Entry', 'Review reassignment', 'Confirm reassignment', 'Cancel', 'Enter a different, existing account ID.', 'Entry reassigned.'],
+      ['pt-BR', 'Reatribuir entrada', 'Revisar reatribuição', 'Confirmar reatribuição', 'Cancelar', 'Informe o ID de outra conta existente.', 'Entrada reatribuída.'],
+      ['ar', 'نقل ملكية المدخل', 'مراجعة نقل الملكية', 'تأكيد نقل الملكية', 'إلغاء', 'أدخل معرّف حساب آخر موجود.', 'تم نقل ملكية المدخل.'],
     ]) {
       const url = origin + entry.replace('/en/', '/' + locale + '/');
       for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
@@ -2885,11 +2904,15 @@ for (const javaScriptEnabled of [false, true]) {
         assert.equal(page.url(), url);
         assert.equal((await owner.query('SELECT owner_id FROM entries')).rows[0].owner_id, current);
         assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, transfers);
+        assert.equal(await page.getByText(done, { exact: true }).count(), 0);
         await link(open).press('Enter');
         await input.fill(next);
         await button(review).press('Enter');
         await button(confirm).press('Enter');
         await page.waitForURL(url);
+        await page.getByRole('status').filter({ hasText: done }).and(page.locator(':focus')).waitFor();
+        await page.reload();
+        assert.equal(await page.getByText(done, { exact: true }).count(), 0);
         current = next;
         assert.equal((await owner.query('SELECT owner_id FROM entries')).rows[0].owner_id, current);
         assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, ++transfers);
@@ -2916,4 +2939,20 @@ test('reassignment requires fresh sign-in again if recent authentication expires
   assert.equal(new URL(location(challenge)).searchParams.get('max_age'), '900');
   assert.deepEqual((await owner.query('SELECT owner_id FROM entries')).rows, [{ owner_id: ids.previous }]);
   assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+});
+
+test('reassignment away and back invalidates the old owner form but keeps the submitted copy recoverable', async () => {
+  const { previous, manager, ids } = await assignmentFixture();
+  await owner.query('UPDATE partner_sessions SET recent_auth_time=now()');
+  const oldForm = await form(edit, previous);
+  for (const account of [ids.recipient, ids.previous]) {
+    const reviewed = await reviewAssignment(manager, account);
+    assert.equal((await post(reassign, manager, reviewed)).status, 303);
+  }
+  const stale = await post(edit, previous, { ...oldForm, action: 'publish', sign, text: 'Previous tenure' });
+  assert.equal(stale.status, 409);
+  assert.match(await readPage(edit, previous), /Previous tenure/);
+  assert.deepEqual((await owner.query('SELECT owner_id,revision,text FROM entries')).rows,
+    [{ owner_id: ids.previous, revision: 1, text: 'A sample passage' }]);
+  assert.equal((await owner.query("SELECT FROM audit_events WHERE action='entry-edit'")).rowCount, 0);
 });
