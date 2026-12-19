@@ -10,13 +10,14 @@ export type Style = {
   transparent: boolean;
 };
 
+function numberField(value: unknown) {
+  if (typeof value !== 'string' || !/^-?(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) return '';
+  return Number.isFinite(+value) ? String(+value) : '';
+}
+
 export function styleOptions(body: Record<string, unknown>) {
   const { scale = '1', padding = '0', color = '#000000', fill = '#ffffff', background = '#ffffff', match, transparent } = body;
   const hex = (value: unknown): value is string => typeof value === 'string' && /^#[\da-fA-F]{6}$/.test(value);
-  function numberField(value: unknown) {
-    if (typeof value !== 'string' || !/^-?(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) return '';
-    return Number.isFinite(+value) ? String(+value) : '';
-  }
   const fields = {
     scale: numberField(scale), padding: numberField(padding),
     color: hex(color) ? color : '#000000', fill: hex(fill) ? fill : '#ffffff',
@@ -32,13 +33,20 @@ export function styleOptions(body: Record<string, unknown>) {
 
 export type Columns = { width: number; height: number; spacing: number };
 
-export function columnOptions(body: Record<string, unknown>): Columns | undefined {
+export const columnControls = [
+  { name: 'width', label: 'columnWidth', min: 64, max: 640 },
+  { name: 'height', label: 'columnHeight', min: 64, max: 880 },
+  { name: 'spacing', label: 'spacing', min: 0, max: 64 },
+] as const;
+
+export function columnOptions(body: Record<string, unknown>) {
   const { width = '200', height = '800', spacing = '16' } = body;
-  function bounded(value: unknown, min: number, max: number): value is string {
-    return typeof value === 'string' && /^\d{1,3}$/.test(value) && +value >= min && +value <= max;
+  const fields = { width: numberField(width), height: numberField(height), spacing: numberField(spacing) };
+  for (const { name, min, max } of columnControls) {
+    const value = fields[name];
+    if (!/^\d{1,3}$/.test(value) || +value < min || +value > max) return { fields };
   }
-  if (!bounded(width, 64, 640) || !bounded(height, 64, 880) || !bounded(spacing, 0, 64)) return;
-  return { width: +width, height: +height, spacing: +spacing };
+  return { fields, options: { width: +fields.width, height: +fields.height, spacing: +fields.spacing } };
 }
 
 export function imageSize(size: { width: number; height: number }, { scale, padding }: Style) {

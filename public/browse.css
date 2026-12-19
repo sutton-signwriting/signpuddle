@@ -160,7 +160,7 @@ dialog [role=alert] { color: #912f20; }
   body:has(.print-page) header, .display-controls { display: none; }
   body:has(.print-page), body:has(.print-page) main { margin: 0; padding: 0; background: white; }
   .print-page { margin: auto; max-height: 95vh; break-inside: avoid; }
-  .print-page + .print-page { break-before: page; }
+  .print-page ~ .print-page { break-before: page; }
 }
 
 .collection article { padding: clamp(1rem, 2vw, 1.5rem); }
@@ -264,6 +264,14 @@ nav.modes { gap: .5rem; border: 0; margin-block: 1rem .5rem; }
 .notation-result button[hidden] { display: none; }
 .notation-result button { margin-top: .75rem; }
 
+.columnmaker .dimensions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  align-items: end;
+  gap: .75rem;
+}
+.columnmaker bdi { white-space: nowrap; }
+.columnmaker .display-controls a { display: inline-flex; align-items: center; min-height: 44px; }
 .customize .sizes, .customize .colors {
   flex-basis: 100%;
   display: grid;
@@ -274,13 +282,14 @@ nav.modes { gap: .5rem; border: 0; margin-block: 1rem .5rem; }
 .customize .colors { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .customize .toggle { display: flex; gap: .6rem; align-items: center; min-height: 44px; cursor: pointer; }
 .customize .toggle input { width: 1.3rem; height: 1.3rem; margin: 0; accent-color: var(--accent); }
-.customize .actions button:not(:first-child) { background: white; color: var(--accent); }
-.customize [role=alert] { color: #912f20; padding: .75rem; background: #fff1ec; }
+.display-tool .actions button:not(:first-child) { background: white; color: var(--accent); }
+.display-tool [role=alert] { color: #912f20; padding: .75rem; background: #fff1ec; }
 @media screen {
-  .customize figure {
-    display: grid;
-    grid-template-rows: auto 1fr;
-    align-items: center;
+  .customize figure { display: grid; grid-template-rows: auto 1fr; align-items: center; }
+  .columnmaker figure { align-self: start; }
+  .columnmaker figure > p { text-align: center; margin-top: 1rem; }
+  .columnmaker .print-page { margin-top: .4rem; box-shadow: 0 2px 8px #211e4226; }
+  .display-tool figure {
     margin: 0;
     padding: 1rem;
     min-height: 12rem;
@@ -293,8 +302,8 @@ nav.modes { gap: .5rem; border: 0; margin-block: 1rem .5rem; }
   }
 }
 @media screen and (min-width: 56rem) {
-  .customize:has(figure) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2rem; }
+  .display-tool:has(figure) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 2rem; }
 }
 @media print {
-  .customize figure { margin: 0; }
+  .display-tool figure { margin: 0; }
 }

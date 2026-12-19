@@ -1,6 +1,6 @@
 import { legacyLocale } from './bookmarks.js';
 import { attachments } from './media.js';
-import { columnOptions, fitsImage, styleOptions } from './display.js';
+import { columnControls, columnOptions, fitsImage, styleOptions } from './display.js';
 import { AdminError } from './administration.js';
 import { searchSnapshot } from './search-db.js';
 import { passage, translation } from './translation.js';
@@ -213,7 +213,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
           }
           const body = req.method === 'POST' ? req.body ?? {} : {};
           const value = source?.[field] ?? (typeof body.value === 'string' ? body.value : '');
-          const { options, fields } = columns ? { options: columnOptions(body), fields: columnOptions({}) } : styleOptions(body);
+          const { options, fields } = columns ? columnOptions(body) : styleOptions(body);
           const action = body.action ?? 'preview';
           const submitted = !!source || req.method === 'POST';
           const actions = columns ? ['preview', 'print'] : ['preview', 'svg', 'png', 'print'];
@@ -226,9 +226,10 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
             res.set('X-Content-Type-Options', 'nosniff');
             return res.attachment('sign.' + action).send(output.download);
           }
-          const error = invalid ? t.invalidDisplay : submitted && !output ? t.noImage : null;
+          const correction = columns ? t.invalidColumns : t.invalidDisplay;
+          const error = invalid ? correction : submitted && !output ? t.noImage : null;
           return res.status(invalid ? 422 : error ? 503 : 200).send(templates.render('display.njk', {
-            ...context, root, item, entryUrl, destination, tool: tool.name, field, value, source, options: options ?? fields, error,
+            ...context, root, item, entryUrl, destination, tool: tool.name, field, value, source, options: fields, error, columnControls,
             actions: error && actions.includes(action) ? [action, ...actions.filter(a => a !== action)] : actions,
             printing: !error && action === 'print',
             pages: output?.pages, overflow: output?.overflow,

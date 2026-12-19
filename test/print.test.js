@@ -116,14 +116,24 @@ test('ColumnMaker flows lanes and punctuation down and across pages in FSW order
   assert.equal(response.status, 200);
   const pages = images(await response.text());
   assert.equal(pages.length, 2);
+  const preview = await fetch(root.replace('/en/', '/ar/') + '/tools/columnmaker', {
+    method: 'POST', body: new URLSearchParams({ ...settings, action: 'preview' }),
+  });
+  assert.deepEqual(images(await preview.text()), pages);
   assert.match(pages[0], /width="610" height="70"/);
   assert.deepEqual(pages.map(svg => Array.from(svg.matchAll(/<text [^>]*>([^<]+)</g), m => m[1])),
     [[sign, middle, right, punctuation], [sign]]);
   const positions = Array.from(pages[0].matchAll(/<g transform="translate\(([\d.]+) ([\d.]+)\) scale\(1\)"/g),
     m => [+m[1], +m[2]]);
   assert.deepEqual(positions, [[60, 0], [135, 40], [520, 0], [423, 40]]);
-  const overflow = await submit('columnmaker', { value: punctuation, width: '64' });
-  assert.match(await overflow.text(), /role="alert".*overflow/i);
+  const narrow = { value: punctuation, width: '64', height: '64', spacing: '0' };
+  const overflow = await (await submit('columnmaker', narrow)).text();
+  const print = await (await submit('columnmaker', { ...narrow, action: 'print' })).text();
+  for (const html of [overflow, print]) {
+    assert.match(html, /role="alert".*overflow/i);
+    assert.match(images(html)[0], /translate\(0 0\) scale\(0\.86486/);
+  }
+  assert.deepEqual(images(overflow), images(print));
 });
 
 test('server rejects malformed controls, unsafe colors and excessive work', async () => {
@@ -132,7 +142,8 @@ test('server rejects malformed controls, unsafe colors and excessive work', asyn
     { background: '#ffffff"><script>' }, { scale: ['1', '2'] }, { value: sign + '-C' }]) {
     assert.equal((await submit('customize', { value: sign, ...params })).status, 422);
   }
-  for (const params of [{ width: '641' }, { height: '0' }, { spacing: '100000' },
+  for (const params of [{ width: '641' }, { width: '63' }, { height: '63' }, { height: '881' },
+    { spacing: '-1' }, { spacing: '65' }, { spacing: '0.5' }, { width: '' },
     { value: Array(65).fill(sign).join(' ') }]) {
     assert.equal((await submit('columnmaker', { value: sign, ...params })).status, 422);
   }
@@ -158,10 +169,14 @@ test('Collection and Entry tools print in Chromium with and without JavaScript',
     await page.getByRole('link', { name: 'ColumnMaker' }).click();
     const columns = root + '/tools/columnmaker?entry=' + eid;
     assert.equal(page.url(), columns);
+    assert.equal(await page.locator('textarea').evaluate(el => el.readOnly), true);
     await page.goto(columns + '&token=private');
     assert.equal(await page.locator('textarea').inputValue(), 'L520x520S10000490x490 R520x520S10011490x490 S38700463x496');
     await page.locator('[name=height]').fill('64');
     await page.locator('[name=width]').fill('400');
+    await page.getByRole('button', { name: 'Preview' }).click();
+    const preview = await page.pdf({ format: 'A4' });
+    assert.equal(preview.toString('latin1').match(/\/Type \/Page\b/g)?.length, 2);
     await page.locator('button[value=print]').click();
     assert.equal(page.url(), columns);
     assert.equal(await page.locator('.print-page').count(), 2);
@@ -299,4 +314,79 @@ test('A busy renderer returns a retryable Customize form without a partial downl
   assert.match(html, new RegExp(sign));
   assert.match(html, /#eeff00/);
   assert.deepEqual(images(html), []);
+});
+
+test('ColumnMaker returns the passage and settings for correction', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ javaScriptEnabled: false });
+  const params = { value: sign, width: '641', height: '70', spacing: '0', action: 'print' };
+  const response = await submit('columnmaker', params);
+  assert.equal(response.status, 422);
+  await page.setContent(await response.text());
+  for (const [name, value] of Object.entries(params)) {
+    assert.equal(await page.locator('[name=' + name + ']').first().evaluate(el => el.value), value);
+  }
+});
+
+test('ColumnMaker focuses localized corrections and numbered pages across screen sizes', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const value = Array(3).fill(sign).join(' ');
+  for (const javaScriptEnabled of [false, true]) {
+    const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true, hasTouch: true });
+    page.setDefaultTimeout(3500);
+    const site = await startSite();
+    for (const [locale, preview, widthLabel, feedback, sheet, warning] of [
+      ['en', 'Preview', 'Column width', 'whole numbers', 'Page', 'overflow'],
+      ['pt-BR', 'Pré-visualizar', 'Largura da coluna', 'números inteiros', 'Página', 'reduzidos'],
+      ['ar', 'معاينة', 'عرض العمود', 'أعدادًا صحيحة', 'صفحة', 'صُغّرت'],
+    ]) {
+      const path = site.replace('/en/', '/' + locale + '/') + '/tools/columnmaker';
+      const input = page.getByLabel(widthLabel);
+      const button = page.getByRole('button', { name: preview, exact: true });
+      const alert = page.getByRole('alert');
+      const figure = page.getByRole('figure', { name: preview });
+      for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+        await page.setViewportSize({ width, height });
+        await page.goto(path);
+        await page.locator('textarea').fill('S38700463x496');
+        await input.fill('64');
+        await button.tap();
+        assert.ok((await alert.innerText()).includes(warning));
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await page.goBack();
+        assert.equal(page.url(), path);
+        await page.locator('textarea').fill(value);
+        await input.fill('641');
+        await page.locator('[name=height]').fill('64');
+        await page.locator('[name=spacing]').fill('64');
+        await button.tap();
+        assert.ok((await alert.innerText()).includes(feedback));
+        assert.ok(await alert.evaluate(el => document.activeElement === el));
+        assert.equal(await input.inputValue(), '641');
+        assert.equal(await page.locator('textarea').inputValue(), value);
+        await input.fill('640');
+        await button.press('Enter');
+        await figure.waitFor();
+        assert.ok(await figure.evaluate(el => document.activeElement === el));
+        assert.ok((await figure.innerText()).includes(sheet + ' 3 / 3'));
+        assert.equal(await page.getByRole('img').count(), 3);
+        assert.equal(await page.locator('html').getAttribute('dir'), locale === 'ar' ? 'rtl' : 'ltr');
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await page.emulateMedia({ media: 'print' });
+        assert.ok(await button.isHidden());
+        assert.equal(await figure.innerText(), '');
+        await page.emulateMedia({ media: 'screen' });
+        await page.locator('button[value=print]').tap();
+        await figure.waitFor({ state: 'detached' });
+        assert.equal(await page.getByRole('img').count(), 3);
+        await button.press('Enter');
+        assert.equal(await page.locator('textarea').inputValue(), value);
+        assert.equal(await input.inputValue(), '640');
+        assert.equal(await page.getByRole('img').count(), 3);
+      }
+    }
+    await page.close();
+  }
 });

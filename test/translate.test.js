@@ -164,6 +164,26 @@ for (const javaScriptEnabled of [false, true]) {
     assert.equal(await page.locator('output').innerText(), expected);
   });
 
+  test(mode + ' ColumnMaker prints a private SignText preview without replacing the saved draft', async t => {
+    const page = await browserPage(t, javaScriptEnabled);
+    await page.goto(origin + create);
+    await page.locator('[name=signtext]').fill(signs[phrase]);
+    await button(page, 'Save draft').click();
+    const drafts = async () => (await owner.query('SELECT revision, payload FROM drafts')).rows;
+    const saved = await drafts();
+    assert.equal(saved.length, 1);
+    await page.goto(origin + collection + '/tools/signtext');
+    await page.locator('textarea[name=value]').fill(signs[other]);
+    await button(page, 'Preview').click();
+    await button(page, 'ColumnMaker').click();
+    assert.equal(page.url(), origin + collection + '/tools/columnmaker');
+    assert.equal(await page.locator('textarea').inputValue(), signs[other]);
+    await button(page, 'Print view').click();
+    assert.ok((await page.getByRole('img').getAttribute('alt')).includes(signs[other]));
+    assert.deepEqual(await drafts(), saved);
+    await assertUnpublished();
+  });
+
   test(mode + ' Fingerspeller appends the chosen variant to an existing draft without publishing', async t => {
     const page = await browserPage(t, javaScriptEnabled);
     await page.goto(origin + create);
@@ -275,15 +295,21 @@ test('private Entry print links and downloads recheck the reader’s grant', asy
   await owner.query(`INSERT INTO collection_grants (collection_id,principal_id,level,grantor_id,origin)
     SELECT $1,id,1,id,'manual' FROM principals`, [source]);
   const tools = origin + '/en/collections/' + source + '/tools/';
-  const requests = [['customize', 'svg'], ['customize', 'png'], ['customize', 'print'], ['columnmaker', 'print']];
+  const requests = [
+    ['customize', 'svg'], ['customize', 'png'], ['customize', 'print'], ['columnmaker', 'preview'], ['columnmaker', 'print'],
+  ];
+  const entry = async () => (await owner.query('SELECT revision, signtext FROM entries WHERE id=$1', [flower])).rows[0];
+  const original = await entry();
   for (const status of [200, 404]) {
     for (const [tool, action] of requests) {
       const url = tools + tool + '?entry=' + flower;
-      const result = await page.request.post(url, { form: { action } });
+      const result = await page.request.post(url, { form: { action, value: signs[other] } });
+      if (status === 200 && tool === 'columnmaker') assert.ok((await result.text()).includes(original.signtext));
       assert.equal(result.status(), status);
       assert.equal(result.headers()['cache-control'], 'private, no-store');
       if (status === 404) assert.doesNotMatch(await result.text(), /S10000|data:image/);
     }
+    assert.deepEqual(await entry(), original);
     await owner.query('DELETE FROM collection_grants WHERE collection_id=$1', [source]);
   }
 });

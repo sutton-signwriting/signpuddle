@@ -21,6 +21,7 @@ export default {
   replaceMedia: 'استبدال الملف', removeMedia: 'حذف المرفق', confirmMedia: 'تأكيد الحذف',
   media: 'المرفقات', attach: 'إرفاق ملف', invalidMedia: 'اختر صورة PNG أو GIF أو JPEG صالحة حتى 10 ميغابايت أو ملف MP4 حتى 50 ميغابايت.',
   columnmaker: 'صانع الأعمدة', columnWidth: 'عرض العمود (بكسل)', columnHeight: 'ارتفاع العمود (بكسل)', spacing: 'التباعد (بكسل)',
+  printPage: 'صفحة', invalidColumns: 'تحقق من نص المقطع بصيغة FSW وأدخل أعدادًا صحيحة ضمن النطاقات الموضحة.',
   overflow: 'تجاوز حجم العمود. صُغّرت الإشارات الكبيرة لتناسب العمود.',
   customize: 'تخصيص', scale: 'المقياس', padding: 'الهامش الداخلي (بكسل)', color: 'لون الخط', background: 'لون الخلفية',
   fillColor: 'لون التعبئة', matchBackground: 'مطابقة الخلفية', transparent: 'شفاف',
