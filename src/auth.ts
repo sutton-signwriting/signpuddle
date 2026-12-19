@@ -1,4 +1,5 @@
 import { destination, localized, resolveDestination, signedInDestination, sessionPath, signInLink, supportedLocale } from './browse-paths.js';
+import { isUuid } from './collections.js';
 import { entryReference } from './entries.js';
 import { parseCookie } from 'cookie';
 import type { Sessions } from './sessions.js';
@@ -13,6 +14,7 @@ import { languages, locales, uiContext, type Locale } from './catalogs/v1/index.
 
 export const cookie = { secure: true, httpOnly: true, sameSite: 'lax', path: '/' } as const;
 const bindingName = '__Host-signpuddle-login';
+const windowName = '__Host-signpuddle-window';
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
 function sessionSignIn(locale?: Locale) {
@@ -98,6 +100,14 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     if (req.query.task !== undefined && req.query.task !== 'save') return failure(res, 400);
     await start(res, req.query.returnTo, 'sign-in', undefined, req.query.task === 'save');
   });
+  routes.get('/auth/entry-return', async (req, res) => {
+    const target = destination(req.query.returnTo);
+    if (!login.isNexus || !target?.entry || !target.locale || Object.keys(req.query).length !== 1) return failure(res, 400);
+    res.locals.locale = target.locale;
+    const current = await sessions.use(req, 'background');
+    const resolve = current?.id ? signedInDestination : resolveDestination;
+    res.redirect(303, resolve(target, target.locale));
+  });
   routes.post('/auth/continue', throttle, form, protect, async (req, res) => {
     const session = await sessions.use(req, 'background');
     if (!session || session.id) return failure(res, 401);
@@ -113,6 +123,9 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
   async function start(res: Response, path: unknown, intent: Intent, sessionId?: string, save = false) {
     const target = destination(path, intent);
     if (!target || (save && (!login.isNexus || !target.entry))) return failure(res, 400);
+    const channel = intent === 'sign-in' ? res.req.query.window : undefined;
+    if (channel !== undefined && (!login.isNexus || !target.entry || typeof channel !== 'string' ||
+        !isUuid(channel) || channel !== parseCookie(res.req.headers.cookie ?? '')[windowName])) return failure(res, 400);
     res.locals.locale = target.locale ?? res.locals.locale;
     const initiator = intent === 'sign-in' ? await sessions.signInInitiator(res.req, target.path, save) : undefined;
     let reference;
@@ -123,7 +136,9 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     const started = new Date(Date.now());
     const config = await login.configuration();
     const state = oidc.randomState();
-    const binding = oidc.randomState();
+    // Bind the optional channel into the same single-use digest as the
+    // HttpOnly random secret. The reader can withdraw only its window marker.
+    const binding = oidc.randomState() + (channel ? '.' + channel : '');
     const nonce = oidc.randomNonce();
     const verifier = oidc.randomPKCECodeVerifier();
     const scope = 'openid profile remember_session' + (login.allowRenewal ? ' offline_access' : '');
@@ -152,7 +167,8 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     res.cookie(bindingName, binding, { ...cookie, maxAge: 600_000 }).redirect(303, url.href);
   }
   routes.get('/auth/callback', async (req, res) => {
-    const binding = parseCookie(req.headers.cookie ?? '')[bindingName];
+    const cookies = parseCookie(req.headers.cookie ?? '');
+    const binding = cookies[bindingName];
     const url = new URL(login.callback);
     url.search = new URL(req.originalUrl, login.origin).search;
     const state = url.searchParams.get('state');
@@ -168,6 +184,8 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
     `, [digest(state), digest(binding), login.issuer, login.clientId, login.callback]);
     if (!transaction || (transaction.intent === 'sign-in' && Date.now() >= transaction.expires_at.getTime())) return failure(res, 400);
     res.clearCookie(bindingName, cookie);
+    const channel = binding.split('.')[1];
+    if (channel && cookies[windowName] !== channel) return failure(res, 400);
     const target = destination(transaction.return_path, transaction.intent);
     if (!target) return failure(res, 400);
     res.locals.locale = target.locale ?? res.locals.locale;
@@ -180,6 +198,9 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
       return failure(res, 403);
     }
     function resume(path: string, failed = false) {
+      if (channel) {
+        return res.send(templates.render('login-return.njk', { ...uiContext(res.locals.locale), channel, path }));
+      }
       // Silent returns must remain background activity, including issuer errors.
       const markers = new URLSearchParams();
       if (transaction.intent === 'continue') markers.set('continued', '1');
@@ -212,8 +233,8 @@ export function authentication(db: Pool, login: Login, sessions: Sessions) {
       : undefined;
     const session = await sessions.open(req, authorization, transaction.expires_at, initiator?.sessionId, pending);
     if (!session) return failure(res, 403);
-    res.cookie(sessionName, session.value, { ...cookie, maxAge: session.maxAge })
-      .redirect(303, pending?.path ?? signedInDestination(target, session.locale));
+    res.cookie(sessionName, session.value, { ...cookie, maxAge: session.maxAge });
+    return resume(pending?.path ?? signedInDestination(target, session.locale));
   });
   routes.get('/signed-out', (req, res) => {
     const locale = supportedLocale(req.query.state);

@@ -111,6 +111,10 @@ export async function login(listen, host, client = 'synthetic') {
   });
   const prompts = new Map();
   function prompt(res, params, action) {
+    if (params.signpuddle) res.set({
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+    });
     const id = randomUUID();
     prompts.set(id, { params, action });
     res.send(`<form action="/decision/${id}" method="post">

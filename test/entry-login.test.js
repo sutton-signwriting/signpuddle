@@ -314,6 +314,28 @@ async function interactiveReader(t) {
   return browser;
 }
 
+async function openLogin(page, enhanced, activate) {
+  if (!enhanced) {
+    await activate();
+    return page;
+  }
+  const [popup] = await Promise.all([page.context().waitForEvent('page', { timeout: 5000 }), activate()]);
+  popup.setDefaultTimeout(5000);
+  const waiting = page.getByRole('dialog');
+  assert.ok(await waiting.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight
+    && el.querySelector('button') === document.activeElement && el.querySelector('a').offsetHeight >= 44));
+  return popup;
+}
+
+async function returnFromLogin(page, login, choice, url) {
+  await Promise.all([
+    page.waitForEvent('domcontentloaded'),
+    login === page || login.waitForEvent('close'),
+    login.getByRole('button', { name: choice }).click(),
+  ]);
+  await page.waitForURL(url);
+}
+
 test('localized readers keep visit bookmarks through cancellation and return signed in after consent', async t => {
   const browser = await interactiveReader(t);
   for (const javaScriptEnabled of [false, true]) {
@@ -327,7 +349,7 @@ test('localized readers keep visit bookmarks through cancellation and return sig
       const url = site + split.replace('/ar/', '/' + locale + '/');
       const loginLink = page.getByRole('link', { name: signIn, exact: true });
       const authorizations = [];
-      page.on('request', request => {
+      page.context().on('request', request => {
         if (request.url().startsWith(issuer + '/authorize')) authorizations.push(request);
       });
       await page.goto(url);
@@ -339,19 +361,20 @@ test('localized readers keep visit bookmarks through cancellation and return sig
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         await loginLink.focus();
         assert.ok(await loginLink.evaluate(link => link.matches(':focus') && link.getBoundingClientRect().height >= 44));
-        await page.keyboard.press('Enter');
-        await page.getByRole('button', { name: 'Continue' }).waitFor();
-        assert.equal(new URL(page.url()).origin, issuer);
+        const login = await openLogin(page, javaScriptEnabled, () => page.keyboard.press('Enter'));
+        await login.getByRole('button', { name: 'Continue' }).waitFor();
+        assert.equal(new URL(login.url()).origin, issuer);
         assert.equal(provider.pushes.at(-1).ui_locales, locale);
-        if (outcome !== 'cancel') await page.getByRole('button', { name: 'Continue' }).click();
-        await page.getByRole('button', { name: outcome === 'allow' ? 'Allow' : 'Cancel' }).click();
-        await page.waitForURL(url);
+        if (outcome !== 'cancel') await login.getByRole('button', { name: 'Continue' }).click();
+        await returnFromLogin(page, login, outcome === 'allow' ? 'Allow' : 'Cancel', url);
         assert.equal(await page.locator('html').getAttribute('lang'), locale);
         assert.match(await page.getByRole('heading', { level: 1 }).innerText(), /Flower/);
         const signedIn = outcome === 'allow';
         assert.equal((await page.context().cookies(site)).some(c => c.name === '__Host-signpuddle'), signedIn);
         if (signedIn) await page.getByRole('link', { name: session, exact: true }).waitFor();
         else await page.getByRole('button', { name: remove }).waitFor();
+        if (javaScriptEnabled) assert.equal(await page.locator(':focus').innerText(), signedIn ? session : signIn);
+        await saves(0);
       }
       assert.equal(authorizations.length, 3);
       for (const request of authorizations) {
@@ -362,8 +385,8 @@ test('localized readers keep visit bookmarks through cancellation and return sig
       provider.response.pushUnavailable = true;
       try {
         await page.goto(url);
-        await loginLink.click();
-        const feedback = page.getByRole('heading', { name: unavailable });
+        const login = await openLogin(page, javaScriptEnabled, () => loginLink.click());
+        const feedback = login.getByRole('heading', { name: unavailable });
         await feedback.waitFor();
         assert.ok(await feedback.evaluate(el => el.matches(':focus') && el.getBoundingClientRect().width <= innerWidth));
       } finally {
@@ -649,19 +672,23 @@ test('localized returned saves keep visit bookmarks and focus through both cance
         const link = page.getByRole('link', { name: startLabel, exact: true });
         await link.focus();
         await checkFocus(link);
-        await page.keyboard.press('Enter');
-        await button('Continue').waitFor();
-        assert.equal(new URL(page.url()).origin, issuer);
+        const y = await page.evaluate(() => scrollY);
+        const login = await openLogin(page, javaScriptEnabled, () => page.keyboard.press('Enter'));
+        await login.getByRole('button', { name: 'Continue' }).waitFor();
+        assert.equal(new URL(login.url()).origin, issuer);
         const pushed = provider.pushes.at(-1);
         assert.equal(pushed.signpuddle, 'save:1');
         assert.equal(pushed.ui_locales, locale);
-        if (outcome !== 'cancel') await button('Continue').tap();
+        if (outcome !== 'cancel') await login.getByRole('button', { name: 'Continue' }).tap();
         if (outcome === 'allow') {
           await owner.query(`UPDATE auth_transactions SET save_expires_at=clock_timestamp()
             WHERE state_digest=sha256(convert_to($1, 'UTF8'))`, [pushed.state]);
         }
-        await button(outcome === 'allow' ? 'Allow' : 'Cancel').tap();
-        await page.waitForURL(url);
+        await returnFromLogin(page, login, outcome === 'allow' ? 'Allow' : 'Cancel', url);
+        if (javaScriptEnabled && outcome !== 'allow') {
+          await checkFocus(link);
+          await page.waitForFunction(expected => scrollY === expected, y);
+        }
         assert.equal(await page.locator('html').getAttribute('lang'), locale);
         assert.equal(await page.locator('html').getAttribute('dir'), locale === 'ar' ? 'rtl' : 'ltr');
         const cookies = await page.context().cookies(site);
@@ -797,10 +824,11 @@ test('a returned save on a matched position keeps focus on the hit and shows the
     const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true });
     page.setDefaultTimeout(4000);
     await page.goto(path);
-    await page.getByRole('link', { name: 'تسجيل الدخول للحفظ' }).click();
-    await page.getByRole('button', { name: 'Continue' }).click();
-    await page.getByRole('button', { name: 'Allow' }).click();
-    await page.waitForURL(path + '#signtext-2');
+    const login = await openLogin(page, javaScriptEnabled, () => page.getByRole('link', { name: 'تسجيل الدخول للحفظ' }).click());
+    await login.getByRole('button', { name: 'Continue' }).click();
+    await returnFromLogin(page, login, 'Allow', path + '#signtext-2');
+    assert.equal(await page.locator(':focus').getAttribute('id'), 'signtext-2');
+    await saves(0);
     await page.getByRole('button', { name: 'حفظ في الحساب' }).click();
     await page.getByRole('button', { name: 'إزالة من الحساب' }).waitFor();
     assert.equal(page.url(), path + '#signtext-2');
@@ -834,5 +862,236 @@ test('a pending save starts with a full five minutes even when the application c
   const reader = await returnSave(split, await partner());
   t.mock.timers.setTime(now + 299_000);
   assert.equal((await saveForm(reader)).values.change, 'confirm');
+  await saves(0);
+});
+
+test('an isolated Login window leaves the Entry open with keyboard-accessible waiting controls', async t => {
+  const browser = await interactiveReader(t);
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  page.context().setDefaultTimeout(4000);
+  const url = site + split.replace('/ar/', '/en/');
+  await page.goto(url);
+  const start = page.getByRole('link', { name: 'Sign in to save', exact: true });
+  await start.focus();
+  const [popup] = await Promise.all([
+    page.context().waitForEvent('page', { timeout: 3000 }), page.keyboard.press('Enter'),
+  ]);
+  await popup.getByRole('button', { name: 'Continue' }).waitFor();
+  assert.equal(new URL(popup.url()).origin, issuer);
+  assert.ok(await popup.evaluate(() => window === top && opener === null));
+  assert.equal(page.url(), url);
+  const dialog = page.getByRole('dialog', { name: 'Continue in Login' });
+  assert.ok(await dialog.isVisible());
+  assert.ok(await dialog.getByRole('button', { name: 'Keep reading' }).evaluate(el => el === document.activeElement));
+  await page.bringToFront();
+  await page.keyboard.press('Escape');
+  assert.ok(await start.evaluate(el => el === document.activeElement));
+  assert.ok(await dialog.isHidden());
+});
+
+test('a closed reader leaves a safe localized return link after the window finishes', async t => {
+  const browser = await interactiveReader(t);
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  context.setDefaultTimeout(5000);
+  const page = await context.newPage();
+  const url = site + split.replace('/ar/', '/pt-BR/');
+  await page.goto(url);
+  const [popup] = await Promise.all([
+    context.waitForEvent('page'), page.getByRole('link', { name: 'Entrar para salvar' }).click(),
+  ]);
+  await popup.getByRole('button', { name: 'Continue' }).click();
+  await page.close();
+  await popup.getByRole('button', { name: 'Allow' }).click();
+  const back = popup.getByRole('link', { name: 'Voltar à entrada' });
+  await back.waitFor();
+  assert.equal(await back.evaluate(el => el.href), url);
+  await back.click();
+  await popup.getByRole('button', { name: 'Salvar na conta' }).waitFor();
+  assert.equal(popup.url(), url);
+  await saves(0);
+});
+
+const englishEntry = site + split.replace('/ar/', '/en/');
+
+test('blocked popups, unavailable channels and Use this tab follow the ordinary save link', async t => {
+  const browser = await interactiveReader(t);
+  for (const mode of ['blocked', 'missing', 'throws', 'same-tab']) {
+    const page = await browser.newPage({ ignoreHTTPSErrors: true });
+    page.setDefaultTimeout(5000);
+    await page.addInitScript(mode => {
+      if (mode === 'blocked') window.open = () => null;
+      if (mode === 'missing') delete window.BroadcastChannel;
+      if (mode === 'throws') window.BroadcastChannel = class {
+        constructor() { throw new DOMException('Disabled'); }
+      };
+    }, mode);
+    await page.goto(englishEntry);
+    const link = page.getByRole('link', { name: 'Sign in to save' });
+    const ordinary = await link.evaluate(el => el.href);
+    const requests = [];
+    page.on('request', request => {
+      if (request.url().startsWith(site + '/auth/sign-in')) requests.push(request.url());
+    });
+    const login = await openLogin(page, mode === 'same-tab', () => link.click());
+    if (login !== page) {
+      await login.getByRole('button', { name: 'Continue' }).waitFor();
+      await page.getByRole('link', { name: 'Use this tab' }).click();
+    } else {
+      assert.equal(page.context().pages().length, 1);
+    }
+    await page.getByRole('button', { name: 'Continue' }).click();
+    assert.deepEqual(requests, [ordinary]);
+    assert.equal(provider.pushes.at(-1).signpuddle, 'save:1');
+    await returnFromLogin(page, page, 'Allow', englishEntry);
+    await page.getByRole('button', { name: 'Save to account' }).waitFor();
+    assert.ok(await page.getByRole('status').filter({ visible: true }).evaluate(el => el === document.activeElement));
+    await saves(0);
+    await page.context().close();
+  }
+});
+
+test('a dismissed window cannot sign in, and closing and retrying isolate completion signals', async t => {
+  const browser = await interactiveReader(t);
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  page.setDefaultTimeout(5000);
+  const requests = [];
+  page.context().on('request', request => requests.push(request));
+  await page.goto(englishEntry);
+  const start = page.getByRole('link', { name: 'Sign in to save' });
+  async function again() {
+    const login = await openLogin(page, true, () => start.click());
+    await login.getByRole('button', { name: 'Continue' }).click();
+    const url = requests.findLast(request => request.url().startsWith(site + '/auth/sign-in')).url();
+    return { login, channel: new URL(url).searchParams.get('window') };
+  }
+  const first = await again();
+  await page.getByRole('button', { name: 'Keep reading' }).click();
+  assert.ok(await start.evaluate(el => el === document.activeElement));
+  const before = await sessionState();
+  await first.login.getByRole('button', { name: 'Allow' }).click();
+  await first.login.getByRole('heading', { name: /Unable to complete/ }).waitFor();
+  assert.deepEqual(await sessionState(), before);
+  const second = await again();
+  await second.login.close();
+  await page.getByRole('button', { name: 'Keep reading' }).click();
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  assert.ok(await start.evaluate(el => el === document.activeElement));
+  const third = await again();
+  const channels = [first.channel, second.channel, third.channel];
+  assert.equal(new Set(channels).size, 3);
+  for (const channel of channels) assert.match(channel, /^[a-f0-9-]{36}$/);
+  // Listen from a different SignPuddle window. Neither an old attempt nor
+  // a proposed outcome on the current channel can drive the reader.
+  await first.login.evaluate(channels => {
+    for (const name of channels) {
+      const bus = new BroadcastChannel(name);
+      bus.postMessage(name === channels[2] ? { signedIn: true, path: '/en/' } : 'finished');
+      bus.close();
+    }
+    window.messages = [];
+    window.listener = new BroadcastChannel(channels[2]);
+    window.listener.onmessage = e => window.messages.push(e.data);
+  }, channels);
+  await third.login.evaluate(channel => {
+    const bus = new BroadcastChannel(channel);
+    bus.postMessage('finished');
+    bus.close();
+  }, third.channel);
+  await page.bringToFront();
+  assert.ok(await page.getByRole('dialog').isVisible());
+  await returnFromLogin(page, third.login, 'Allow', englishEntry);
+  await page.getByRole('button', { name: 'Save to account' }).waitFor();
+  assert.deepEqual(await first.login.evaluate(() => window.messages), ['finished']);
+  assert.ok(requests.every(request => [site, issuer].includes(new URL(request.url()).origin)));
+  for (const request of requests.filter(request => request.method() === 'POST')) {
+    assert.equal(new URL(request.url()).origin, issuer);
+  }
+  await saves(0);
+});
+
+test('a competing reader supersedes the old window and the new reader rechecks the session after completion', async t => {
+  const browser = await interactiveReader(t);
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  context.setDefaultTimeout(5000);
+  const first = await context.newPage();
+  await first.goto(englishEntry);
+  const older = await openLogin(first, true, () => first.getByRole('link', { name: 'Sign in', exact: true }).click());
+  await older.getByRole('button', { name: 'Continue' }).click();
+  const reader = await context.newPage();
+  await reader.goto(englishEntry);
+  const save = reader.getByRole('link', { name: 'Sign in to save' });
+  const latest = await openLogin(reader, true, () => save.click());
+  await latest.getByRole('button', { name: 'Continue' }).click();
+  await older.getByRole('button', { name: 'Allow' }).click();
+  await older.getByRole('heading', { name: /Unable to complete/ }).waitFor();
+  await first.getByRole('dialog').waitFor({ state: 'hidden' });
+  assert.ok(await reader.getByRole('dialog').isVisible());
+
+  // Revoke the returning session between notification and the fresh Entry read.
+  let revoked = false;
+  await reader.route('**/*', async route => {
+    if (!route.request().isNavigationRequest()) return route.continue();
+    const handle = (await context.cookies(site)).find(c => c.name === '__Host-signpuddle').value;
+    const result = await owner.query(`UPDATE partner_session_status SET closing_at=clock_timestamp()
+      WHERE session_id=(SELECT id FROM partner_sessions WHERE handle_digest=sha256(convert_to($1, 'UTF8')))`, [handle]);
+    revoked = result.rowCount === 1;
+    await route.continue();
+  });
+  await returnFromLogin(reader, latest, 'Allow', englishEntry);
+  assert.ok(revoked);
+  assert.ok(await save.evaluate(el => el === document.activeElement));
+  assert.equal(await reader.getByRole('button', { name: 'Save to account' }).count(), 0);
+  assert.equal(await first.getByRole('link', { name: 'My session' }).count(), 0);
+  await saves(0);
+});
+
+test('window sign-in rejects missing, substituted and ambiguous browser markers before pushing', async () => {
+  const channel = '30e2d9ef-0adb-49ef-b8b4-6dcbd44e651f';
+  const marker = '__Host-signpuddle-window=' + channel;
+  const pushes = provider.pushes.length;
+  const origin = await partner();
+  for (const [destination, value, cookie] of [
+    [split, channel, ''], [split, channel, marker + '1'], [split, channel + '&window=' + channel, marker],
+    [split, 'invalid', '__Host-signpuddle-window=invalid'], ['/en/', channel, marker],
+  ]) {
+    const response = await fetch(origin + '/auth/sign-in?returnTo=' + encodeURIComponent(destination) + '&window=' + value,
+      { headers: { cookie }, redirect: 'manual' });
+    assert.equal(response.status, 400);
+    assert.equal(location(response), null);
+    assert.equal(response.headers.get('set-cookie'), null);
+  }
+  assert.equal(provider.pushes.length, pushes);
+});
+
+test('the reader rebuilds a Saved frequency destination for the returning account', async t => {
+  const browser = await interactiveReader(t);
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  page.setDefaultTimeout(5000);
+  const report = site + entry + '?from=search&type=symbol&q=100&list=saved&frequency=base&returnPage=1';
+  const selection = '&returnSelected=10000000-0000-4000-8000-000000000099&returnHit=sign-1';
+  const focus = '&focus=spatial.S100&hit=sign-1';
+  await page.goto(report + selection + focus);
+  const login = await openLogin(page, true, () => page.getByRole('link', { name: 'تسجيل الدخول', exact: true }).click());
+  await login.getByRole('button', { name: 'Continue' }).click();
+  await returnFromLogin(page, login, 'Allow', report + focus + '#sign-1');
+  assert.equal(await page.locator(':focus').getAttribute('id'), 'sign-1');
+  assert.doesNotMatch(await page.locator('a[rel=up]').getAttribute('href'), /returnSelected|returnHit/);
+});
+
+test('the window return route only redirects to a validated localized Entry', async () => {
+  const read = (path, extra = '') => fetch(base + '/auth/entry-return?returnTo=' + encodeURIComponent(path) + extra,
+    { redirect: 'manual' });
+  for (const path of ['//elsewhere.example', '/auth/callback', '/en/', entry.slice(3), split + '&q=Other']) {
+    const denied = await read(path);
+    assert.equal(denied.status, 400);
+    assert.equal(location(denied), null);
+  }
+  assert.equal((await read(entry, '&returnTo=' + entry)).status, 400);
+  assert.equal((await read(entry, '&task=save')).status, 400);
+  const allowed = await read(split);
+  assert.equal(allowed.status, 303);
+  assert.equal(location(allowed), split);
+  assert.match(allowed.headers.get('cache-control'), /no-store/);
+  assert.equal(sessionCookie(allowed), undefined);
   await saves(0);
 });

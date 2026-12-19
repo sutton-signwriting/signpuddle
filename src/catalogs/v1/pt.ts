@@ -142,6 +142,8 @@ export default {
   invalid: 'Filtros inválidos',
   noCollections: 'Nenhuma coleção corresponde a estes filtros.',
   savedEntries: 'Salvas', noSaved: 'Nenhuma entrada salva corresponde a estes filtros.',
+  continueInLogin: 'Continue no Login', loginWaiting: 'Entre na janela separada ou use esta aba para continuar.',
+  returnEntry: 'Voltar à entrada', keepReading: 'Continuar lendo', useThisTab: 'Usar esta aba',
   signInToSave: 'Entrar para salvar',
   existingSaveUnchanged: 'O prazo para salvar expirou. A entrada já estava salva e continua na sua conta.',
   pendingSaveExpired: 'O prazo para salvar expirou. Nada foi salvo. Sua sessão continua ativa.',

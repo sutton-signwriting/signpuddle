@@ -142,6 +142,8 @@ export default {
   invalid: 'Invalid filters',
   noCollections: 'No Collections match these filters.',
   savedEntries: 'Saved', noSaved: 'No saved Entries match here.',
+  continueInLogin: 'Continue in Login', loginWaiting: 'Login opened in a separate window. You can also continue in this tab.',
+  returnEntry: 'Return to Entry', keepReading: 'Keep reading', useThisTab: 'Use this tab',
   signInToSave: 'Sign in to save',
   existingSaveUnchanged: 'The time to save has expired. Your existing save is unchanged.',
   pendingSaveExpired: 'The time to save has expired. Nothing was saved. You’re still signed in.',

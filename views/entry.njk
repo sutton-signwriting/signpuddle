@@ -97,5 +97,16 @@
   {% endfor %}
   </form>
 </article>
+{% if signInToSave %}
+<dialog id="login-window" aria-labelledby="login-title" aria-describedby="login-waiting">
+  <h2 id="login-title">{{ t.continueInLogin }}</h2>
+  <p id="login-waiting">{{ t.loginWaiting }}</p>
+  <nav>
+    <button type="button" autofocus>{{ t.keepReading }}</button>
+    <a href="{{ signIn }}">{{ t.useThisTab }}</a>
+  </nav>
+</dialog>
+{% endif %}
+{% if signInToSave or signedIn %}<script type="module" src="/assets/entry-login.js"></script>{% endif %}
 {% include "compose.njk" %}
 {% endblock %}

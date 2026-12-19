@@ -355,3 +355,6 @@ main:has(> .access-title) { max-width: 34rem; margin: clamp(1rem, 6vh, 4rem) aut
   display: block;
   flex-basis: 100%;
 }
+
+#login-window { width: min(28rem, 92vw); padding: 1.5rem; }
+#login-window a { display: inline-flex; align-items: center; min-height: 44px; }

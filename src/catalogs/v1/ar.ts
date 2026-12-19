@@ -142,6 +142,8 @@ export default {
   invalid: 'خيارات التصفية غير صالحة',
   noCollections: 'لا توجد مجموعات تطابق هذه المرشحات.',
   savedEntries: 'المحفوظة', noSaved: 'لا توجد مداخل محفوظة مطابقة هنا.',
+  continueInLogin: 'المتابعة في Login', loginWaiting: 'سجّل الدخول في النافذة المنفصلة أو تابع في علامة التبويب هذه.',
+  returnEntry: 'العودة إلى المدخل', keepReading: 'متابعة القراءة', useThisTab: 'استخدام علامة التبويب هذه',
   signInToSave: 'تسجيل الدخول للحفظ',
   existingSaveUnchanged: 'انتهت مهلة الحفظ. لم يتغير الحفظ السابق في حسابك.',
   pendingSaveExpired: 'انتهت مهلة الحفظ. لم يتم حفظ أي شيء. ما زلت مسجّل الدخول.',

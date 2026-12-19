@@ -1,0 +1,7 @@
+{% extends "layout.njk" %}
+{% block title %}{{ t.returnEntry }}{% endblock %}
+{% block content %}
+  <h1>{{ t.entry }}</h1>
+  <a autofocus data-channel="{{ channel }}" href="{{ path }}">{{ t.returnEntry }}</a>
+  <script type="module" src="/assets/login-return.js"></script>
+{% endblock %}
