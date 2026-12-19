@@ -1,3 +1,4 @@
+import { revisionForm } from '../support/media.js';
 import { assignmentConfirmation, assignmentFields } from '../support/reassignment.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -549,9 +550,8 @@ test('deletion requires manage, recent sign-in, confirmation, current revision a
   await page.waitForURL(origin + path);
   assert.equal((await get(entry)).status, 200);
   assert.equal(await page.getByLabel('Confirm deletion').isChecked(), false);
-  const csrf = await page.locator('[name=csrf]').inputValue();
   const cookie = (await page.context().cookies(origin)).map(c => c.name + '=' + c.value).join('; ');
-  const data = { csrf, action: 'delete', revision: '1' };
+  const data = { ...revisionForm(await page.content()), action: 'delete' };
   let withdrawals = 0;
   withdraw = async () => { withdrawals++; };
   const confirmed = { ...data, confirm: 'yes' };
@@ -570,9 +570,11 @@ test('deletion requires manage, recent sign-in, confirmation, current revision a
   assert.ok(feedback.includes('href="' + entry + '"'));
   assert.doesNotMatch(feedback, /draft|New publication|name="revision"/i);
   assert.match(await readPage(entry, cookie), /New publication/);
+  assert.equal((await post(path, cookie, { ...confirmed, revision: '2' })).status, 409);
   assert.equal(withdrawals, 0);
+  assert.match(await readPage(entry, cookie), /New publication/);
   withdraw = async () => { throw Error(); };
-  const failed = await post(path, cookie, { ...confirmed, revision: '2' });
+  const failed = await post(path, cookie, { ...confirmed, ...revisionForm(await readPage(path, cookie)) });
   assert.equal(failed.status, 503);
   assert.ok((await failed.text()).includes('href="' + path + '"'));
   assert.equal((await get(entry)).status, 200);
@@ -588,6 +590,35 @@ test('deletion requires manage, recent sign-in, confirmation, current revision a
   assert.equal((await owner.query('SELECT 1 FROM entries WHERE legacy_sid=1 AND deleted_at IS NOT NULL AND revision=3')).rowCount, 1);
 });
 
+test('only the reviewed Entry, policy and sign-in can authorize deletion', async () => {
+  const manager = await signIn();
+  await owner.query(`UPDATE partner_sessions SET recent_auth_time=now();
+    INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
+    SELECT c.id,p.id,4,p.id,'manual' FROM collections c, principals p WHERE legacy_sgn=42`);
+  const { rows: [other] } = await owner.query(`INSERT INTO entries(collection_id,sign)
+    SELECT collection_id,sign FROM entries RETURNING id`);
+  const path = entry + '/delete';
+  const otherPath = collection + '/entries/' + other.id + '/delete';
+  const fields = { ...revisionForm(await readPage(path, manager)), action: 'delete', confirm: 'yes' };
+  let withdrawals = 0;
+  withdraw = async () => { withdrawals++; };
+  const denied = async (url, data) => {
+    const response = await post(url, manager, data);
+    assert.equal(response.status, 409);
+    assert.doesNotMatch(await response.text(), /Flower|Jardim|name="review"/);
+  };
+  await denied(otherPath, fields);
+  await denied(path, { ...fields, review: '' });
+  await owner.query('UPDATE partner_sessions SET authorization_revision=authorization_revision+1');
+  await denied(path, fields);
+  const refreshed = { ...fields, ...revisionForm(await readPage(path, manager)) };
+  await owner.query('UPDATE collections SET policy_revision=policy_revision+1');
+  await denied(path, refreshed);
+  assert.equal(withdrawals, 0);
+  assert.equal((await owner.query('SELECT FROM active_entries WHERE revision=1')).rowCount, 2);
+  assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+});
+
 test('deletion checks fresh regional Manage and reloads policy and permissions after the Collection lock', async () => {
   const cookie = await signIn();
   const path = entry + '/delete';
@@ -597,8 +628,8 @@ test('deletion checks fresh regional Manage and reloads policy and permissions a
     SELECT collection_id,p.id,4,p.id,'manual' FROM entries, principals p`);
   const manage = { ...appointment, role: 'manage' };
   provider.response.profile.site_grants = [manage];
-  const { csrf } = await form(path, cookie);
-  const remove = () => post(path, cookie, { csrf, revision: '1', action: 'delete', confirm: 'yes' });
+  const fields = revisionForm(await readPage(path, cookie));
+  const remove = () => post(path, cookie, { ...fields, action: 'delete', confirm: 'yes' });
   let withdrawals = 0;
   withdraw = async () => { withdrawals++; };
   for (const grants of [[], [appointment], [{ ...manage, region: 'BR-RJ' }]]) {
@@ -633,6 +664,36 @@ test('deletion checks fresh regional Manage and reloads policy and permissions a
   assert.equal(withdrawals, 0);
   assert.equal((await owner.query('SELECT FROM active_entries WHERE revision=1')).rowCount, 1);
   assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+});
+
+test('only the deleting session consumes completion on a GET for the same managed Collection', async () => {
+  const other = await signIn();
+  const manager = await signIn();
+  const another = collection.slice(0, -1) + '2';
+  await owner.query(`UPDATE partner_sessions SET recent_auth_time=now();
+    INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
+    SELECT c.id,p.id,4,p.id,'manual' FROM collections c, principals p WHERE public_level=1`);
+  const path = entry + '/delete';
+  const response = await post(path, manager, {
+    ...revisionForm(await readPage(path, manager)), action: 'delete', confirm: 'yes',
+  });
+  assert.equal(response.status, 303);
+  const notice = response.headers.getSetCookie().find(value => value.startsWith('__Host-signpuddle-deleted=')).split(';')[0];
+  const read = (url, session, method = 'GET') => fetch(origin + url, {
+    method, headers: headers(session + '; ' + notice),
+  });
+  await owner.query('UPDATE collection_grants SET level=3');
+  const demoted = await read(collection, manager);
+  await owner.query('UPDATE collection_grants SET level=4');
+  for (const denied of [demoted, await read(collection, other), await read(another, manager),
+    await read(collection, manager, 'HEAD')]) {
+    assert.equal(denied.status, 200);
+    assert.doesNotMatch(await denied.text(), /Entry deleted/);
+    assert.doesNotMatch(denied.headers.get('set-cookie') ?? '', /signpuddle-deleted/);
+  }
+  const completed = await read(collection, manager);
+  assert.match(await completed.text(), /Entry deleted/);
+  assert.match(completed.headers.get('set-cookie'), /signpuddle-deleted=;/);
 });
 
 test('deleted work disappears from word and symbol search, Saved, Mine and My drafts', async t => {

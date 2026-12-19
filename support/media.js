@@ -12,5 +12,6 @@ export function sample(format) {
 export function revisionForm(html) {
   const form = html.split('<form ').map(part => part.split('</form>')[0]).find(part => part.includes('name="revision"'));
   const value = field => new RegExp('name="' + field + '" value="([^"]*)"').exec(form)?.[1];
-  return { csrf: value('csrf'), revision: value('revision') };
+  const review = value('review');
+  return { csrf: value('csrf'), revision: value('revision'), ...(review && { review }) };
 }

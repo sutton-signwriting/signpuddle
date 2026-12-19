@@ -431,9 +431,10 @@ test('a local writer can resume a private draft after logout and confirm deletio
   const challenge = await post(returnTo, cookie, { csrf, action: 'confirm' });
   assert.match(await challenge.text(), /name="password"/);
   assert.equal((await post('/auth/step-up', cookie, { csrf, password, returnTo })).headers.get('location'), returnTo);
-  assert.equal((await get(returnTo, cookie)).status, 200);
+  const review = await get(returnTo, cookie);
+  assert.equal(review.status, 200);
   assert.match(await (await get(entry, cookie)).text(), /Local draft/);
-  const removed = await post(returnTo, cookie, { csrf, action: 'delete', confirm: 'yes', revision: '1' });
+  const removed = await post(returnTo, cookie, { ...revisionForm(await review.text()), action: 'delete', confirm: 'yes' });
   assert.equal(removed.headers.get('location'), collection);
   assert.equal((await get(entry, cookie)).status, 404);
 });

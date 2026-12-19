@@ -6,7 +6,7 @@ import type { Pool, PoolClient } from 'pg';
 import { entries, mappings } from './export-data.js';
 import { verify, write, type FileInfo } from './export-file.js';
 import { expirePrivateExports, removeAbandonedExports } from './export-cleanup.js';
-import { exportPaths, exportTarget, generationDirectory, inventory, liveDirectory } from './export-paths.js';
+import { exportPaths, exportTarget, generationDirectory, inventory, liveDirectory, withdrawnDirectory } from './export-paths.js';
 import { isUuid } from './collections.js';
 import { checkStorage, DiskMedia, type MediaStorage } from './media-storage.js';
 import { transaction } from './transaction.js';
@@ -146,7 +146,7 @@ async function complete(dir: string, cid: string, manifest: Manifest, collection
   }
 }
 
-async function savedGeneration(db: PoolClient, store: MediaStorage, cid: string, expected?: string, staged?: string) {
+async function savedGeneration(db: PoolClient, store: MediaStorage, cid: string, expected?: string) {
   const { rows: [saved] } = await db.query(`SELECT x.generation, x.manifest, c.kind, c.content_revision,
       EXISTS(SELECT FROM public_alphabet WHERE collection_id=c.id) AS alphabet
     FROM collections c JOIN exports x ON x.collection_id=c.id AND x.actor_id IS NULL
@@ -154,8 +154,13 @@ async function savedGeneration(db: PoolClient, store: MediaStorage, cid: string,
   if (!saved?.generation || (expected && saved.generation !== expected)) return;
   const revision = saved.manifest?.revision;
   const current = revision === saved.content_revision ? saved : undefined;
-  if (revision <= saved.content_revision &&
-      await complete(staged ?? store.exportDirectory(cid, saved.generation), cid, saved.manifest, current)) return saved.generation;
+  if (!Number.isInteger(revision) || revision > saved.content_revision) return;
+  if (await complete(store.exportDirectory(cid, saved.generation), cid, saved.manifest, current)) return saved.generation;
+  const held = store.withdrawnExport(cid, saved.generation);
+  if (await complete(held.directory, cid, saved.manifest, current)) {
+    await held.restore();
+    return saved.generation;
+  }
 }
 
 async function removePublication(store: MediaStorage, cid: string) {
@@ -164,15 +169,41 @@ async function removePublication(store: MediaStorage, cid: string) {
 }
 
 export type WithdrawnExport = {
-  stageForDeletion(): Promise<void>;
-  discardStage(): Promise<void>;
   restore(db: PoolClient): Promise<void>;
   retire(): Promise<void>;
 };
 
+// Pin PostgreSQL's choice before the session recheck. A failed worker commit
+// can leave the live pointer missing or pointing at an uncommitted switch.
+export async function prepareExportDeletion(db: PoolClient, store: MediaStorage, cid: string) {
+  const { rows: [row] } = await db.query<{ generation: string | null }>(
+    'SELECT generation FROM exports WHERE collection_id=$1 AND actor_id IS NULL FOR UPDATE', [cid]);
+  const generation = row?.generation;
+  const held = generation && store.withdrawnExport(cid, generation);
+  return {
+    async withdraw() {
+      await clearGeneration(db, cid);
+      await store.unlinkExportPointer(cid);
+      if (held) await held.stage();
+      await store.removeExportGenerations(cid);
+    },
+    async restore(client: PoolClient) {
+      if (!generation || await store.exportPointer(cid) !== undefined) return;
+      if (await savedGeneration(client, store, cid, generation)) {
+        await store.linkExport(cid, exportTarget(cid, generation));
+      }
+    },
+    async retire() { if (held) await held.discard(); },
+  };
+}
+
+function clearGeneration(db: PoolClient, cid: string) {
+  return db.query('UPDATE exports SET generation=NULL, manifest=NULL WHERE collection_id=$1 AND actor_id IS NULL', [cid]);
+}
+
 // Withdrawal and rollback restoration run under the Collection and storage locks.
 export async function withdrawExports(db: PoolClient, store: MediaStorage, cid: string, reversible = false): Promise<WithdrawnExport | undefined> {
-  await db.query('UPDATE exports SET generation=NULL, manifest=NULL WHERE collection_id=$1 AND actor_id IS NULL', [cid]);
+  await clearGeneration(db, cid);
   if (!reversible) {
     await removePublication(store, cid);
     return;
@@ -182,20 +213,10 @@ export async function withdrawExports(db: PoolClient, store: MediaStorage, cid: 
   const generation = target.split('/').at(-1)!;
   if (!isUuid(generation) || target !== exportTarget(cid, generation)) throw Error('Invalid export pointer');
   await store.unlinkExportPointer(cid);
-  let stage: Awaited<ReturnType<MediaStorage['stageExport']>> | undefined;
   return {
-    async stageForDeletion() {
-      stage = await store.stageExport(cid, generation);
-      await store.removeExportGenerations(cid);
-    },
-    async discardStage() { await stage?.discard(); },
     async restore(client) {
       // Creating the link exclusively cannot replace an intervening publication.
-      if (await store.exportPointer(cid) !== undefined) return;
-      if (await savedGeneration(client, store, cid, generation, stage?.directory)) {
-        await stage?.restore();
-        await store.linkExport(cid, target);
-      }
+      if (await savedGeneration(client, store, cid, generation)) await store.linkExport(cid, target);
     },
     retire: () => store.removeExportGenerations(cid, generation),
   };
@@ -228,7 +249,8 @@ export async function reconcileExports(pool: Pool, root: string) {
   await checkStorage(pool, store);
   const live = liveDirectory(root);
   const generations = generationDirectory(root);
-  const ids = new Set([...await inventory(live), ...await inventory(generations)].filter(isUuid));
+  const withdrawn = withdrawnDirectory(root);
+  const ids = new Set([...await inventory(live), ...await inventory(generations), ...await inventory(withdrawn)].filter(isUuid));
   const { rows } = await pool.query('SELECT id FROM public_collections');
   for (const item of rows) ids.add(item.id);
   for (const name of ids) {
@@ -240,8 +262,10 @@ export async function reconcileExports(pool: Pool, root: string) {
         FROM collections WHERE id=$1 FOR UPDATE`, [cid]);
       await store.exclusive(cid, async () => {
         await checkStorage(db, store);
-        if (name !== cid || !item?.visible) return removePublication(store, name);
-        const generation = await savedGeneration(db, store, cid);
+        const eligible = name === cid && item?.visible;
+        const generation = eligible && await savedGeneration(db, store, cid);
+        await rm(join(withdrawn, name), { recursive: true, force: true });
+        if (!eligible) return removePublication(store, name);
         if (generation) {
           const paths = exportPaths(root, cid);
           await mkdir(live, { recursive: true });

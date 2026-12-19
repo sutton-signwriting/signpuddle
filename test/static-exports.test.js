@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,9 +15,10 @@ import { administration } from '../dist/admin.js';
 import { writing } from '../dist/writer.js';
 import { withdrawal } from '../dist/media-publication.js';
 import { mediaRoutes } from '../dist/media.js';
-import { checkStorage, DiskMedia } from '../dist/media-storage.js';
+import { checkStorage, DiskMedia, publicPath } from '../dist/media-storage.js';
 import { SessionEnded } from '../dist/session-store.js';
 import { grantWebAccess, httpsFixture } from '../support/login.js';
+import { revisionForm } from '../support/media.js';
 import { startDatabase } from '../support/service.js';
 
 const cid = '00000000-0000-4000-8000-000000000001';
@@ -438,12 +439,12 @@ async function attachment(t) {
   const app = express();
   const origin = await (await httpsFixture(t))('127.0.0.1', app);
   const sessions = {
-    use: async () => ({ ...actor, recent: true }),
+    use: async () => ({ ...actor, sessionId: 'test-session', recent: true }),
     csrfToken: () => 'csrf',
     async write(who, check, change) {
       try {
         return await transaction(db, async client => {
-          const result = await change(client, { grants: [] }, async () => sessions.recheck?.());
+          const result = await change(client, { grants: [], authorizationRevision: 1 }, async () => sessions.recheck?.());
           if (check === 'privileged') await sessions.afterChange?.(client);
           return result;
         });
@@ -471,7 +472,11 @@ async function attachment(t) {
       sessions.afterRollback = intervene;
       assert.equal((await remove()).status, 401);
     },
-    deleteEntry: () => post(entry + '/delete', { action: 'delete' }),
+    async deleteEntry() {
+      const review = await fetch(origin + '/en/collections/' + cid + entry + '/delete');
+      assert.equal(review.status, 200);
+      return post(entry + '/delete', { ...revisionForm(await review.text()), action: 'delete' });
+    },
     archive: () => post('/admin', { action: 'archive' }),
     restrict: () => post('/admin', { action: 'policy', country: 'BR', public_level: '0', registered_level: '0' }),
   };
@@ -496,6 +501,80 @@ test('Entry deletion rechecks the session after waiting for storage and before w
   assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
 });
 
+test('Entry deletion waits for the public export row before checking session expiry', async t => {
+  const { store, sessions, saved, deleteEntry } = await attachment(t);
+  const blocker = await owner.connect();
+  const unlinked = t.mock.method(store, 'unlinkExportPointer');
+  const withdrawn = t.mock.method(store, 'withdraw');
+  let pending;
+  try {
+    await blocker.query('BEGIN');
+    await blocker.query('SELECT FROM exports WHERE collection_id=$1 FOR UPDATE', [cid]);
+    pending = deleteEntry();
+    for (let i = 0; ; i++) {
+      const waiting = await blocker.query('SELECT FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))');
+      if (waiting.rowCount) break;
+      assert.ok(i < 200, 'Expected the export lock to block deletion');
+      await delay(10);
+    }
+    sessions.recheck = () => { throw new SessionEnded(); };
+    sessions.afterChange = sessions.recheck;
+  } finally {
+    await blocker.query('ROLLBACK');
+    blocker.release();
+  }
+  assert.equal((await pending).status, 401);
+  assert.equal(unlinked.mock.callCount(), 0);
+  assert.equal(withdrawn.mock.callCount(), 0);
+  await assertLive(saved);
+  assert.deepEqual(await publication(), saved);
+  assert.equal((await owner.query('SELECT FROM active_entries')).rowCount, 1);
+});
+
+test('a failed attachment restore does not discard the committed download', async t => {
+  const { store, sessions, saved, deleteEntry } = await attachment(t);
+  sessions.afterChange = () => { throw new SessionEnded(); };
+  await owner.query(`INSERT INTO media(entry_id,object_key,mime,size,sha256,filename,position,uploader)
+    SELECT entry_id,gen_random_uuid(),mime,size,sha256,'second.png',2,uploader FROM media`);
+  const { rows: [extra] } = await owner.query('SELECT object_key FROM media WHERE position=2');
+  await writeFile(join(root, 'objects', cid, extra.object_key), 'png');
+  let restored;
+  const publish = t.mock.method(store, 'publish', async (id, file) => {
+    if (publish.mock.callCount() === 0) throw Error('media unavailable');
+    await DiskMedia.prototype.publish.call(store, id, file);
+    restored = publicPath(id, file);
+  });
+  assert.equal((await deleteEntry()).status, 401);
+  assert.equal(publish.mock.callCount(), 2);
+  assert.equal(await readFile(join(root, 'public', restored), 'utf8'), 'png');
+  await assertLive(saved);
+  assert.deepEqual(await publication(), saved);
+});
+
+test('reconciliation can restore the selected export after rollback loses the storage lock', async t => {
+  const { store, sessions, saved, deleteEntry } = await attachment(t);
+  sessions.afterChange = () => { throw new SessionEnded(); };
+  sessions.afterRollback = () => t.mock.method(store, 'exclusive', async () => { throw Error('busy'); });
+  assert.equal((await deleteEntry()).status, 401);
+  await assertWithdrawn();
+  await reconcileExports(db, root);
+  await assertLive(saved);
+  assert.deepEqual(await publication(), saved);
+});
+
+for (const state of ['missing', 'superseded']) {
+  test('deletion rollback keeps the committed generation when the pointer is ' + state, async t => {
+    const { sessions, saved, deleteEntry } = await attachment(t);
+    await rm(live);
+    if (state === 'superseded') await symlink('../generations/' + cid + '/' + randomUUID(), live);
+    sessions.afterChange = () => { throw new SessionEnded(); };
+    assert.equal((await deleteEntry()).status, 401);
+    await assertLive(saved);
+    assert.deepEqual(await publication(), saved);
+    assert.equal((await owner.query('SELECT FROM active_entries')).rowCount, 1);
+  });
+}
+
 test('an expired deletion restores a download without attachments and never replaces a successor', async t => {
   const { sessions, saved, deleteEntry } = await attachment(t);
   await owner.query('DELETE FROM media');
@@ -515,7 +594,9 @@ test('an expired deletion restores a download without attachments and never repl
   assert.notEqual(successor.generation, saved.generation);
   await assertLive(successor);
   assert.deepEqual(await readdir(join(root, 'exports/generations', cid)), [successor.generation]);
-  assert.deepEqual(await readdir(join(root, 'export-stage')), []);
+  await reconcileExports(db, root);
+  await assertLive(successor);
+  await assert.rejects(lstat(join(root, 'export-withdrawn', cid)), { code: 'ENOENT' });
 });
 
 test('removal without a live pointer leaves retained generations for reconciliation', async t => {

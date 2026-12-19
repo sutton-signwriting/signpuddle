@@ -9,6 +9,7 @@
 <form method="post" action="{{ path }}" class="discard">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   {% if recent %}
+  <input type="hidden" name="review" value="{{ review }}">
   <input type="hidden" name="revision" value="{{ payload.revision }}">
   <label><input type="checkbox" name="confirm" value="yes" required> {{ t.confirmDelete }}</label>
   <button name="action" value="delete">{{ t.deleteEntry }}</button>

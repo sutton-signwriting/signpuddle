@@ -102,7 +102,7 @@ export function preflightCollection<T>(sessions: SessionStore, actor: Actor, tar
       requireSiteGrant(item, authority, role);
     }
     await lockEntry?.();
-    return { item, prepared: await prepare(db, target) };
+    return { item, authorizationRevision: authority.authorizationRevision, prepared: await prepare(db, target) };
   });
 }
 

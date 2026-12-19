@@ -167,11 +167,11 @@ function checkVersion(form: Record<string, string>, draft?: Draft, entry?: { rev
       form.base !== String(entry?.revision ?? '')) throw new AdminError(409);
 }
 
-export function checkComparison(form: Record<string, string>, draft?: Draft, entry?: { revision: number }) {
+export function checkComparison(form: Record<string, string>, draft?: Draft, entry?: Publication & { revision: number }) {
   checkVersion(form, draft, entry);
   if (!entry || !draft || draft.base_revision === entry.revision ||
       form.draftBase !== String(draft.base_revision)) throw new AdminError(409);
-  return { draft, base: entry.revision };
+  return { draft, entry };
 }
 
 type Publication = Fields & { term_context: TaggedTerm[] };
@@ -211,9 +211,8 @@ export function selectVersion(sessions: SessionStore, actor: Actor, target: Targ
     async prepare({ db }) {
       const { draft, entry } = await prepareTarget(db, target);
       if (form.action === 'reconcile') {
-        if (!entry) throw new AdminError(409);
         const compared = checkComparison(form, draft, entry);
-        return { selected: reconcile(form, compared.draft, entry), base: compared.base };
+        return { selected: reconcile(form, compared.draft, compared.entry), base: compared.entry.revision };
       }
       checkVersion(form, draft, entry);
       if (form.action === 'discard' && !form.recovery) {

@@ -2,6 +2,7 @@ import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export const liveDirectory = (root: string) => join(root, 'exports/live');
+export const withdrawnDirectory = (root: string) => join(root, 'export-withdrawn');
 export const generationDirectory = (root: string) => join(root, 'exports/generations');
 
 export const exportTarget = (cid: string, generation: string) => '../generations/' + cid + '/' + generation;

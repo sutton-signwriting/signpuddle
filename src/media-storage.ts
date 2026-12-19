@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { exportPaths } from './export-paths.js';
+import { exportPaths, withdrawnDirectory } from './export-paths.js';
 import { once } from 'node:events';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -45,9 +45,9 @@ export interface MediaStorage {
   exportPointer(cid: string): Promise<string | undefined>;
   unlinkExportPointer(cid: string): Promise<void>;
   linkExport(cid: string, target: string): Promise<void>;
-  stageExport(cid: string, generation: string): Promise<{
-    directory: string; restore(): Promise<void>; discard(): Promise<void>;
-  }>;
+  withdrawnExport(cid: string, generation: string): {
+    directory: string; stage(): Promise<void>; restore(): Promise<void>; discard(): Promise<void>;
+  };
   removeExportGenerations(cid: string, generation?: string): Promise<void>;
   withdraw(cid: string, file?: Projection): Promise<void>;
   inventory(): Promise<string[]>;
@@ -236,27 +236,27 @@ export class DiskMedia implements MediaStorage {
     await symlink(target, exportPaths(this.root, uuid(cid)).pointer);
   }
 
-  // Keep the selected generation outside nginx until the database outcome
-  // is known. The normal export-stage cleanup covers an interrupted deletion.
-  async stageExport(cid: string, generation: string) {
+  // A deterministic private path lets reconciliation find the committed
+  // generation even if the process dies between withdrawal and rollback.
+  withdrawnExport(cid: string, generation: string) {
     const paths = exportPaths(this.root, uuid(cid));
     const source = paths.directory(uuid(generation));
-    const stage = join(this.root, 'export-stage', randomUUID());
-    const directory = join(stage, generation);
-    await mkdir(stage, { recursive: true, mode: 0o700 });
-    const discard = () => rm(stage, { recursive: true, force: true });
-    try {
-      await rename(source, directory);
-    } catch (error) {
-      await discard();
-      throw error;
-    }
+    const parent = join(withdrawnDirectory(this.root), cid);
+    const directory = join(parent, generation);
     return {
-      directory, discard,
+      directory,
+      async stage() {
+        await mkdir(parent, { recursive: true, mode: 0o700 });
+        try { await rename(source, directory); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      },
       async restore() {
         await mkdir(paths.generations, { recursive: true });
         await rename(directory, source);
       },
+      discard: () => rm(directory, { recursive: true, force: true }),
     };
   }
 

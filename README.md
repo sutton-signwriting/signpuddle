@@ -559,7 +559,10 @@ on the web service, worker and offline importer. Create `exports/` in that
 root on the same filesystem as the staging directory. Mount only this
 export projection read-only for nginx. The standalone example uses
 `/var/lib/signpuddle/exports`. On Nexus use the rendered instance alias.
-Keep `export-stage/` and `export-private/` outside all nginx mounts.
+Keep `export-stage/`, `export-private/` and `export-withdrawn/` outside all nginx mounts.
+Entry deletion moves the committed generation into `export-withdrawn/` on the
+same filesystem until commit. Reconciliation can recover it after an interrupted
+rollback if PostgreSQL still selects it for a public Collection.
 Include [exports.conf](deploy/nginx/exports.conf) in the server block.
 Use the service account and umask 0022 for publication. Disable proxy
 and edge caching, purge any previous copies, exclude download requests

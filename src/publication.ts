@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { Actor, SessionStore } from './session-store.js';
 import { entryWithdrawal, type EntryStorage } from './media-publication.js';
@@ -95,16 +96,37 @@ export async function saveEntry(db: PoolClient, { cid, eid, owner }: Target,
   return result;
 }
 
-export function deleteEntry(sessions: SessionStore, actor: Actor, target: Target, previous: CollectionPolicySnapshot,
-  revision: string, storage: EntryStorage) {
+// A revision number alone can be copied to another Entry or edited after
+// a conflict. Bind this review to the same sign-in and Collection policy.
+function deletionMarker(actor: Actor, authorizationRevision: number, item: CollectionPolicySnapshot,
+  eid: string, revision: number) {
+  return createHmac('sha256', actor.sessionId).update(JSON.stringify([
+    'entry-delete', actor.id, authorizationRevision, item.id, item.policy_revision, item.public_level, eid.toLowerCase(), revision,
+  ])).digest('base64url');
+}
+
+export async function reviewDeletion(sessions: SessionStore, actor: Actor, target: Target) {
   if (!target.eid) throw new AdminError(404);
-  const files = entryWithdrawal(storage, previous.id, target.eid);
+  const { item, prepared: entry, authorizationRevision } =
+    await preflightCollection(sessions, actor, target, 'manage', lockPublishedEntry);
+  return { item, entry, review: deletionMarker(actor, authorizationRevision, item, target.eid, entry.revision) };
+}
+
+export function deleteEntry(sessions: SessionStore, actor: Actor, target: Target, previous: CollectionPolicySnapshot,
+  form: { revision: string; review: string }, storage: EntryStorage) {
+  const { eid } = target;
+  if (!eid) throw new AdminError(404);
+  const files = entryWithdrawal(storage, previous.id, eid);
   return writeCollection(sessions, actor, {
     target, previous, role: 'manage',
     withLock: previous.public_level ? files.withLock : undefined,
-    async prepare({ db }) {
+    async prepare({ db, item, authority }) {
       const entry = await lockPublishedEntry(db, target);
-      if (String(entry.revision) !== revision) throw new AdminError(409);
+      if (String(entry.revision) !== form.revision ||
+          form.review !== deletionMarker(actor, authority.authorizationRevision, item, eid, entry.revision)) {
+        throw new AdminError(409);
+      }
+      if (item.public_level) await files.prepare(db);
     },
     async commit({ db, item }) {
       if (item.public_level) await files.withdraw(db);
@@ -114,5 +136,5 @@ export function deleteEntry(sessions: SessionStore, actor: Actor, target: Target
       await recordRevision(db, deleted, ['deleted']);
       await recordChange(db, target, deleted, 'entry-delete');
     },
-  }).catch(files.rollback).finally(files.cleanup);
+  }).then(files.committed, files.rollback);
 }

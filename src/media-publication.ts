@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type { Withdraw } from './administration.js';
 import { checkStorage, type MediaStorage, type Projection } from './media-storage.js';
-import { withdrawExports, type WithdrawnExport } from './static-exports.js';
+import { prepareExportDeletion, withdrawExports, type WithdrawnExport } from './static-exports.js';
 
 export { checkStorage };
 
@@ -38,33 +38,42 @@ export function withdrawal(store: MediaStorage | undefined, additional: Withdraw
   };
 }
 
+// Each failed projection can be retried independently by reconciliation.
+function recoveryFailed() {
+  failures.unavailable++;
+}
+
 export type EntryStorage = { pool: Pool; store?: MediaStorage; additional: Withdraw };
 
 export function entryWithdrawal({ pool, store, additional }: EntryStorage, cid: string, eid: string) {
-  let withdrawn: Publication | undefined;
-  const failed = () => { failures.unavailable++; };
+  let download: Awaited<ReturnType<typeof prepareExportDeletion>> | undefined;
+  let started = false;
   return {
+    async prepare(db: PoolClient) {
+      if (store) download = await prepareExportDeletion(db, store, cid);
+      else await requireNoPublication(db, cid, eid);
+    },
     withLock<T>(work: () => Promise<T>) {
       return store ? store.exclusive(cid, work) : work();
     },
     async withdraw(db: PoolClient) {
-      if (!store) await requireNoPublication(db, cid, eid);
-      else {
+      if (store) {
+        if (!download) throw Error('Missing export lock');
         await checkStorage(db, store);
         const files = await attachments(db, cid, eid);
-        withdrawn = { eid, restoreExport: await withdrawExports(db, store, cid, true) };
-        if (withdrawn.restoreExport) await withdrawn.restoreExport.stageForDeletion();
-        else await store.removeExportGenerations(cid);
+        started = true;
+        await download.withdraw();
         for (const file of files) await store.withdraw(cid, file);
       }
       await additional(cid, db, eid);
     },
     async rollback(error: unknown): Promise<never> {
-      if (store && withdrawn) await publishMedia(pool, store, cid, withdrawn).catch(failed);
+      // If recovery itself fails, leave the private generation for reconciliation.
+      if (started && store) await publishMedia(pool, store, cid, { eid, restoreExport: download }).catch(recoveryFailed);
       throw error;
     },
-    async cleanup() {
-      await withdrawn?.restoreExport?.discardStage().catch(failed);
+    async committed() {
+      await download?.retire().catch(recoveryFailed);
     },
   };
 }
@@ -90,6 +99,8 @@ export async function publishMedia(pool: Pool, store: MediaStorage, cid: string,
     // Query again inside it before using the locked policy.
     await store.exclusive(cid, async () => {
       await checkStorage(db, store);
+      // Restore an Entry's download independently of any damaged attachment.
+      if (item?.visible && job.eid && job.restoreExport) await job.restoreExport.restore(db).catch(recoveryFailed);
       const files = await attachments(db, cid, job.eid, job);
       if (!item?.visible) await store.withdraw(cid);
       if (reconcile) await store.prune(cid, files, !!item?.visible);
@@ -113,10 +124,12 @@ export async function publishMedia(pool: Pool, store: MediaStorage, cid: string,
           await db.query("UPDATE media SET state='ready', updated_at=clock_timestamp() WHERE id=$1", [file.id]);
           continue;
         }
-        if (item?.visible) await store.publish(cid, file);
+        if (item?.visible) {
+          if (job.eid) await store.publish(cid, file).catch(recoveryFailed);
+          else await store.publish(cid, file);
+        }
       }
-      // Entries without attachments may still have a public download.
-      if (item?.visible && job.restoreExport && (files.length || job.eid)) {
+      if (item?.visible && job.restoreExport && !job.eid && files.length) {
         await job.restoreExport.restore(db);
       }
     });

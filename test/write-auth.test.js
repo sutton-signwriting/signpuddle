@@ -14,7 +14,7 @@ import { approveImport } from '../dist/import-approval.js';
 import { runImport } from '../dist/import-worker.js';
 import { mediaRoutes } from '../dist/media.js';
 import { DiskMedia, publicPath } from '../dist/media-storage.js';
-import { deleteEntry, publish } from '../dist/publication.js';
+import { deleteEntry, publish, reviewDeletion } from '../dist/publication.js';
 import { ConfirmationRequired, SessionEnded, SessionStore } from '../dist/session-store.js';
 import { writeCollection } from '../dist/write-auth.js';
 import { httpsFixture } from '../support/login.js';
@@ -557,21 +557,29 @@ test('a newer Entry or expired confirmation prevents deletion and withdrawal', a
     assert.equal(entry, eid);
     sessions.events.push('withdraw');
   };
-  const remove = revision => deleteEntry(sessions, actor, { ...target, eid }, item, revision, { pool: db, additional: withdraw });
+  const reviewed = async () => {
+    sessions.check = 'ordinary';
+    const { review, entry } = await reviewDeletion(sessions, actor, { ...target, eid });
+    sessions.check = 'privileged';
+    return { revision: String(entry.revision), review };
+  };
+  const remove = fields => deleteEntry(sessions, actor, { ...target, eid }, item, fields, { pool: db, additional: withdraw });
+  const first = await reviewed();
   sessions.authority.grants = [regional];
-  await assert.rejects(remove('1'), { status: 403 });
+  await assert.rejects(remove(first), { status: 403 });
   sessions.authority.grants = [{ ...regional, role: 'manage' }];
-  await assert.rejects(whileLocked('entries', () => remove('1'), 'UPDATE entries SET revision=2'), { status: 409 });
+  await assert.rejects(whileLocked('entries', () => remove(first), 'UPDATE entries SET revision=2'), { status: 409 });
   assert.deepEqual(sessions.events, []);
+  const current = await reviewed();
   sessions.expired = new ConfirmationRequired();
-  await assert.rejects(remove('2'), ConfirmationRequired);
+  await assert.rejects(remove(current), ConfirmationRequired);
   assert.deepEqual(sessions.events, ['recheck']);
   assert.deepEqual((await db.query('SELECT id, revision FROM entries WHERE deleted_at IS NULL')).rows, [{ id: eid, revision: 2 }]);
   assert.equal((await db.query('SELECT FROM audit_events')).rowCount, 0);
   assert.equal((await db.query('SELECT FROM activity_events')).rowCount, 0);
   assert.equal((await loadPolicy(db, cid, actor.id)).content_revision, 1);
   sessions.expired = undefined;
-  await remove('2');
+  await remove(current);
   assert.deepEqual(sessions.events, ['recheck', 'recheck', 'withdraw']);
   assert.equal((await db.query('SELECT FROM public_entries')).rowCount, 0);
   assert.deepEqual((await db.query('SELECT action, revision FROM audit_events')).rows,
@@ -580,7 +588,11 @@ test('a newer Entry or expired confirmation prevents deletion and withdrawal', a
 
 test('an Entry removed during authorization stays missing even without the required Site Grant', async () => {
   const { eid, item } = await restrictedEntry();
-  const remove = () => deleteEntry(sessions, actor, { ...target, eid }, item, '1', { pool: db, additional: async () => sessions.events.push('withdraw') });
+  sessions.check = 'ordinary';
+  const { review } = await reviewDeletion(sessions, actor, { ...target, eid });
+  sessions.check = 'privileged';
+  const remove = () => deleteEntry(sessions, actor, { ...target, eid }, item, { revision: '1', review },
+    { pool: db, additional: async () => sessions.events.push('withdraw') });
   await assert.rejects(whileLocked('collections', remove, 'UPDATE entries SET deleted_at=now()'), { status: 404 });
   assert.deepEqual(sessions.events, []);
 });

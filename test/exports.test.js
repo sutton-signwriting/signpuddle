@@ -23,8 +23,9 @@ const get = (path, options = {}) => fetch(origin + path, { headers: { cookie }, 
 async function post(path, fields) {
   const html = await (await get(path)).text();
   const value = field => new RegExp('name="' + field + '" value="([^"]*)"').exec(html)?.[1];
+  const review = value('review');
   return get(path, { method: 'POST', redirect: 'manual', headers: { cookie, origin },
-    body: new URLSearchParams({ csrf: value('csrf'), revision: value('revision'), ...fields }) });
+    body: new URLSearchParams({ csrf: value('csrf'), revision: value('revision'), ...(review && { review }), ...fields }) });
 }
 
 const policy = public_level => post(collection + '/admin', {

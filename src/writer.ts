@@ -10,13 +10,13 @@ import { AdminError } from './administration.js';
 import { markDeleted, markReassigned, showReassigned, type Challenge } from './auth.js';
 import { languages, locales, timestampFor, uiContext } from './catalogs/v1/index.js';
 import { entryTopic, isUuid, topicLimit } from './collections.js';
-import { preflightCollection, writeCollection } from './write-auth.js';
+import { writeCollection } from './write-auth.js';
 import { displayTerms } from './entries.js';
-import { InvalidField, deleteEntry, entryTerms, publish, validateEntry } from './publication.js';
+import { InvalidField, deleteEntry, entryTerms, publish, reviewDeletion, validateEntry } from './publication.js';
 import { render } from './render.js';
 import {
   type Binding, type Fields, checkComparison, compareDraft, deposit, editorFields, fields, issueForm, limits, publishedFields,
-  listDrafts, lockPublishedEntry, prepareTarget, recoveries, selectVersion, saveDraft, writerRole,
+  listDrafts, prepareTarget, recoveries, selectVersion, saveDraft, writerRole,
 } from './drafts.js';
 import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type SessionStore } from './session-store.js';
 
@@ -199,16 +199,16 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         }));
       }
       if (deleting) {
-        const { item, prepared: entry } = await preflightCollection(sessions, actor, target, 'manage', lockPublishedEntry);
+        const { item, entry, review } = await reviewDeletion(sessions, actor, target);
         if (!post) {
           return res.send(templates.render('delete.njk', {
-            ...context, path, csrf, cancel, switches, item, recent: actor.recent,
+            ...context, path, csrf, cancel, switches, item, review, recent: actor.recent,
             payload: entry, meaning: displayTerms(entry.terms, locale), images: await previewImages(entry),
           }));
         }
         if (!actor.recent) throw new ConfirmationRequired();
         if (req.body.action === 'confirm') return res.redirect(303, path);
-        await deleteEntry(sessions, actor, target, item, req.body.revision, storage);
+        await deleteEntry(sessions, actor, target, item, req.body, storage);
         markDeleted(res, actor.sessionId, cid);
         return res.redirect(303, collection);
       }
