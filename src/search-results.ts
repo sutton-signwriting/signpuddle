@@ -23,7 +23,7 @@ type Result = {
 export async function searchResults(client: PoolClient, query: SearchQuery,
   search: SearchOptions, page: number, actor?: string) {
   const { frequency } = search;
-  const selection = actor && search.entryList ? search.selection : undefined;
+  const selection = search.entryList ? search.selection : undefined;
   if (frequency.level) return frequencyPage(client, query, frequency, page, actor, selection);
   const { sql, values, languages } = query;
   const { rows: [result] } = await client.query<Result>(sql + `

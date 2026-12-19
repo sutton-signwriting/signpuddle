@@ -40,10 +40,8 @@ export function signedInDestination(target: Destination, fallback: Locale) {
   const path = destinationPath(target, fallback);
   const [base, query] = path.split('?');
   const options = new URLSearchParams(query);
-  if (options.get('list') !== 'saved') return anchored(path, target.entry?.hit);
-  // A frequency report may point back to a different visit-only selection.
-  options.delete('returnSelected');
-  options.delete('returnHit');
+  if (options.get('list') === 'saved') options.set('list', 'visit');
+  if (options.get('list') !== 'visit') return anchored(path, target.entry?.hit);
   const results = base + '?' + options;
   const selected = options.get('selected');
   if (!selected) return anchored(results, target.entry?.hit);
@@ -88,7 +86,7 @@ function browseKeys(cid?: string, eid?: string) {
 function collectionFilters(params: Record<string, unknown>) {
   const topic = entryTopic(params.topic);
   const sort = sorts.find(option => option === params.sort) ?? 'featured';
-  const list: ReadingOptions['list'] = params.list === 'saved' || params.list === 'mine' ? params.list : undefined;
+  const list: ReadingOptions['list'] = params.list === 'saved' || params.list === 'visit' || params.list === 'mine' ? params.list : undefined;
   const invalid = (params.list !== undefined && !list) || (params.topic !== undefined && topic === undefined) ||
     (params.sort !== undefined && sort !== params.sort);
   return { topic: topic || undefined, sort, list, invalid };
@@ -139,7 +137,7 @@ type ReadingOptions = {
   spoken?: string;
   topic?: string;
   sort?: Sort;
-  list?: 'saved' | 'mine';
+  list?: 'saved' | 'visit' | 'mine';
   entry?: string;
   layout: typeof layouts[number];
   hit?: string;
@@ -246,7 +244,7 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
   const state = frequencyQuery(params, search.submitted);
   const reading = readingOptions(params);
   const { topic, sort, list, invalid: invalidFilters } = collectionFilters(params);
-  const unsupportedFilters = search.type === 'word' && !search.submitted &&
+  const unsupportedFilters = search.type === 'word' && !search.submitted && !list &&
     (!!reading.spoken || params.topic !== undefined || params.sort !== undefined);
   const hit = matchAnchor(params.hit);
   const origin = readingOptions({ selected: params.returnSelected });
@@ -292,7 +290,7 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
     remove: index ? select(focus.part, focus.path[index - 1].key) : clear,
   })) ?? [];
   const frequency = {
-    ...state, select, crumbs,
+    ...state, select, crumbs, returnSelected,
     back: link(returnPage, { entry: returnSelected, hit: returnHit })
       + (!invalid && returnSelected ? '#' + (returnHit ?? 'card') + '-' + returnSelected : ''),
     group: link(1, { view: 'group' }), base: link(1, { view: 'base' }), symbol: link(1, { view: 'symbol' }),
@@ -340,6 +338,8 @@ export function toolLink(root: string, tool: typeof tools[number], entry?: unkno
 export function missingPageQuery(path: string, tool?: ReturnType<typeof toolPage>) {
   const query = new URLSearchParams(tool?.missingEntryQuery || destination(path)?.path.split('?')[1]);
   query.delete('selected');
+  query.delete('returnSelected');
+  query.delete('returnHit');
   if (!query.has('from')) query.delete('hit');
   return /[<>]/.test(query.get('q') ?? '') ? new URLSearchParams() : query;
 }
@@ -355,25 +355,31 @@ export function splitContext(cid: string, eid: string, params: Record<string, un
   if (results.invalid || ('ignored' in results && results.ignored.some(key => key in options))) return;
   const hit = 'hit' in results ? results.hit : undefined;
   const back = results.path();
-  return { back, hit, path: splitPath(browsePage({ cid, eid }).path(), back, hit) };
+  const returnSelected = 'frequency' in results ? results.frequency.returnSelected : undefined;
+  return { back, hit, returnSelected, list: results.list, topic: results.topic, path: splitPath(browsePage({ cid, eid }).path(), back, hit) };
 }
 
 // Removing a Saved Entry also invalidates its selection and any matching position.
-export function afterRemoval(path: string, eid: string) {
+function afterRemoval(path: string, eid: string, scope: 'visit' | 'account') {
   const [base, query] = path.split('?');
   const params = new URLSearchParams(query);
-  if (params.has('from') || params.get('list') !== 'saved') return;
+  const list = params.get('list');
+  if (list !== 'saved' && !(scope === 'visit' && list === 'visit')) return;
+  const from = params.get('from');
+  params.delete('from');
+  if (from) params.delete('hit');
   for (const [selection, hit] of [['selected', 'hit'], ['returnSelected', 'returnHit']]) {
     if (params.get(selection) === eid) {
       params.delete(selection);
       params.delete(hit);
     }
   }
-  return base + '?' + params;
+  const results = from ? base.split('/entries/')[0] + (from === 'search' ? '/search' : '') : base;
+  return results + '?' + params;
 }
 
 export function bookmarkDestination(path: string, eid: string, remove: boolean, preview: boolean, scope: 'visit' | 'account') {
-  const removed = remove && afterRemoval(path, eid);
+  const removed = remove && afterRemoval(path, eid, scope);
   if (removed) return removed + '#' + scope + '-removed';
   return path + (preview ? '#preview' : '#bookmark-' + eid);
 }

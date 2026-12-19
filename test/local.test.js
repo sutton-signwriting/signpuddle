@@ -795,10 +795,13 @@ test('a local reader returns to the selected Saved Entry without moving visit bo
   await page.getByLabel('Username').fill('VisitReader');
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Sign in' }).click();
-  assert.equal(page.url(), root + '/entries/' + entry.id + '?from=browse&list=saved');
+  assert.equal(page.url(), root + '/entries/' + entry.id + '?from=browse&list=visit');
   assert.equal(await page.getByRole('link', { name: 'Share Entry' }).getAttribute('href'),
     '/en/collections/' + entry.collection_id + '/entries/' + entry.id);
   await page.locator('[rel=up]').click();
+  assert.equal(await page.locator('.lists [aria-current]').innerText(), 'Saved for this visit');
+  assert.equal(await page.locator('.cards li').count(), 1);
+  await page.getByRole('link', { name: 'Saved', exact: true }).click();
   assert.match(await page.getByRole('status').innerText(), /No saved Entries/);
   await page.goto(root);
   await page.getByRole('button', { name: 'Save to account' }).click();

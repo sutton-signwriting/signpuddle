@@ -6,14 +6,17 @@
 {% endmacro %}
   <nav class="lists" aria-label="{{ t.entries }}">
     <a href="{{ allLink }}"{% if not list %} aria-current="page"{% endif %}>{{ t.all }}</a>
-    <a href="{{ savedLink }}"{% if list == "saved" %} aria-current="page"{% endif %}>{{ t.savedEntries }}</a>
+    <a href="{{ savedLink }}"{% if list == "saved" or (list == "visit" and not signedIn) %} aria-current="page"{% endif %}>{{ t.savedEntries }}</a>
+    {% if list == "visit" and signedIn %}<a href="{{ visitLink }}" aria-current="page">{{ t.visitSaved }}</a>{% endif %}
     {% if signedIn %}<a href="{{ mineLink }}"{% if list == "mine" %} aria-current="page"{% endif %}>{{ t.mine }}</a>{% endif %}
   </nav>
   <div class="card-heading">
   <h2>{{ t.entries }} ({{ entryCount }})</h2>
   {% if languages.length or unavailableLanguage %}
   <form class="filters" method="get" action="{{ filterAction }}">
-    {{ searchCriteria() }}
+    {% for key, value in termFields %}
+    <input type="hidden" name="{{ key }}" value="{{ value }}">
+    {% endfor %}
     <label>{{ t.spoken }}
       <select name="spoken">
         {% if not preferred %}<option disabled selected>{{ t.all }}</option>{% endif %}
@@ -23,16 +26,10 @@
         {% endfor %}
       </select>
     </label>
-    {% if layout != 'cards' %}<input type="hidden" name="layout" value="{{ layout }}">{% endif %}
-    {% if topic %}<input type="hidden" name="topic" value="{{ topic }}">{% endif %}
-    {% if sort != 'featured' %}<input type="hidden" name="sort" value="{{ sort }}">{% endif %}
-    {% if not search.submitted %}
-    {% if selection %}<input type="hidden" name="selected" value="{{ selection }}">{% endif %}
-    {% if page > 1 %}<input type="hidden" name="page" value="{{ page }}">{% endif %}
-    {% endif %}
     <button>{{ t.showTerms }}</button>
   </form>
   {% endif %}
+  {% if topics %}
   <form class="filters" method="get" action="{{ filterAction }}">
     {{ searchCriteria() }}
     {% if spoken %}<input type="hidden" name="spoken" value="{{ spoken }}">{% endif %}
@@ -55,4 +52,5 @@
     <button>{{ t.filter }}</button>
     {% if clearTopic %}<a href="{{ clearTopic }}">{{ t.clearTopic }}</a>{% endif %}
   </form>
+  {% endif %}
   </div>

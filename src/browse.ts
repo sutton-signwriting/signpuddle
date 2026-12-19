@@ -12,13 +12,13 @@ import { searchWords } from './word-search.js';
 import { levels } from './policy.js';
 import {
   tools, toolPage, toolLink, signText, browseLanguage, browsePage, supportedLocale, localized, switchLocale,
-  layouts, afterRemoval, splitContext, splitPath, missingPageQuery, signInLink, searchPage, searchForm, newEntryForm, pageContext,
+  layouts, splitContext, splitPath, missingPageQuery, signInLink, searchPage, searchForm, newEntryForm, pageContext,
 } from './browse-paths.js';
 import { prepareReader, showDeleted, showReassigned, type Challenge } from './auth.js';
 import { AuthorizationRequired, SessionEnded, type SessionStore } from './session-store.js';
 import { render, renderDisplay, renderEntryImage } from './render.js';
 import { displayTerms, entryWriting, findEntry, notation, preview } from './entries.js';
-import { fields, termLanguage, sorts, collectionInfo, findCollection, listCollections } from './collections.js';
+import { personalSelections, isUuid, fields, termLanguage, sorts, collectionInfo, findCollection, listCollections } from './collections.js';
 import { Router, urlencoded, type RequestHandler } from 'express';
 import type { Pool } from 'pg';
 import nunjucks from 'nunjucks';
@@ -110,7 +110,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     }
     const transfer = res.locals.search && req.method === 'POST'
       ? preview({ field: 'sign', encoding: 'FSW', value: req.body?.value }) : null;
-    const search = res.locals.search && cid ? searchPage(cid, transfer ? { type: 'sign' } : req.query, locale) : null;
+    let search = res.locals.search && cid ? searchPage(cid, transfer ? { type: 'sign' } : req.query, locale) : null;
     if (transfer && search) {
       search.q = transfer.value;
       if (transfer.invalid) search.invalid = true;
@@ -118,7 +118,8 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     const root = localized(locale, browse.root);
     function modeLink(type: 'word' | 'sign' | 'symbol' | 'query') {
       const { layout, spoken, topic, sort, list } = browse;
-      const params = type === 'word' ? { list } : { type, layout, spoken, topic, sort, list };
+      const params = { type: type === 'word' ? undefined : type, layout, spoken, topic, sort, list };
+      if (type === 'word' && !list) return searchForm(root);
       return searchPage(cid!, params, locale).path();
     }
     function searchError(message: string) {
@@ -128,7 +129,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       }));
     }
     const { switch: languageSwitch, ...options } = req.query;
-    const split = cid && eid && options.from !== undefined ? splitContext(cid, eid, options) : undefined;
+    let split = cid && eid && options.from !== undefined ? splitContext(cid, eid, options) : undefined;
     if (search?.invalid || invalid || (eid && req.query.from !== undefined && !split)) {
       const hints = { word: t.invalidWord, symbol: t.invalidSymbol, query: t.invalidQuery, sign: t.invalidSearch };
       const message = !search ? t.invalid : search.frequency.invalid ? t.invalidFrequency : hints[search.type];
@@ -144,6 +145,46 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     if (req.params.tool && !pageTool) return next();
     const translating = pageTool?.tool.kind === 'translation';
     const entryUrl = (id: string, collection = cid) => collection && context.links.entry(collection, id);
+    const list = pageTool ? undefined : split?.list ?? browse.list;
+    const actor = principal?.id ? principal : undefined;
+    // A visit continues to use the public view, including after authentication.
+    const reader = list === 'visit' ? undefined : actor?.id;
+    const hiddenSelection = () => res.status(404).send(templates.render('error.njk', { ...context, message: t.noEntry }));
+    let visit, entryList;
+    try {
+      visit = cid && !pageTool && (!actor || list === 'visit') ? await readVisit(db, res) : undefined;
+      if (list === 'mine' && actor) entryList = { owner: actor.id };
+      else if (list === 'saved' && actor) entryList = { principal: actor.id };
+      else if (list && list !== 'mine') entryList = { entries: visit?.entries ?? [] };
+
+      const previous = split?.returnSelected ?? search?.frequency.returnSelected;
+      const selected = split ? eid : browse.selection;
+      if (cid && list && (previous || selected)) {
+        const ids = [selected, previous].filter((id): id is string => !!id);
+        const current = entryList && isUuid(cid) &&
+          await personalSelections(db, cid, reader, entryList, split?.topic ?? browse.topic, ids);
+        if (!current || (selected && !current.has(selected.toLowerCase()))) {
+          return hiddenSelection();
+        }
+        if (previous && !current.has(previous)) {
+          delete options.returnSelected;
+          delete options.returnHit;
+          if (eid) split = splitContext(cid, eid, options);
+          else search = searchPage(cid, options, locale);
+        }
+      }
+    } catch {
+      return unavailable(context);
+    }
+    // A scan or waiting for another request may outlive the session or its Collection Grant.
+    async function stillReadable() {
+      if (!list || !cid) return true;
+      if (actor) {
+        const current = await sessions?.use(req, 'poll');
+        if (current?.id !== actor.id || current.sessionId !== actor.sessionId) return false;
+      }
+      return !!await collectionInfo(db, cid, reader);
+    }
     const destination = search?.path() ?? pageTool?.path ?? localized(locale, split?.path ?? browse.path());
     const switchTo = cid && locales.find(tag => tag === languageSwitch);
     if (!prefix || switchTo) {
@@ -154,6 +195,9 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     const offerSignIn = sessions && !principal?.id;
     const signInFor = (path: string) => offerSignIn ? signInLink(path) : null;
     const signIn = signInFor(destination);
+    if (list === 'mine' && !actor) {
+      return res.status(422).send(templates.render('error.njk', { ...context, signIn, message: t.mineLogin }));
+    }
     const switches = (path = destination) => locales.map(tag => ({
       tag, name: languages[tag],
       href: switchLocale({ locale, path }, tag) + (split?.hit ? '#' + split.hit : ''),
@@ -168,10 +212,14 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         return search ? searchPage(cid!, options, locale).path()
           : localized(locale, browsePage({ cid, params: options }).path());
       }
+      const termPath = search && !list ? filterLink(undefined, browse.topic) : destination;
+      const termFields = new URLSearchParams(termPath.split('?')[1]);
+      termFields.delete('spoken');
       return {
-        ...params, preferred, topic: browse.topic, sorts, clearTopic: browse.topic && filterLink(browse.list),
+        ...params, termFields: Object.fromEntries(termFields), preferred, topic: browse.topic, sorts, clearTopic: browse.topic && filterLink(browse.list),
         list: browse.list, allLink: filterLink(undefined, browse.topic),
-        savedLink: filterLink('saved', browse.topic), mineLink: filterLink('mine', browse.topic),
+        savedLink: filterLink(actor ? 'saved' : 'visit', browse.topic), mineLink: filterLink('mine', browse.topic),
+        visitLink: filterLink('visit', browse.topic),
         unavailableLanguage: preferred && !tags.has(preferred) ? names.of(preferred) : null,
         languages: Array.from(tags, tag => ({ tag, label: names.of(tag) })),
       };
@@ -273,24 +321,16 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         }));
         return;
       }
-      const visit = cid && !principal?.id ? await readVisit(db, res) : undefined;
-      const actor = principal?.id ? principal : undefined;
-      let entryList;
-      if (browse.list === 'mine') {
-        if (!actor) return res.status(422).send(templates.render('error.njk', { ...context, signIn, message: t.mineLogin }));
-        entryList = { owner: actor.id };
-      } else if (browse.list === 'saved') {
-        entryList = actor ? { principal: actor.id } : { entries: visit?.entries ?? [] };
-      }
       const forms = (path: string, rows: { id: string }[]) =>
         actor ? accountForms(db, req, actor, path, rows, !eid && browse.list === 'saved') : visit?.forms(path);
       if (cid && search) {
         const query = { ...search, entryList };
         const result = query.type === 'word'
-          ? await searchWords(db, cid, query, page, locale, principal?.id)
-          : await searchSigns(db, cid, query, page, locale, principal?.id);
+          ? await searchWords(db, cid, query, page, locale, reader)
+          : await searchSigns(db, cid, query, page, locale, reader);
         if (!result) return missing();
         if (result.selected_page && result.selected_page !== page) {
+          if (!await stillReadable()) return hiddenSelection();
           return res.redirect(search.path(result.selected_page, browse.selection));
         }
         const selected = result.items?.find(row => row.id === browse.selection);
@@ -300,7 +340,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         const filters = resultFilters(result);
         // Alphabetical order depends on the effective term language, even when it came from the UI.
         const links = search.sort !== 'featured' && !search.spoken
-          ? searchPage(cid, { ...req.query, spoken: filters.preferred ?? locale }, locale) : search;
+          ? searchPage(cid, { ...options, spoken: filters.preferred ?? locale }, locale) : search;
         const preferred = filters.preferred;
         const languageName = preferred && new Intl.DisplayNames(locale, { type: 'language' }).of(preferred);
         const cards = result.items?.map(row => {
@@ -311,9 +351,10 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
           const matches = terms.filter(item => item.term !== translation);
           return { ...row, terms: [{ term: translation, tag: preferred }, ...matches] };
         });
+        bookmark = cards?.length ? await forms(links.path(), cards) : undefined;
+        if (!await stillReadable()) return hiddenSelection();
         res.send(templates.render('search.njk', {
-          ...reading(cards ?? [], links), cards, ...filters,
-          bookmark: cards?.length ? await forms(links.path(), cards) : undefined,
+          ...reading(cards ?? [], links), cards, ...filters, bookmark,
           ...context, modeLink, search: links, result, root, entryUrl, signIn: signInFor(links.path()), switches: switches(links.path()),
           firstPage: links.path(1),
           previous: page > 1 && result.total ? links.path(page - 1) : null,
@@ -322,32 +363,37 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         return;
       }
       if (cid && eid) {
-        const entry = await findEntry(db, cid, eid, principal?.id);
+        const entry = await findEntry(db, cid, eid, reader);
         if (!entry) return missing(t.noEntry);
         const bookmark = await forms(destination, [entry]);
         const loginFocus = registration?.isNexus && prepareReader(res, destination, !!offerSignIn);
-        const unselected = split && !bookmark?.saved.has(entry.id) && afterRemoval(split.back, entry.id);
         const { drafts, result: previewResult } = notation(entry, req.method === 'POST' ? req.body ?? {} : undefined);
-        res.status(previewResult?.invalid ? 422 : 200).send(await entryPage(entry, previewResult, {
+        const html = await entryPage(entry, previewResult, {
           csrf: sessions?.csrfToken(req), media: media && await attachments(db, cid, eid, principal?.id),
           ...displayTerms(entry.terms, locale), ...context, timestamp: timestampFor(locale), drafts, cid, levels, signIn, root, entryUrl, bookmark, loginFocus,
           signInToSave: registration?.isNexus && offerSignIn && signInLink(destination, 'save'),
           mediaNotice: media && principal?.id && req.method === 'GET' && mediaNotice(res, principal.sessionId, eid, entry.revision),
           reassigned: principal?.id && entry.level >= levels.manage && showReassigned(res, principal.sessionId, eid),
           destination: entryUrl(eid), switches: switches(),
-          back: unselected ? localized(locale, unselected) : split && localized(locale, split.back) + '#' + (split.hit ?? 'card') + '-' + entry.id, hit: split?.hit,
-        }));
+          back: split && localized(locale, split.back) + '#' + (split.hit ?? 'card') + '-' + entry.id, hit: split?.hit,
+        });
+        if (!await stillReadable()) return hiddenSelection();
+        res.status(previewResult?.invalid ? 422 : 200).send(html);
         return;
       }
-      result = cid ? await findCollection(db, cid, { ...browse, entryList }, locale, principal?.id) : await listCollections(db, filters, page, principal?.id);
+      result = cid ? await findCollection(db, cid, { ...browse, entryList }, locale, reader) : await listCollections(db, filters, page, principal?.id);
       if (cid && !result.items.length) return missing();
       if (browse.selection && !('total' in result)) {
         const current = result.items[0].selected_page;
         if (!current) return missing(t.noEntry);
-        if (current !== page) return res.redirect(localized(locale, browse.path(current, browse.selection)));
+        if (current !== page) {
+          if (!await stillReadable()) return hiddenSelection();
+          return res.redirect(localized(locale, browse.path(current, browse.selection)));
+        }
       }
       if (!('total' in result) && result.items[0].entries.length) bookmark = await forms(destination, result.items[0].entries);
       collectionDownloads = cid && await downloads(result.items[0]?.id);
+      if (!await stillReadable()) return hiddenSelection();
     } catch (error) {
       if (translating && error instanceof AdminError) {
         if (error.status === 404) return missing();

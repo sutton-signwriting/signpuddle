@@ -348,7 +348,7 @@ test('Saved preserves a localized search hit through Split without becoming an a
   for (const prefix of ['', '/pt-BR']) {
     const target = navigation.destination(prefix + path);
     assert.equal(navigation.switchLocale(target, 'ar'), '/ar' + path);
-    assert.equal(navigation.signedInDestination(target, 'en'), (prefix || '/en') + split + '#signtext-2');
+    assert.equal(navigation.signedInDestination(target, 'en'), (prefix || '/en') + split.replace('list=saved', 'list=visit') + '#signtext-2');
   }
   assert.equal(navigation.destination(split).path, split);
   for (const invalid of ['/?list=saved', collection + '?list=saved&list=saved', entry + '?list=saved',
@@ -357,13 +357,13 @@ test('Saved preserves a localized search hit through Split without becoming an a
   }
 });
 
-test('signing in directly from a Saved report or Split keeps the focus without a visit-only return selection', () => {
+test('signing in from a Saved report or Split keeps both positions in the visit', () => {
   const report = 'type=symbol&q=100&list=saved&frequency=base&returnPage=2';
   const previous = '&returnSelected=' + eid + '&returnHit=sign-1';
   const focus = '&focus=spatial.S100';
   for (const prefix of ['/en' + search + '?', '/en' + entry + '?from=search&']) {
     const target = navigation.destination(prefix + report + previous + focus);
-    assert.equal(navigation.signedInDestination(target, 'pt'), prefix + report + focus);
+    assert.equal(navigation.signedInDestination(target, 'pt'), prefix + report.replace('list=saved', 'list=visit') + previous + focus);
     assert.equal(navigation.resolveDestination(target, 'pt'), prefix + report + previous + focus);
   }
 });

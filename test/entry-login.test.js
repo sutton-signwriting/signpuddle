@@ -260,15 +260,28 @@ test('success and cancellation restore the local reading anchor only after check
   assert.ok(sessionCookie(success));
 });
 
-test('a Saved Split hit keeps its anchor but drops a visit-only selection from both Back links', async () => {
+test('a Saved Split hit keeps its visit anchor and drops an unavailable selection from both Back links', async () => {
   const origin = await partner();
   const other = '10000000-0000-4000-8000-000000000099';
   const query = '?from=search&type=symbol&q=100&list=saved&frequency=base&returnPage=1';
   const focus = '&focus=spatial.S100&hit=sign-1';
-  const flow = await attempt(entry + query + '&returnSelected=' + other + '&returnHit=sign-1' + focus, '', origin);
+  const visit = await fetch(origin + entry);
+  const cookie = visit.headers.getSetCookie().find(c => c.startsWith('__Host-signpuddle-visit=')).split(';')[0];
+  const action = entry + '/bookmark';
+  const form = (await visit.text()).split('action="' + action + '"')[1].split('</form>')[0];
+  const values = Object.fromEntries(Array.from(form.matchAll(/name="(\w+)" value="([^"]*)"/g),
+    ([, key, value]) => [key, value.replaceAll('&amp;', '&')]));
+  assert.equal((await submitSave({ origin, cookie, action, values })).status, 303);
+  const page = await fetch(origin + entry + query + '&returnSelected=' + other + '&returnHit=sign-1' + focus, {
+    headers: { cookie },
+  });
+  const html = await page.text();
+  assert.ok(!html.includes(other));
+  const link = html.match(/href="(\/auth\/sign-in[^"]+)"/)[1];
+  const flow = await attempt(new URL(link, site).searchParams.get('returnTo'), cookie, origin);
   const result = await flow.finish();
-  assert.equal(location(result), entry + query + focus + '#sign-1');
-  const headers = { cookie: sessionCookie(result).split(';')[0] };
+  assert.equal(location(result), entry + query.replace('list=saved', 'list=visit') + focus + '#sign-1');
+  const headers = { cookie: cookie + '; ' + sessionCookie(result).split(';')[0] };
   const detail = await fetch(origin + location(result), { headers });
   const back = (await detail.text()).match(/rel="up" href="([^"]+)"/)[1].replaceAll('&amp;', '&');
   const report = await fetch(origin + back, { headers });
@@ -1070,7 +1083,7 @@ test('window sign-in rejects missing, substituted and ambiguous browser markers 
   assert.equal(provider.pushes.length, pushes);
 });
 
-test('the reader rebuilds a Saved frequency destination for the returning account', async t => {
+test('the returning reader keeps visit frequency and drops a stale selection before opening Login', async t => {
   const browser = await interactiveReader(t);
   const page = await browser.newPage({ ignoreHTTPSErrors: true });
   page.setDefaultTimeout(5000);
@@ -1079,18 +1092,24 @@ test('the reader rebuilds a Saved frequency destination for the returning accoun
   const focus = '&focus=spatial.S100&hit=sign-1';
   const read = await browser.newPage({ ignoreHTTPSErrors: true });
   read.setDefaultTimeout(5000);
+  for (const visitor of [page, read]) {
+    await visitor.goto(site + entry);
+    await visitor.getByRole('button', { name: 'حفظ لهذه الزيارة' }).click();
+    await visitor.getByRole('button', { name: 'إزالة من هذه الزيارة' }).waitFor();
+  }
+  const returned = report.replace('list=saved', 'list=visit');
   await read.goto(report + selection + '&focus=spatial.S100');
   await read.getByRole('link', { name: 'تسجيل الدخول', exact: true }).focus();
   await read.evaluate(() => scrollTo(0, 80));
   const reading = await openLogin(read, true, () => read.keyboard.press('Enter'));
   await reading.getByRole('button', { name: 'Continue' }).click();
-  await returnFromLogin(read, reading, 'Allow', report + '&focus=spatial.S100');
+  await returnFromLogin(read, reading, 'Allow', returned + '&focus=spatial.S100');
   assert.equal(await read.locator(':focus').innerText(), 'جلستي');
   await read.waitForFunction(() => scrollY === 80);
   await page.goto(report + selection + focus);
   const login = await openLogin(page, true, () => page.getByRole('link', { name: 'تسجيل الدخول', exact: true }).click());
   await login.getByRole('button', { name: 'Continue' }).click();
-  await returnFromLogin(page, login, 'Allow', report + focus + '#sign-1');
+  await returnFromLogin(page, login, 'Allow', returned + focus + '#sign-1');
   assert.equal(await page.locator(':focus').getAttribute('id'), 'sign-1');
   assert.doesNotMatch(await page.locator('a[rel=up]').getAttribute('href'), /returnSelected|returnHit/);
 });

@@ -238,6 +238,7 @@ export default {
   invalid: 'Invalid filters',
   noCollections: 'No Collections match these filters.',
   mine: 'Mine', noMine: 'None of your Entries match here.', mineLogin: 'Sign in to see your Entries.',
+  visitSaved: 'Saved for this visit',
   savedEntries: 'Saved', noSaved: 'No saved Entries match here.',
   continueInLogin: 'Continue in Login', loginWaiting: 'Login opened in a separate window. You can also continue in this tab.',
   returnEntry: 'Return to Entry', keepReading: 'Keep reading', useThisTab: 'Use this tab',

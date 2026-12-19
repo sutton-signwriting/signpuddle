@@ -152,8 +152,13 @@ test('canceling sign-in returns once to Split and keeps the browser bookmarks se
   assert.equal((await get('/auth/session', both)).status, 200);
   const signedIn = await get(success.headers.get('location'), both);
   assert.equal(signedIn.status, 200);
-  assert.match(await signedIn.text(), /Flower/);
-  assert.doesNotMatch(await (await get(path, both)).text(), /Remove from this visit|Save for this visit/);
+  const detail = await signedIn.text();
+  assert.match(detail, /Flower/);
+  const back = detail.match(/rel="up" href="([^"]+)"/)[1].replaceAll('&amp;', '&');
+  assert.match(await (await get(back, both)).text(), /Flower/);
+  assert.match(detail, /Save to account/);
+  assert.doesNotMatch(detail, /Remove from this visit|Save for this visit/);
+  assert.equal((await get(path, both)).status, 404);
   assert.doesNotMatch(await (await get(saved, both)).text(), /Flower/);
   const remove = await bookmark(entry, cookie);
   assert.equal((await submit({ ...remove, cookie: both })).status, 403);
@@ -265,7 +270,7 @@ test('keyboard and touch keep Saved private through localized search, Split, Bac
         assert.ok(await button(remove).evaluate(el => el === document.activeElement));
         assert.equal(page.url().split('#')[0], path);
         await page.getByRole('link', { name: list, exact: true }).tap();
-        const url = path.replace('&layout', '&list=saved&layout');
+        const url = path.replace('&layout', '&list=visit&layout');
         await page.waitForURL(url);
         assert.equal(page.url(), url);
         await fits();
@@ -278,13 +283,10 @@ test('keyboard and touch keep Saved private through localized search, Split, Bac
         assert.equal(page.url(), url);
         await page.getByRole('link', { name: /Flower/ }).click();
         await button(remove).press('Enter');
-        await button(save).waitFor();
-        await fits();
-        await page.locator('[rel=up]').click();
-        assert.equal(page.url().split('#')[0], url);
-        const status = page.getByRole('status');
-        assert.ok((await status.innerText()).includes(empty));
-        assert.ok(await status.evaluate(el => el === document.activeElement));
+        await page.waitForURL(url + '#visit-removed');
+        const status = page.getByRole('status').filter({ hasText: empty });
+        assert.ok(await status.isVisible());
+        assert.equal(await page.locator(':focus').getAttribute('id'), 'visit-removed');
         await fits();
       }
       await page.goto(root);
@@ -412,6 +414,30 @@ test('signing in at a second Saved frequency hit leaves both Back links usable',
   assert.equal(page.url().split('?')[0], origin + second);
   await page.locator('[rel=up]').click();
   await page.getByRole('link', { name: 'Back to search results' }).click();
-  assert.equal(page.url(), origin + base);
+  const visit = base.replace('list=saved', 'list=visit');
+  assert.equal(page.url(), origin + visit + '&selected=' + first.split('/').pop() + '&hit=sign-1#sign-1-' + first.split('/').pop());
+  assert.equal(await page.locator('.lists [aria-current]').innerText(), 'Saved for this visit');
+  assert.equal(await page.getByRole('listitem').count(), 2);
+  await page.getByRole('link', { name: 'Saved', exact: true }).click();
   assert.match(await page.getByRole('status').innerText(), /No saved Entries/);
+});
+
+test('a bookmarked search hit follows its current page when another tab removes an earlier Entry', async t => {
+  const paths = await roses(t, owner, collection, 13);
+  let cookie;
+  for (const path of paths) {
+    const add = await bookmark(path, cookie, path);
+    cookie = add.cookie;
+    assert.equal((await submit(add)).status, 303);
+  }
+  const last = paths.at(-1).split('/').pop();
+  const base = collection + '/search?type=query&q=QS100uu&sort=asc&list=visit&selected=' + last;
+  const report = '&layout=reader&hit=sign-1&frequency=base&returnPage=2&focus=spatial.S100';
+  const path = base + '&page=2' + report;
+  assert.match(await (await get(path, cookie)).text(), /Rose 013/);
+  assert.equal((await submit(await bookmark(paths[0], cookie, paths[0]))).status, 303);
+  const moved = await get(path, cookie);
+  assert.equal(moved.url, origin + base + report);
+  assert.equal(moved.status, 200);
+  assert.ok((await moved.text()).includes('id="sign-1-' + last + '"'));
 });

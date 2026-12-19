@@ -17,7 +17,8 @@ export async function checkSavedRoses(t, owner, collection, { save, removeForm, 
   const items = await roses(t, owner, collection, 15);
   for (const path of items.slice(1, 14)) assert.equal((await save(path)).status, 303);
   const options = 'spoken=en&topic=Garden&sort=asc&list=saved&page=2&layout=columns';
-  for (const prefix of ['?', '/search?q=Rose&mode=prefix&', '/search?type=symbol&q=100&']) {
+  for (const prefix of ['?', '/search?q=Rose&mode=prefix&', '/search?type=symbol&q=100&',
+    '/search?type=sign&q=M520x520S10000490x490&mode=exact&', '/search?type=query&q=QS100uu&']) {
     const path = collection + prefix + options;
     const page = await removeForm(path, items[13]);
     assert.match(page.html, /Entries \(13\)/);

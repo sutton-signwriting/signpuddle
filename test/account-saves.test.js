@@ -122,7 +122,7 @@ test('a reader can save from Split and return to the current Saved search page w
   const query = 'type=symbol&q=100&list=saved';
   const report = '&frequency=base&returnPage=2&focus=spatial.S100';
   const path = entry + '?from=search&' + query + '&page=2&hit=sign-1' + report;
-  const add = await form(reader, path);
+  const add = await form(reader, path.replace('&list=saved', ''));
   assert.equal((await submit(add)).status, 303);
   const remove = await form(reader, path);
   const back = remove.html.match(/rel="up" href="([^"]+)"/)[1].replaceAll('&amp;', '&');
@@ -181,15 +181,15 @@ test('forged, substituted, pending and logged-out posts leave private lists alon
   assert.equal((await owner.query('SELECT FROM saved_entries')).rowCount, 0);
 });
 
-async function whileBlocked(request, change) {
+async function whileBlocked(request, change, lock = 'SELECT FROM collections WHERE legacy_sgn=42 FOR UPDATE') {
   await owner.query('BEGIN');
   try {
-    await owner.query('SELECT FROM collections WHERE legacy_sgn=42 FOR UPDATE');
-    const response = submit(request);
+    await owner.query(lock);
+    const response = request();
     for (let attempt = 0; ; attempt++) {
       const blocked = await owner.query('SELECT FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))');
       if (blocked.rowCount) break;
-      assert.ok(attempt < 150, 'Expected a request waiting on the Collection');
+      assert.ok(attempt < 150, 'Expected a blocked request');
       await new Promise(resolve => setTimeout(resolve, 10));
     }
     await owner.query(change);
@@ -220,7 +220,7 @@ test('access and session changes while waiting prevent writes and hidden members
     ['UPDATE collections SET archived_at=now() WHERE legacy_sgn=42', 'UPDATE collections SET archived_at=NULL WHERE legacy_sgn=42'],
     ["UPDATE entries SET deleted_at=now() WHERE topic='Garden'", "UPDATE entries SET deleted_at=NULL WHERE topic='Garden'"],
   ]) {
-    const pending = await whileBlocked(remove, hide);
+    const pending = await whileBlocked(() => submit(remove), hide);
     await checkDenied(pending, 404, 1, eid);
     for (const location of [saved, preview, path, collection + '/search?q=Rose&mode=prefix&list=saved']) {
       const page = await get(reader, location);
@@ -236,7 +236,7 @@ test('access and session changes while waiting prevent writes and hidden members
     await owner.query(restore);
     assert.match(await (await get(reader, saved)).text(), /Rose 001/);
   }
-  const closed = await whileBlocked(remove, 'UPDATE partner_session_status SET closing_at=now()');
+  const closed = await whileBlocked(() => submit(remove), 'UPDATE partner_session_status SET closing_at=now()');
   await checkDenied(closed, 403, 1, eid);
   const fresh = await signIn();
   assert.match(await (await get(fresh, saved)).text(), /Rose 001/);
@@ -318,4 +318,196 @@ test('localized account feedback and focus follow keyboard and touch from Reader
       await page.context().close();
     }
   }
+});
+
+test('switching accounts rechecks both selections even when the focused Saved hit overlaps', async t => {
+  const first = await signIn();
+  const second = await signIn(otherOrigin);
+  const [previous, shared] = await roses(t, owner, collection, 2);
+  const old = previous.split('/').pop();
+  const hit = shared.split('/').pop();
+  for (const [reader, path] of [[first, previous], [first, shared], [second, shared]]) {
+    assert.equal((await submit(await form(reader, path, path))).status, 303);
+  }
+  const query = 'type=symbol&q=100&list=saved';
+  const report = '&frequency=base&returnPage=1&returnSelected=' + old + '&returnHit=sign-1&focus=spatial.S100';
+  for (const path of [collection + '/search?' + query + report,
+    shared + '?from=search&' + query + report + '&hit=sign-1']) {
+    const before = await form(first, path, shared);
+    assert.ok(before.html.includes(old));
+    const after = await form(second, path, shared);
+    assert.ok(!after.html.includes(old), 'previous selection survived a switch');
+    assert.doesNotMatch(after.html, /Rose 001|returnHit/);
+    if (path.startsWith(shared)) assert.ok(after.html.includes('rel="bookmark" href="' + shared + '"'));
+    else assert.match(after.html, /Entries \(1\)/);
+  }
+  for (const path of [previous + '?from=search&' + query,
+    collection + '/search?' + query + '&selected=' + old + report]) {
+    const response = await get(second, path);
+    assert.equal(response.status, 404);
+    assert.doesNotMatch(await response.text(), new RegExp(old + '|' + hit + '|Rose'));
+  }
+});
+
+test('switching a personal Inline search to Word preserves the reading choices', async () => {
+  const reader = await signIn();
+  const filters = 'spoken=pt&topic=Garden&sort=desc&list=mine&layout=columns';
+  const html = await (await get(reader, collection + '/search?type=symbol&q=100&' + filters)).text();
+  const word = html.match(/class="modes"[^>]*>\s*<a href="([^"]+)"/)[1].replaceAll('&amp;', '&');
+  assert.equal(word, collection + '/search?' + filters);
+  const page = await get(reader, word);
+  assert.equal(page.status, 200);
+  const form = await page.text();
+  for (const [key, value] of new URLSearchParams(filters)) {
+    assert.ok(form.includes('name="' + key + '" value="' + value + '"'));
+  }
+});
+
+async function personalRoses(t) {
+  const first = await signIn();
+  const second = await signIn(otherOrigin);
+  const paths = await roses(t, owner, collection, 30);
+  const ids = paths.map(path => path.split('/').pop());
+  // The two accounts save opposite ends, overlapping at Rose 014 and 015.
+  for (const [reader, path] of [[first, paths[0]], [second, paths[29]]]) {
+    assert.equal((await submit(await form(reader, path, path))).status, 303);
+  }
+  const { rows } = await owner.query(`SELECT principal_id FROM saved_entries WHERE entry_id=ANY($1)
+    ORDER BY array_position($1, entry_id)`, [ids]);
+  const [left, right] = rows.map(row => row.principal_id);
+  await owner.query(`INSERT INTO saved_entries SELECT $1::uuid, unnest($3::uuid[])
+    UNION ALL SELECT $2::uuid, unnest($4::uuid[])`, [left, right, ids.slice(1, 15), ids.slice(13, 29)]);
+  await owner.query(`UPDATE entries e SET owner_id=CASE WHEN n%2=1 THEN $2::uuid ELSE $3::uuid END,
+    topic=CASE WHEN n=3 OR n=30 THEN 'Elsewhere' ELSE 'Garden' END,
+    signtext='M520x520S15a10490x490 M520x520S10000490x490'
+    FROM unnest($1::uuid[]) WITH ORDINALITY AS r(id,n) WHERE e.id=r.id`, [ids, left, right]);
+  await owner.query(`INSERT INTO terms(entry_id,ordinal,term,language)
+    SELECT id,2,'Rosa ' || lpad(n::text,3,'0'),'pt' FROM unnest($1::uuid[]) WITH ORDINALITY AS r(id,n)`, [ids]);
+  return { first, second, left, right, paths, ids };
+}
+
+test('personal frequency keeps both pages and positions through term and interface changes in every layout', async t => {
+  const { first, ids } = await personalRoses(t);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  let address = 110;
+  for (const javaScriptEnabled of [false, true]) {
+    for (const [locale, next, list, label] of [
+      ['en', 'pt-BR', 'mine', 'Mine'], ['pt-BR', 'ar', 'saved', 'Salvas'], ['ar', 'en', 'mine', 'مداخلي'],
+    ]) {
+      const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true, hasTouch: true,
+        extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.' + address++ } });
+      page.setDefaultTimeout(4000);
+      const [name, value] = first.cookie.split('=');
+      await page.context().addCookies([{ name, value, url: origin, secure: true, httpOnly: true }]);
+      const root = origin + collection.replace('/en/', '/' + locale + '/');
+      const previous = list === 'mine' ? ids[26] : ids[13];
+      const start = root + '/search?type=query&q=QS100uu&spoken=en&topic=Garden&sort=asc&list=' + list +
+        '&selected=' + previous + '&page=2&hit=signtext-2';
+      for (const [width, height, layout] of [[390, 844, 'reader'], [768, 1024, 'columns'], [1440, 900, 'cards']]) {
+        await page.setViewportSize({ width, height });
+        assert.equal((await page.goto(start)).status(), 200);
+        assert.equal(await page.locator('.lists [aria-current]').innerText(), label);
+        await page.locator('main > a[href*="frequency=base"]').press('Enter');
+        const choice = page.locator('tbody a[href*="focus=spatial.S100"]');
+        assert.ok((await choice.boundingBox()).height >= 44);
+        await choice.tap();
+        await page.locator('.layouts a').nth(['cards', 'reader', 'columns'].indexOf(layout)).click();
+        const hit = page.locator('li a[href$="#signtext-2"]').first();
+        const anchor = await hit.getAttribute('id');
+        await hit.press('Enter');
+        await page.waitForURL(/#signtext-2$/);
+        assert.equal(await page.locator(':focus').getAttribute('id'), 'signtext-2');
+        const share = await page.locator('[rel=bookmark]').getAttribute('href');
+        assert.equal(origin + share, root + '/entries/' + ids[0]);
+        await page.goBack();
+        if (javaScriptEnabled) await page.waitForFunction(id => document.activeElement.id === id, anchor);
+        await hit.click();
+        await page.locator('[rel=up]').click();
+        assert.equal(await page.locator(':focus').getAttribute('id'), anchor);
+        await page.locator('[name=spoken]').filter({ visible: true }).selectOption('pt');
+        await page.locator('form:has(select[name=spoken]) button').click();
+        const params = new URL(page.url()).searchParams;
+        assert.equal(params.get('focus'), 'spatial.S100');
+        assert.equal(params.get('returnPage'), '2');
+        assert.equal(params.get('returnSelected'), previous);
+        assert.equal(params.get('hit'), 'signtext-2');
+        assert.equal(params.get('list'), list);
+        assert.equal(params.get('layout') ?? 'cards', layout);
+        assert.match(await page.locator('li a.open').first().innerText(), /^Rosa 001/);
+        assert.equal(await page.locator('html').getAttribute('dir'), locale === 'ar' ? 'rtl' : 'ltr');
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await hit.click();
+        await page.locator('[hreflang="' + next + '"]').click();
+        assert.equal(await page.locator(':focus').getAttribute('id'), 'signtext-2');
+        await page.locator('[rel=up]').click();
+        await page.locator('nav.modes a[href*="page=2"]').click();
+        assert.equal(await page.locator(':focus').getAttribute('id'), 'signtext-2-' + previous);
+        assert.equal(new URL(page.url()).searchParams.get('page'), '2');
+      }
+      await page.context().close();
+    }
+  }
+});
+
+test('request scans match disjoint owners and overlapping saves before ranking, frequency and paging', async t => {
+  const { first, second, right, paths, ids } = await personalRoses(t);
+  const cases = [
+    [first, 'mine', [1, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29]],
+    [second, 'mine', [2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28]],
+    [first, 'saved', [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]],
+    [second, 'saved', [14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]],
+  ];
+  const sign = 'M520x520S10000490x490';
+  const filters = '&spoken=pt&topic=Garden&sort=asc&list=';
+  const search = collection + '/search?';
+  for (const [reader, list, expected] of cases) {
+    for (const query of ['q=Rose&mode=prefix', 'q=ose&mode=contains', 'type=symbol&q=100&fill=0&rotation=0',
+      'type=sign&q=' + sign + '&mode=exact', 'type=sign&q=' + sign + '&mode=structural', 'type=query&q=QS100uu']) {
+      const found = [];
+      for (const page of ['', '&page=2']) {
+        const response = await get(reader, search + query + filters + list + page);
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get('cache-control'), 'private, no-store');
+        const html = await response.text();
+        assert.ok(html.includes('Entries (' + expected.length + ')'));
+        found.push(...Array.from(html.matchAll(/<li id="card-([^"]+)"/g), match => match[1]));
+      }
+      assert.deepEqual(found, expected.map(n => ids[n - 1]), query + ' ' + list);
+    }
+    const exact = await get(reader, search + 'q=Rose+014&mode=exact' + filters + list);
+    assert.ok((await exact.text()).includes('Entries (' + Number(expected.includes(14)) + ')'));
+    const report = await get(reader, search + 'type=query&q=QS100uu' + filters + list + '&frequency=base');
+    assert.equal(report.headers.get('cache-control'), 'private, no-store');
+    const text = (await report.text()).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    assert.ok(text.includes('Spatial S100 ' + expected.length * 2 + ' ' + expected.length));
+  }
+  const path = paths[0] + '?from=search&type=query&q=QS100uu&list=mine&hit=signtext-2';
+  const hit = await get(first, path);
+  assert.equal(hit.status, 200);
+  await owner.query('UPDATE entries SET owner_id=$1 WHERE id=$2', [right, ids[0]]);
+  const denied = await get(first, path);
+  assert.equal(denied.status, 404);
+  assert.ok(!(await denied.text()).includes(ids[0]));
+  const moved = await get(second, path);
+  assert.equal(moved.status, 200);
+  assert.ok((await moved.text()).includes('rel="bookmark" href="' + paths[0] + '"'));
+  await owner.query('UPDATE entries SET deleted_at=now() WHERE id=$1', [ids[0]]);
+  for (const [reader, list] of [[second, 'mine'], [first, 'saved']]) {
+    const stale = await get(reader, path.replace('mine', list));
+    assert.equal(stale.status, 404);
+    assert.doesNotMatch(await stale.text(), /Rose 001|Rosa 001/);
+  }
+});
+
+test('a session closed while waiting for the Saved frequency scan cannot disclose its counts', async t => {
+  const [path] = await roses(t, owner, collection, 1);
+  const reader = await signIn();
+  assert.equal((await submit(await form(reader, path, path))).status, 303);
+  const report = collection + '/search?q=Rose&mode=prefix&list=saved&frequency=base&focus=spatial.S100';
+  const response = await whileBlocked(() => get(reader, report),
+    'UPDATE partner_session_status SET closing_at=now()', 'LOCK saved_entries IN ACCESS EXCLUSIVE MODE');
+  assert.equal(response.status, 404);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  assert.doesNotMatch(await response.text(), /Rose|Garden|S100|Jardim/);
 });
