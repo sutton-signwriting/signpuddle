@@ -141,10 +141,16 @@ test('start binds each service to its instance and rejects incomplete staging Ac
   assert.equal(start('production', 'web'), '3200 5432 postgres://signpuddle_web@127.0.0.1:5432/signpuddle /var/lib/svc-signpuddle https://signpuddle.org');
   const credentials = { CF_ACCESS_CLIENT_ID: 'id', CF_ACCESS_CLIENT_SECRET: 'secret' };
   assert.throws(() => start('production', 'claims'), /paired origin/);
-  assert.throws(() => start('staging', 'claims', { SIGNPUDDLE_CLAIMS_PORT: '3201' }), /dedicated port/);
-  assert.equal(start('staging', 'claims'),
+  for (const port of ['3201', '03201', '3281', '0', '65536', 'abc']) {
+    const env = { SIGNPUDDLE_CLAIMS_PORT: port };
+    assert.throws(() => start('staging', 'claims', env), /dedicated port/);
+    assert.throws(() => execFileSync('deploy/nginx/render', ['staging', '--claims'], { env, stdio: 'pipe' }), /dedicated port/);
+  }
+  assert.throws(() => start('staging', 'claims'));
+  assert.throws(() => start('production', 'claims', production));
+  assert.equal(start('staging', 'claims', { ACCOUNT: 'svc-signpuddle-test-claims' }),
     '3211 5432 postgres://signpuddle_test_claims@127.0.0.1:5432/signpuddle_test /var/lib/svc-signpuddle-test https://test.signpuddle.org');
-  assert.equal(start('production', 'claims', { ...production, SIGNPUDDLE_CLAIMS_PORT: '4210' }),
+  assert.equal(start('production', 'claims', { ...production, ACCOUNT: 'svc-signpuddle-claims', SIGNPUDDLE_CLAIMS_PORT: '4210' }),
     '4210 5432 postgres://signpuddle_claims@127.0.0.1:5432/signpuddle /var/lib/svc-signpuddle https://www.signpuddle.org');
   for (const role of ['web', 'worker', 'activity']) {
     assert.equal(start('production', role, { SIGNPUDDLE_ORIGIN: production.SIGNPUDDLE_ORIGIN }),

@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { test } from 'node:test';
-import { release } from '../support/release.js';
+import { release, releaseRoles } from '../support/release.js';
 import { chromium } from 'playwright';
 import express from 'express';
 import { createApp } from '../dist/app.js';
@@ -16,15 +16,23 @@ import { docker } from '../support/service.js';
 
 test('owner migrations and runtime grants can be replayed without granting DDL or access to other queues', async t => {
   const { owner, web, worker, activity, claims, sql, url } = await release(t);
-  for (const role of ['owner', 'web', 'worker', 'activity', 'claims']) {
+  for (const role of releaseRoles) {
+    if (role === 'claims') continue;
     await sql('-c', `CREATE ROLE signpuddle_${role} LOGIN PASSWORD 'synthetic'`);
   }
   await sql('-c', 'CREATE DATABASE signpuddle OWNER signpuddle_owner');
   const production = url('owner').replaceAll('signpuddle_test', 'signpuddle');
   execFileSync(process.execPath, ['dist/migrate.js'], { env: { DATABASE_URL: production } });
-  await sql('-d', 'signpuddle', '-c', 'SET ROLE signpuddle_owner', '-f', '/tmp/deploy/runtime.sql');
+  const grantRuntime = () => sql('-d', 'signpuddle', '-c', 'SET ROLE signpuddle_owner', '-f', '/tmp/deploy/runtime.sql');
+  await grantRuntime();
+  assert.equal(await sql('-d', 'signpuddle', '-Atc', `SELECT to_regrole('signpuddle_claims') IS NULL
+    AND has_table_privilege('signpuddle_web','public_entries','SELECT')`), 't');
+  await sql('-c', "CREATE ROLE signpuddle_claims LOGIN PASSWORD 'synthetic'");
+  await grantRuntime();
+  assert.equal(await sql('-d', 'signpuddle', '-Atc',
+    "SELECT has_table_privilege('signpuddle_claims','claim_bindings','INSERT')"), 't');
   for (const [prefix, other] of [['signpuddle', 'signpuddle_test'], ['signpuddle_test', 'signpuddle']]) {
-    for (const role of ['owner', 'web', 'worker', 'activity', 'claims']) {
+    for (const role of releaseRoles) {
       assert.equal(await sql('-Atc', `SELECT has_database_privilege('${prefix}_${role}', '${other}', 'CONNECT')`), 'f');
     }
   }

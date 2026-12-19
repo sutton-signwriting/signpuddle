@@ -4,7 +4,8 @@ After=network-online.target postgresql.service
 
 [Service]
 Type=simple
-User=svc-signpuddle
+User=svc-signpuddle-claims
+Group=svc-signpuddle
 WorkingDirectory=/srv/signpuddle/current
 EnvironmentFile=/etc/nexus-apps/signpuddle-claims.env
 ExecStart=/usr/bin/env sh deploy/start %i claims

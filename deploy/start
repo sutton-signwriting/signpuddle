@@ -5,7 +5,11 @@ set -eu
 export PORT="$port" SIGNPUDDLE_ORIGIN="https://$host"
 case "$2" in
   verify-registration) exec node deploy/verify-registration.mjs ;;
-  claims) require_claim_pair; export PORT="$claims_port"; command=server role=claims ;;
+  claims)
+    require_claim_pair
+    export PORT="$claims_port"
+    account="${account}-claims" role=claims
+    ;;
   web) command=server role=web ;;
   worker) command=worker role=worker ;;
   activity) command=report-activity role=activity ;;

@@ -750,8 +750,10 @@ receiver, ingress and reconciliation have been rehearsed together.
   parameters, including on error, at PostgreSQL. Exclude bodies, usernames,
   tokens, receipts and secrets from proxy, application and diagnostic logs.
 - For the optional `signpuddle-claims@staging.service` or
-  `signpuddle-claims@production.service`, use a root-owned 0600
-  `claims.env` with the instance prefix described below. Supply that role's
+  `signpuddle-claims@production.service`, create the separate system user
+  `svc-signpuddle-test-claims` or `svc-signpuddle-claims` with no home or
+  login shell. The unit uses the instance group for read-only release
+  access. Keep its database password in a root-owned 0600 `claims.env` with the instance prefix described below. Supply that role's
   `PGPASSWORD`, the registered `OIDC_CLIENT_SECRET` and the paired
   `SIGNPUDDLE_ORIGIN`. Include staging Login Access settings when required.
   The unit runs `deploy/start <instance> claims` on loopback port 3211

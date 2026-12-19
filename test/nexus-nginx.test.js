@@ -5,7 +5,8 @@ import { createClaimReceiver } from '../dist/account-claims.js';
 import { createApp } from '../dist/app.js';
 import { release } from '../support/release.js';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { docker } from '../support/service.js';
@@ -113,6 +114,48 @@ async function request(base, host, path, method = 'GET', headers = {}, body) {
   return { status: response.statusCode, headers: new Headers(response.headers), body: Buffer.concat(chunks).toString() };
 }
 
+async function availablePort() {
+  const reservation = http.createServer().listen(0, '127.0.0.1');
+  await once(reservation, 'listening');
+  const port = reservation.address().port;
+  await reservation[Symbol.asyncDispose]();
+  return port;
+}
+
+test('the claims launcher starts a service-only listener with silent proof rejection', async t => {
+  const { root, url } = await release(t);
+  await writeFile(root + '/id', '#!/bin/sh\necho svc-signpuddle-test-claims', { mode: 0o755 });
+  const port = await availablePort();
+  const child = spawn('deploy/start', ['staging', 'claims'], { env: {
+    PATH: root + ':' + process.env.PATH, PGPORT: new URL(url('claims')).port,
+    PGPASSWORD: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-service-only-client-secret', SIGNPUDDLE_CLAIMS_PORT: String(port),
+  } });
+  const closed = once(child, 'close');
+  t.after(async () => {
+    child.kill();
+    await closed;
+  });
+  let diagnostics = '';
+  child.stderr.on('data', data => { diagnostics += data; });
+  const lines = createInterface({ input: child.stdout });
+  const output = [];
+  lines.on('line', line => output.push(line));
+  const { value: startup } = await lines[Symbol.asyncIterator]().next();
+  assert.equal(startup, 'SignPuddle listening on 127.0.0.1:' + port);
+  const base = 'http://127.0.0.1:' + port;
+  const headers = { 'x-forwarded-proto': 'https', 'content-type': 'application/jwt', cookie: '__Host-signpuddle=synthetic' };
+  for (const [path, method, status] of [['/account-claims', 'POST', 400], ['/auth/sign-in', 'GET', 404]]) {
+    const response = await request(base, 'test.signpuddle.org', path, method, headers, method === 'POST' ? 'invalid-proof' : undefined);
+    assert.equal(response.status, status);
+    assert.equal(response.body, '');
+    for (const header of ['set-cookie', 'location', 'signpuddle-claim-receipt']) assert.equal(response.headers.get(header), null);
+  }
+  child.kill();
+  await closed;
+  assert.deepEqual(output, [startup]);
+  assert.equal(diagnostics.length, 0);
+});
+
 test('paired nginx keeps apex reading links anonymous and isolates the www service', async t => {
   const { web, owner, claims, root } = await release(t);
   const { live } = await pairedServices(t, claims);
@@ -130,10 +173,7 @@ test('paired nginx keeps apex reading links anonymous and isolates the www servi
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
-  const reservation = http.createServer().listen(0, '127.0.0.1');
-  await once(reservation, 'listening');
-  const port = reservation.address().port;
-  await reservation[Symbol.asyncDispose]();
+  const port = await availablePort();
   const conf = root + '/server.conf';
   await writeFile(conf, execFileSync('deploy/nginx/render', ['production', '--claims'], {
     env: { SIGNPUDDLE_ORIGIN: origin, SIGNPUDDLE_PORT: server.address().port,

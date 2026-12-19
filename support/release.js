@@ -3,12 +3,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { Pool } from 'pg';
 import { docker, startDatabase } from './service.js';
 
+export const releaseRoles = ['owner', 'web', 'worker', 'activity', 'claims'];
+
 export async function release(t) {
   const pools = [];
   t.after(() => Promise.all(pools.map(db => db.end())));
   const { ownerUrl, container } = await startDatabase(t);
   const sql = (...args) => docker('exec', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', ...args);
-  for (const role of ['owner', 'web', 'worker', 'activity', 'claims']) {
+  for (const role of releaseRoles) {
     await sql('-c', `CREATE ROLE signpuddle_test_${role} LOGIN PASSWORD 'synthetic'`);
   }
   await sql('-c', 'CREATE DATABASE signpuddle_test OWNER signpuddle_test_owner');

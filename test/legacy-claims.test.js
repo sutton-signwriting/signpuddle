@@ -132,13 +132,14 @@ test('duplicate deliveries serialize and a different owner or reused proof stays
   const token = sign();
   assert.deepEqual(await Promise.all([claims.deliver(token), claims.deliver(token)]), [204, 204]);
   const rival = '00000000-0000-4000-8000-000000000019';
+  assert.equal(await claims.deliver(sign({ sub: rival })), 409);
   assert.equal(await claims.deliver(sign({ sub: rival, claim_id: secondId })), 409);
   assert.equal(await claims.deliver(sign({ legacy_username: 'secret' })), 409);
   assert.equal(await claims.deliver(sign({ claim_id: thirdId })), 409);
   assert.deepEqual(await access(), [3, 0]);
   assert.deepEqual(await access(issuer, rival), [0, 0]);
   assert.equal((await owner.query("SELECT * FROM audit_events WHERE action='legacy-claim'")).rowCount, 1);
-  assert.equal((await owner.query("SELECT * FROM claim_reviews WHERE reason='conflict'")).rowCount, 3);
+  assert.equal((await owner.query("SELECT * FROM claim_reviews WHERE reason='conflict'")).rowCount, 4);
 });
 
 test('backfill after import resolves earlier claims, combining multiple names only within the intended Collection', async t => {
@@ -183,11 +184,14 @@ test('only a new qualifying name restores revoked Admin, even when the new name 
   const { run } = await snapshot(t);
   await run('--apply');
   const change = await setupGrantAdministrator();
-  const admin = sign({ legacy_username: 'secret', claim_id: secondId });
+  const fields = { legacy_username: 'secret', claim_id: secondId };
+  const issued = Math.floor(Date.now() / 1000) - 10;
+  const admin = sign({ ...fields, iat: issued, exp: issued + 60 });
   assert.equal(await claims.deliver(admin), 204);
   assert.deepEqual(await access(), [5, 0]);
   await change(18, 0);
-  assert.equal(await claims.deliver(admin), 204);
+  assert.equal(await claims.deliver(sign(fields)), 204);
+  assert.deepEqual(await access(), [0, 0]);
   assert.equal(await claims.deliver(sign({ legacy_username: ' Secret ', claim_id: thirdId })), 204);
   await backfill(pool, issuer);
   assert.deepEqual(await access(), [0, 4]);

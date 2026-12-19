@@ -23,8 +23,15 @@ pgport="${PGPORT:-5432}"
 media_root="${MEDIA_ROOT:-/var/lib/$account}"
 
 require_claim_pair() {
-  if [ "$host" = signpuddle.org ] || [ "$claims_port" = "$port" ] || [ "$claims_port" = "$origin" ]; then
-    echo 'Account Claims require a paired origin and dedicated port' >&2
-    exit 2
-  fi
+  case "$claims_port" in
+    0*|*[!0-9]*|??????*) ;;
+    *)
+      if [ "$host" != signpuddle.org ] && [ "$claims_port" -le 65535 ] &&
+         [ "$claims_port" -ne "$port" ] && [ "$claims_port" -ne "$origin" ]; then
+        return
+      fi
+      ;;
+  esac
+  echo 'Account Claims require a paired origin and dedicated port' >&2
+  exit 2
 }
