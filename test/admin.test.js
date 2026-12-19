@@ -365,13 +365,13 @@ async function createPrivate() {
   provider.response.profile.site_grants = [];
   const path = location(result);
   const admin = path + '/admin';
+  const send = (url, fields) => post(url, actor.cookie, { csrf: actor.csrf, ...fields });
   const submit = async (data, revision) => {
     provider.response.profile.sub = actor.sub;
     revision ??= revisionOf(await (await get(admin, actor.cookie)).text());
-    const send = (url, fields) => post(url, actor.cookie, { csrf: actor.csrf, ...fields });
     return confirmSettings(await send(admin, { revision, ...data }), url => get(url, actor.cookie), send);
   };
-  return { actor, path, admin, submit, cid: path.split('/').at(-1) };
+  return { actor, path, admin, submit, send, cid: path.split('/').at(-1) };
 }
 
 async function waitForCollectionLock() {
@@ -1122,9 +1122,25 @@ test('renewal requires a new archive confirmation and a fresh Admin Site Grant',
   assert.equal((await get(path, actor.cookie)).status, 404);
 });
 
+test('an issuer outage while correcting a stale submission keeps safe values for a fresh review', async () => {
+  const { actor, path, submit } = await createPrivate();
+  let checks = 0;
+  provider.response.onUserInfo = () => { provider.response.userInfoUnavailable = ++checks === 2; };
+  const failed = await submit({ ...metadata, action: 'metadata', name: 'Retained example' }, '2');
+  assert.equal(failed.status, 503);
+  const html = await failed.text();
+  assert.doesNotMatch(html, /Retained example|New signs/);
+  delete provider.response.onUserInfo;
+  provider.response.userInfoUnavailable = false;
+  const retry = /href="([^"]+\/admin\/settings\/[\w-]+)"/.exec(html)[1];
+  const stale = await get(retry, actor.cookie);
+  assert.equal(stale.status, 409);
+  assert.match(await stale.text(), /New signs.*Retained example/s);
+  assert.doesNotMatch(await (await get(path, actor.cookie)).text(), /Retained example/);
+});
+
 test('an Admin can return from review to the proposed access without browser history', async () => {
-  const { actor, admin, path } = await createPrivate();
-  const send = (url, fields) => post(url, actor.cookie, { csrf: actor.csrf, ...fields });
+  const { actor, admin, path, send } = await createPrivate();
   const url = location(await send(admin, {
     action: 'policy', revision: '1', country: 'BR', region: 'BR-SP', public_level: '1', registered_level: '2',
   }));
@@ -1139,8 +1155,7 @@ test('an Admin can return from review to the proposed access without browser his
 });
 
 test('a policy change during final authorization restores the proposal beside the current settings', async () => {
-  const { actor, admin, cid, path } = await createPrivate();
-  const send = (url, fields) => post(url, actor.cookie, { csrf: actor.csrf, ...fields });
+  const { actor, admin, cid, path, send } = await createPrivate();
   const url = location(await send(admin, {
     action: 'policy', revision: '1', country: 'BR', region: 'BR-SP', public_level: '1', registered_level: '2',
   }));
@@ -1160,8 +1175,7 @@ test('a policy change during final authorization restores the proposal beside th
 });
 
 test('access and archive require review of the same Collection and unchanged policy', async () => {
-  const { actor, admin, path } = await createPrivate();
-  const send = (url, fields) => post(url, actor.cookie, { csrf: actor.csrf, ...fields });
+  const { actor, admin, path, send } = await createPrivate();
   const proposed = await send(admin, {
     action: 'policy', revision: '1', country: 'BR', region: 'BR-SP', public_level: '1', registered_level: '2',
   });
@@ -1169,8 +1183,8 @@ test('access and archive require review of the same Collection and unchanged pol
   assert.equal((await get(path)).status, 404);
   const review = location(proposed);
   assert.ok(review.startsWith(admin + '/settings/'));
-  for (const suffix of ['?action=confirm', '?continued=1&continued=1']) {
-    const invalid = await get(review + suffix, actor.cookie);
+  for (const url of [review, admin]) for (const suffix of ['?action=confirm', '?continued=1&continued=1']) {
+    const invalid = await get(url + suffix, actor.cookie);
     assert.equal(invalid.status, 422);
     assert.doesNotMatch(await invalid.text(), /BR-SP|New signs|name="review"/);
   }

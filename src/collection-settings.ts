@@ -64,13 +64,13 @@ export async function submitSettings(storage: EntryStorage, sessions: SessionSto
         await administer(db, item, manager.id, form, storage.additional);
         return { saved: true };
       },
+    }).catch(error => {
+      if (!fields || !(error instanceof AdminError) || ![409, 422].includes(error.status)) throw error;
+      return correction(pool, sessions, manager, cid, fields, error.status);
     });
   } catch (error) {
-    if (!fields || error instanceof SessionEnded) throw error;
-    if (error instanceof AdminError) {
-      if (!actor.id || ![409, 422].includes(error.status)) throw error;
-      return correction(pool, sessions, actor, cid, fields, error.status);
-    }
+    // Renewing authorization can interrupt either the first write or its correction.
+    if (!fields || error instanceof SessionEnded || error instanceof AdminError) throw error;
     const id = await holdSettings(pool, actor.sessionId, mode, cid, fields);
     const challenge = error instanceof ConfirmationRequired ? 'step-up' as const
       : error instanceof AuthorizationRequired ? 'continue' as const : undefined;

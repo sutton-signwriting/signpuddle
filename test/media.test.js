@@ -154,8 +154,7 @@ async function proxy(t) {
 }
 
 async function post(path, fields) {
-  const form = revisionForm(await (await get(path)).text());
-  return submitWithReview(get, origin, cookie, path, { ...form, ...fields });
+  return submitWithReview(get, origin, cookie, path, { ...await form(path), ...fields });
 }
 const policy = public_level => post(collection + '/admin', {
   action: 'policy', public_level, registered_level: 0, country: 'BR', region: 'BR-SP',

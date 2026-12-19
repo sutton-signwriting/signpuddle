@@ -102,7 +102,8 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
         feedback: status === 409 ? t.staleGrant : status === 422 ? t.invalidGrant : undefined,
       }));
     const continued = !write && req.query.continued === '1';
-    if (settingsId && Object.keys(req.query).some(key => key !== 'continued' || !continued)) return fail(422);
+    const editor = settings && !members && !reviewId;
+    if (editor && Object.keys(req.query).some(key => key !== 'continued' || !continued)) return fail(422);
     let actor;
     try {
       actor = await sessions.use(req, continued ? 'background' : undefined);
@@ -163,7 +164,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
           item, correction: fields, stale: status === 409, revision: item.policy_revision,
           feedback: status === 409 ? t.staleSettings : status === 422 ? t.invalidCollection : t.resumeSettings,
         }));
-      if (write && !members && !reviewId && !settingsId) {
+      if (write && editor && !settingsId) {
         if (!req.body.action && !actor.recent) throw new ConfirmationRequired();
         if (!validFields(req.body) || !/^[1-9]\d{0,9}$/.test(req.body.revision)) return fail(422);
         const result = await submitSettings(storage, sessions, actor, mode, cid, req.body);
