@@ -12,18 +12,20 @@ type TranslationForm = {
   text: string; dictionaries: Source[]; alphabets: Source[]; dictionary: string; alphabet: string; tool: string; spell: boolean;
 };
 
+type SpellingError = 'changedSpelling' | 'invalidVariant' | 'emptyAlphabet';
+
 export class TranslationCorrection extends AdminError {
   readonly retained: Form;
-  readonly messageKey: 'changedTranslation' | 'invalidTranslation' | 'chooseAlphabet' | 'changedSpelling' | 'invalidVariant';
+  readonly messageKey: 'changedTranslation' | 'invalidTranslation' | 'chooseAlphabet' | SpellingError;
 
-  constructor(status: 409 | 422, readonly state: TranslationForm, form: Form, spellingError?: 'changedSpelling' | 'invalidVariant') {
+  constructor(status: 409 | 422, readonly state: TranslationForm, form: Form, spellingError?: SpellingError) {
     super(status);
     this.messageKey = status === 409 ? 'changedTranslation' : 'invalidTranslation';
     if (state.spell && !state.alphabet) this.messageKey = 'chooseAlphabet';
     else if (state.spell && spellingError) this.messageKey = spellingError;
     // Carry choices through a correction only as input to the next lookup.
     this.retained = Object.fromEntries(Object.entries(form).filter(([key, value]) =>
-      choiceField.test(key) && isUuid(value)).slice(0, 64));
+      choiceField.test(key) && (isUuid(value) || (state.spell && value === ''))).slice(0, 64));
     const previous = form.previous?.replace(/\r\n?/g, '\n');
     if (previous && previous.length <= 512) this.retained.previous = previous;
   }
@@ -75,21 +77,23 @@ function wordsIn(text: string): string[] {
   return text.match(/[^\s\u0085]+/gu) ?? [];
 }
 
-// Preserve the longest common subsequence. Prefer a replacement over
-// shifting a repeated word or letter when both keep as many matches.
-function align(original: string[], edited: string[]) {
+// Preserve the longest common subsequence. For equally long spellings,
+// prefer letters in intact words, then replacements over shifting a repeat.
+function align(original: string[], edited: string[], sameWord?: (i: number, j: number) => boolean) {
   const before = original.map(normalizedLookupKey);
   const after = edited.map(normalizedLookupKey);
+  // One extra match outweighs every possible intact-word bonus.
+  const weight = sameWord ? before.length + 1 : 1;
+  const score = (i: number, j: number) => before[i] === after[j] ? weight + (sameWord?.(i, j) ? 1 : 0) : 0;
   const lengths = Array.from({ length: before.length + 1 }, () => new Uint16Array(after.length + 1));
   for (let i = before.length - 1; i >= 0; i--) {
     for (let j = after.length - 1; j >= 0; j--) {
-      lengths[i][j] = before[i] === after[j] ? lengths[i + 1][j + 1] + 1
-        : Math.max(lengths[i + 1][j], lengths[i][j + 1]);
+      lengths[i][j] = Math.max(lengths[i + 1][j + 1] + score(i, j), lengths[i + 1][j], lengths[i][j + 1]);
     }
   }
   const positions = new Map<number, number>();
   for (let i = 0, j = 0; i < before.length && j < after.length;) {
-    if (before[i] === after[j] || lengths[i][j] === lengths[i + 1][j + 1]) positions.set(i++, j++);
+    if (lengths[i][j] === lengths[i + 1][j + 1] + score(i, j)) positions.set(i++, j++);
     else if (lengths[i + 1][j] >= lengths[i][j + 1]) i++;
     else j++;
   }
@@ -103,22 +107,31 @@ function correctedChoices(form: Form, words: string[], spell: boolean) {
   if (!previous || previous.length > 512 || previous === form.text) return form;
   // In Fingerspeller, word breaks affect spacing only. Align the letters
   // across the whole input so joining or splitting words keeps their choices.
-  const units = (text: string[]) => spell ? text.flatMap(characters) : text;
+  function units(input: string[]) {
+    return input.flatMap(word => {
+      const key = normalizedLookupKey(word);
+      return (spell ? characters(word) : [word]).map(text => ({ text, key }));
+    });
+  }
   const original = units(wordsIn(previous));
   if (original.length > 64) return form;
   const edited = units(words);
+  const sameWord = (i: number, j: number) => original[i].key === edited[j].key;
+  const positions = align(original.map(u => u.text), edited.map(u => u.text), spell ? sameWord : undefined);
   const choices: Form = {};
-  for (const [from, to] of align(original, edited)) {
+  for (const [from, to] of positions) {
     const field = 'choice' + from;
     const target = 'choice' + to;
+    const before = original[from].text;
+    const after = edited[to].text;
     if (spell || form[field]) {
-      if (normalizedLookupKey(original[from]) === normalizedLookupKey(edited[to])) choices[target] = form[field];
+      if (normalizedLookupKey(before) === normalizedLookupKey(after)) choices[target] = form[field];
       continue;
     }
-    const before = characters(original[from]);
-    const after = characters(edited[to]);
-    for (const [i, j] of align(before, after)) {
-      if (normalizedLookupKey(before[i]) === normalizedLookupKey(after[j])) {
+    const oldLetters = characters(before);
+    const newLetters = characters(after);
+    for (const [i, j] of align(oldLetters, newLetters)) {
+      if (normalizedLookupKey(oldLetters[i]) === normalizedLookupKey(newLetters[j])) {
         choices[target + '_' + j] = form[field + '_' + i];
       }
     }
@@ -143,10 +156,15 @@ export async function translation(db: PoolClient, cid: string, tool: string, for
   const initial = dictionaries.find(s => s.id === cid) ?? dictionaries[0];
   const dictionary = spell ? '' : (form ? form.dictionary : initial?.id) ?? '';
   const alphabet = form?.alphabet ?? '';
-  if ((dictionary && !dictionaries.some(s => s.id === dictionary)) ||
-      (alphabet && !alphabets.some(s => s.id === alphabet))) throw new AdminError(404);
   const state = { text, dictionaries, alphabets, dictionary, alphabet, tool, spell };
   if (!form) return state;
+  if (dictionary && !dictionaries.some(s => s.id === dictionary)) throw new AdminError(404);
+  if (alphabet && !alphabets.some(s => s.id === alphabet)) {
+    if (!spell || !sources.some(s => s.id === alphabet)) throw new AdminError(404);
+    // The Collection is still readable, but its last mapping disappeared.
+    // Carry the text alone. Choices belong to the old alphabet.
+    throw new TranslationCorrection(409, state, {}, 'emptyAlphabet');
+  }
   if (!(spell ? alphabet : dictionary) || text.length > 512 || !words.length || words.length > 64) {
     throw new TranslationCorrection(422, state, form);
   }
@@ -175,7 +193,8 @@ export async function translation(db: PoolClient, cid: string, tool: string, for
   const matches = slots.map(slot => [slot.field, normalizedLookupKey(slot.text), slot.options.map(o => [o.id, o.sign])]);
   // Fingerspeller fields follow letters across word breaks, so include the
   // original spacing in what the reader must review before handing off.
-  const reviewed = digest(JSON.stringify([dictionary, alphabet, matches, spell ? text : null])).toString('base64url');
+  const review = spell ? [dictionary, alphabet, matches, text] : [dictionary, alphabet, matches];
+  const reviewed = digest(JSON.stringify(review)).toString('base64url');
   const handoff = form.action === 'transfer' || form.action === 'signtext';
   if (handoff && form.reviewed !== reviewed) {
     throw new TranslationCorrection(409, state, form, 'changedSpelling');

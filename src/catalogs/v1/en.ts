@@ -33,6 +33,7 @@ export default {
   correctTranslation: 'Edit the text or choose an alphabet to spell unknown words. Submit again to refresh previews.',
   openPassage: 'Open in SignText', appendPassage: 'Append to new Entry in SignText',
   chooseAlphabet: 'Choose an alphabet',
+  emptyAlphabet: 'The selected alphabet no longer has any signs.',
   correctSpelling: 'Choose a sign for each character. Edit unmapped characters, then select Fingerspeller to update the preview.',
   chooseVariant: 'Choose a sign',
   changedSpelling: 'The text or alphabet has changed. Review the spelling and check each sign before continuing.',

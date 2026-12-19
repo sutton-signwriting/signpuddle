@@ -33,6 +33,7 @@ export default {
   correctTranslation: 'Edite o texto ou escolha um alfabeto para soletrar palavras desconhecidas. Envie novamente para atualizar as imagens.',
   openPassage: 'Abrir no SignText', appendPassage: 'Adicionar a uma nova entrada no SignText',
   chooseAlphabet: 'Escolha um alfabeto',
+  emptyAlphabet: 'O alfabeto selecionado não tem mais sinais.',
   correctSpelling: 'Escolha um sinal para cada caractere. Corrija os caracteres sem associação e selecione Soletração para atualizar a pré-visualização.',
   chooseVariant: 'Escolha um sinal',
   changedSpelling: 'O texto ou o alfabeto mudou. Confira a soletração e cada sinal antes de continuar.',

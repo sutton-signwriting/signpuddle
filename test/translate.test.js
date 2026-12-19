@@ -114,6 +114,13 @@ async function saveOriginal(page, passage = signs[flower]) {
 
 const drafts = async () => (await owner.query('SELECT revision, payload FROM drafts')).rows;
 
+async function assertUnsaved(page, saved, javaScriptEnabled) {
+  assert.equal(await page.getByRole('status').innerText(), 'Unsaved changes');
+  if (javaScriptEnabled) await page.waitForTimeout(1100); // Beyond the writer's autosave delay.
+  assert.deepEqual(await drafts(), saved);
+  await assertUnpublished();
+}
+
 function rejectedHandoff(page, form, saved) {
   const url = page.url();
   return async (changes, status, message, actions = ['signtext', 'transfer']) => {
@@ -125,7 +132,10 @@ function rejectedHandoff(page, form, saved) {
       assert.equal(response.headers()['cache-control'], 'private, no-store');
       const body = await response.text();
       assert.doesNotMatch(body, /Private notes|Original terms|S10000|S10011/);
-      if (message) assert.match(body, message);
+      if (message) {
+        await page.setContent(body);
+        assert.match(await page.getByRole(status === 403 ? 'heading' : 'alert').innerText(), message);
+      }
       if (status === 404) assert.doesNotMatch(body, /Jardim|flower|10000000-0000/);
       assert.deepEqual(await drafts(), saved);
       await assertUnpublished();
@@ -202,8 +212,9 @@ test('Fingerspeller asks for an alphabet and keeps the text when the selection i
   });
   assert.equal(response.status(), 422);
   const body = await response.text();
-  assert.match(body, /Choose an alphabet/);
-  assert.match(body, /a  É/);
+  await page.setContent(body);
+  assert.equal(await page.getByRole('alert').innerText(), 'Choose an alphabet');
+  assert.equal(await page.locator('[name=text]').inputValue(), 'a  É');
   assert.doesNotMatch(body, /Open in SignText|S10000|S10011/);
 });
 
@@ -215,6 +226,16 @@ test('Fingerspeller keeps a repeated letter’s variant when correcting a gap ac
   await button(page, 'Fingerspeller').click();
   await button(page, 'Open in SignText').click();
   assert.equal(await page.locator('textarea[name=value]').inputValue(), signs[other] + ' ' + signs[flower]);
+});
+
+test('deleting a word keeps the variant on the same letter of the intact word', async t => {
+  const page = await browserPage(t, false, false);
+  await review(page, 'Fingerspeller', 'a ab');
+  await page.getByRole('combobox', { name: 'a', exact: true }).last().selectOption(flower);
+  await page.locator('[name=text]').fill('ab');
+  await button(page, 'Fingerspeller').click();
+  await button(page, 'Open in SignText').click();
+  assert.equal(await page.locator('textarea[name=value]').inputValue(), signs[flower] + ' ' + signs[phrase]);
 });
 
 test('reviewing a removed Fingerspeller variant asks for a replacement and keeps the other choices', async t => {
@@ -230,10 +251,45 @@ test('reviewing a removed Fingerspeller variant asks for a replacement and keeps
   assert.equal(await page.locator('[name=text]').inputValue(), 'a  a');
   assert.equal(await append(page).count(), 0);
   assert.equal(await button(page, 'Open in SignText').count(), 0);
+  await page.locator('[name=text]').fill('a'.repeat(65));
+  assert.equal(await submitStatus(page, button(page, 'Fingerspeller')), 422);
+  await page.locator('[name=text]').fill('a  a');
+  await button(page, 'Fingerspeller').click();
+  assert.equal(await choices.first().inputValue(), '');
+  assert.equal(await append(page).count(), 0);
   await choices.first().selectOption(other);
   await button(page, 'Fingerspeller').click();
   await button(page, 'Open in SignText').click();
   assert.equal(await page.locator('textarea[name=value]').inputValue(), signs[other] + ' ' + signs[other]);
+});
+
+test('removing the last mapping from a readable Collection leaves the spelling available to copy', async t => {
+  const page = await browserPage(t, false);
+  const saved = await saveOriginal(page);
+  await review(page, 'Fingerspeller', 'a  B');
+  await owner.query('DELETE FROM alphabet_mappings WHERE collection_id=$1', [source]);
+  assert.equal(await submitStatus(page, append(page)), 409);
+  assert.ok(await page.getByRole('alert').evaluate(el => el === document.activeElement));
+  assert.match(await page.getByRole('status').innerText(), /No alphabet/);
+  assert.equal(await page.locator('[name=text]').inputValue(), 'a  B');
+  assert.doesNotMatch(await page.content(), /Private notes|Original terms|S10000|S10011/);
+  assert.deepEqual(await drafts(), saved);
+  await assertUnpublished();
+});
+
+test('a replacement alphabet supplies its own preferred signs after the original mappings disappear', async t => {
+  const page = await browserPage(t, false, false);
+  await review(page, 'Fingerspeller', 'a  a');
+  await owner.query('DELETE FROM alphabet_mappings WHERE collection_id=$1', [source]);
+  await owner.query('INSERT INTO entries (collection_id,sign) VALUES ($1,$2)', [destination, signs[phrase]]);
+  await owner.query(`INSERT INTO alphabet_mappings SELECT collection_id,'a',1,id FROM entries
+    WHERE collection_id=$1`, [destination]);
+  assert.equal(await submitStatus(page, button(page, 'Fingerspeller')), 409);
+  assert.match(await page.getByRole('alert').innerText(), /no longer has any signs/);
+  assert.equal(await page.locator('[name=text]').inputValue(), 'a  a');
+  await page.locator('[name=alphabet]').selectOption(destination);
+  await button(page, 'Fingerspeller').click();
+  assert.deepEqual(await preview(page), ['a · ' + signs[phrase], 'a · ' + signs[phrase]]);
 });
 
 test('correcting a gap before a homonym keeps the chosen Entry when the word position changes', async t => {
@@ -515,10 +571,7 @@ for (const javaScriptEnabled of [false, true]) {
     assert.equal(await page.locator('[name=signtext]').inputValue(), expected);
     assert.equal(await page.locator('[name=text]').inputValue(), 'Private notes');
     assert.equal(await page.locator('[name=terms]').inputValue(), 'Original terms');
-    assert.equal(await page.getByRole('status').innerText(), 'Unsaved changes');
-    if (javaScriptEnabled) await page.waitForTimeout(1100); // Beyond the writer's autosave delay.
-    assert.deepEqual(await drafts(), saved);
-    await assertUnpublished();
+    await assertUnsaved(page, saved, javaScriptEnabled);
     await button(page, 'Save draft').click();
     await page.goto(origin + create);
     assert.equal(await page.locator('[name=signtext]').inputValue(), expected);
@@ -639,10 +692,7 @@ for (const javaScriptEnabled of [false, true]) {
     const compare = page.getByRole('region', { name: 'Compare drafts' });
     assert.ok(await compare.getByText(signs[phrase], { exact: true }).isVisible());
     assert.ok(await compare.getByText(signs[other], { exact: true }).isVisible());
-    assert.equal(await page.getByRole('status').innerText(), 'Unsaved changes');
-    if (javaScriptEnabled) await page.waitForTimeout(1100);
-    assert.deepEqual(await drafts(), saved);
-    await assertUnpublished();
+    await assertUnsaved(page, saved, javaScriptEnabled);
     await page.getByRole('link', { name: 'Cancel', exact: true }).click();
     await page.goto(origin + create);
     assert.equal(await passage.inputValue(), signs[phrase]);

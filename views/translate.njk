@@ -18,6 +18,10 @@
     {% endif %}
     {% if spell and not alphabets.length %}
     <p role="status">{{ t.noAlphabet }}</p>
+    {% if text %}
+    <label>{{ t.text }}<textarea name="text" dir="auto" readonly>
+{{ text }}</textarea></label>
+    {% endif %}
     {% elif not spell and not dictionaries.length %}
     <p role="status">{{ t.noDictionary }}</p>
     {% else %}
