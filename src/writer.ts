@@ -182,13 +182,16 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           }
           const binding = await issueForm(db, target, csrf, entry?.revision ?? null, draft);
           const payload = { ...(copy?.payload ?? draft?.payload ?? fields(entry ?? {})) };
-          payload.topic ??= entry?.topic ?? '';
+          const copies = await recoveries(db, target);
+          // As on publication, an omitted topic keeps the Entry topic. An empty one clears it.
+          for (const values of [payload, draft?.payload, ...copies.map(version => version.payload)]) {
+            if (values) values.topic ??= entry?.topic ?? '';
+          }
           if (transfer) {
             const value = passage(await translation(db, cid, req.body.tool, req.body, owner));
             payload.signtext = [payload.signtext, value].filter(Boolean).join(' ');
             if (payload.signtext.length > limits.signtext) throw new AdminError(422);
           }
-          const copies = await recoveries(db, target);
           const stale = draft && draft.base_revision !== (entry?.revision ?? null);
           const changed = stale || copies.some(copy => copy.base_revision !== (entry?.revision ?? null));
           const saved = draft && !transfer && Object.entries(payload).every(

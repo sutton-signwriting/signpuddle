@@ -1329,3 +1329,24 @@ test('logout during autosave preserves one bounded late copy for the original is
     SELECT draft_revision, payload->>'text' AS text, payload->>'sign' AS sign
     FROM draft_recoveries WHERE consumed_at IS NOT NULL`)).rows, [{ draft_revision: 1, text: 'Later', sign: 'L520' }]);
 });
+
+test('an older edit with no topic keeps the published topic in both saved and recovered copies', async t => {
+  await owner.query(`
+    UPDATE collections SET registered_level=3 WHERE legacy_sgn=42;
+    UPDATE entries SET topic='Garden birds'
+  `);
+  const page = await browserPage(t);
+  await page.goto(origin + edit);
+  const cookie = (await page.context().cookies(origin)).map(c => c.name + '=' + c.value).join('; ');
+  const older = { ...await form(edit, cookie), action: 'save', sign, text: 'Earlier notes' };
+  const competing = { ...await form(edit, cookie), action: 'save', sign, text: 'Other notes' };
+  assert.equal((await post(edit, cookie, older)).status, 303);
+  await page.reload();
+  assert.equal(await page.getByLabel('Topic').inputValue(), 'Garden birds');
+  assert.equal(await page.getByRole('status').innerText(), 'Draft saved');
+  assert.equal((await post(edit, cookie, competing)).status, 409);
+  await page.reload();
+  const compare = page.getByRole('region', { name: 'Compare drafts' });
+  assert.equal(await compare.getByText('Garden birds', { exact: true }).count(), 2);
+  assert.equal(await page.getByRole('status').innerText(), 'Draft saved');
+});
