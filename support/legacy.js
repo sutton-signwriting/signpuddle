@@ -49,7 +49,7 @@ export async function legacySnapshot(t, url, ...numbers) {
 
 export function ownerExport(source) {
   source.exec('CREATE TABLE entry_owners(source,sgn,sid,username,provenance,checkpoint)');
-  const add = source.prepare("INSERT INTO entry_owners VALUES ('sp20',?,9,?,?,?)");
-  return (sgn, username, provenance = 'reviewed') => add.run(BigInt(sgn), username, provenance,
-    createHash('sha256').update(JSON.stringify(['sp20', sgn, 9, provenance, username])).digest('hex'));
+  const add = source.prepare("INSERT INTO entry_owners VALUES ('sp20',?,?,?,?,?)");
+  return (sgn, username, provenance = 'reviewed', sid = 9) => add.run(BigInt(sgn), BigInt(sid), username, provenance,
+    createHash('sha256').update(JSON.stringify(['sp20', sgn, sid, provenance, username])).digest('hex'));
 }

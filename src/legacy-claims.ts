@@ -11,12 +11,15 @@ type Registration = { issuer: string; audience: string; key: CryptoKey };
 type Binding = { id: string; principal_id: string; username: string };
 type Collection = { id: string; legacy_sgn: number; current: object };
 
+// Discover candidates before taking Collection locks, then recheck under the Entry lock.
+const unclaimedEntry = `e.owner_id IS NULL AND e.deleted_at IS NULL
+  AND NOT EXISTS (SELECT FROM legacy_entry_transfers WHERE entry_id=e.id)`;
+
 const pendingRights = `
   SELECT collection_id,source,username FROM pending_grants WHERE disposition='pending'
   UNION ALL
   SELECT e.collection_id,o.source,o.username FROM legacy_entry_owners o JOIN entries e ON e.id=o.entry_id
-    WHERE e.owner_id IS NULL AND e.deleted_at IS NULL
-      AND NOT EXISTS (SELECT FROM legacy_entry_transfers WHERE entry_id=e.id)`;
+    WHERE ${unclaimedEntry}`;
 
 async function resolve(db: PoolClient, binding: Binding) {
   // Lock policies in a stable order, then read pending rows from a fresh snapshot.
@@ -38,8 +41,7 @@ async function transferEntries(db: PoolClient, binding: Binding, collection: Col
     JOIN migration_items m ON m.collection_id=e.collection_id AND m.source=o.source
       AND m.entity='entries' AND m.source_key=o.source_key AND m.outcome='accepted'
     WHERE e.collection_id=$1 AND o.source='sp20' AND o.username=$2
-      AND e.owner_id IS NULL AND e.deleted_at IS NULL
-      AND NOT EXISTS (SELECT FROM legacy_entry_transfers WHERE entry_id=e.id)
+      AND ${unclaimedEntry}
     ORDER BY e.id FOR UPDATE OF e`, [collection.id, binding.username]);
   const ids = rows.filter(entry => trustedOwners(collection.legacy_sgn, entry.legacy_sid, entry, entry.owner_digest))
     .map(entry => entry.id);

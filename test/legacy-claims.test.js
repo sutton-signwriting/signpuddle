@@ -449,14 +449,18 @@ test('a claim without a grant transfers only exact historical ownership and pres
   ]);
 });
 
-async function transfers() {
-  const { rows } = await owner.query(`SELECT c.legacy_sgn, p.subject, b.evidence, a.revision,
-      a.new_policy->>'owner_id'=b.principal_id::text AS recorded
+async function assertTransfers(expected) {
+  const effects = await owner.query(`SELECT c.legacy_sgn,e.legacy_sid,p.subject,b.evidence,t.revision
+    FROM legacy_entry_transfers t JOIN claim_bindings b ON b.id=t.binding_id JOIN principals p ON p.id=b.principal_id
+    JOIN entries e ON e.id=t.entry_id JOIN collections c ON c.id=e.collection_id ORDER BY c.legacy_sgn,e.legacy_sid`);
+  assert.deepEqual(effects.rows, expected);
+  const audits = await owner.query(`SELECT c.legacy_sgn,e.legacy_sid,p.subject,b.evidence,a.revision
     FROM audit_events a JOIN claim_bindings b ON b.id=a.binding_id JOIN principals p ON p.id=b.principal_id
     JOIN collections c ON c.id=a.collection_id JOIN entries e ON e.collection_id=c.id
       AND e.id::text=a.new_policy->>'entry_id'
-    WHERE action='legacy-claim' AND result='applied' ORDER BY c.legacy_sgn`);
-  return rows;
+    WHERE action='legacy-claim' AND result='applied' AND a.new_policy->>'owner_id'=b.principal_id::text
+    ORDER BY c.legacy_sgn,e.legacy_sid`);
+  assert.deepEqual(audits.rows, expected);
 }
 
 test('overlapping names and import replay cannot claim a transferred Entry again', async t => {
@@ -468,15 +472,15 @@ test('overlapping names and import replay cannot claim a transferred Entry again
   await run('--apply');
   const first = await sign();
   await claims.deliver(first);
-  const applied = { legacy_sgn: 18, subject: sub, evidence: 'proof-18', revision: 1, recorded: true };
-  assert.deepEqual(await transfers(), [applied]);
+  const applied = { legacy_sgn: 18, subject: sub, evidence: 'proof-18', revision: 1, legacy_sid: 9 };
+  await assertTransfers([applied]);
   assert.equal((await run('--resume')).owners.transferred, 1);
   // Even clearing the current owner must not make a consumed alias eligible again.
-  await owner.query("UPDATE entries SET owner_id=NULL");
+  await owner.query('UPDATE entries SET owner_id=NULL');
   await claims.deliver(first);
   await claims.deliver(await sign({ username: 'Alias', evidence: 'second' }));
   await claims.backfill();
-  assert.deepEqual(await transfers(), [applied, { ...applied, legacy_sgn: 19, evidence: 'second' }]);
+  await assertTransfers([applied, { ...applied, legacy_sgn: 19, evidence: 'second' }]);
   assert.deepEqual((await owner.query(`SELECT legacy_sgn FROM entries JOIN collections ON collection_id=collections.id
     WHERE owner_id IS NOT NULL`)).rows, [{ legacy_sgn: 19 }]);
 });
@@ -499,10 +503,10 @@ test('backfill finds ownership imported after proof and skips inactive or untrus
     UPDATE entries SET owner_id=(SELECT id FROM principals WHERE issuer='https://other.synthetic.test')
       WHERE collection_id=(SELECT id FROM collections WHERE legacy_sgn=25)`);
   await claims.deliver(token);
-  assert.deepEqual(await transfers(), []);
+  await assertTransfers([]);
   await claims.backfill();
   await claims.backfill();
-  assert.deepEqual(await transfers(), [{ legacy_sgn: 18, subject: sub, evidence: 'proof-18', revision: 1, recorded: true }]);
+  await assertTransfers([{ legacy_sgn: 18, subject: sub, evidence: 'proof-18', revision: 1, legacy_sid: 9 }]);
   const { rows } = await owner.query(`SELECT legacy_sgn,issuer FROM entries e JOIN collections c ON c.id=e.collection_id
     JOIN principals p ON p.id=e.owner_id ORDER BY legacy_sgn`);
   assert.deepEqual(rows, [{ legacy_sgn: 18, issuer }, { legacy_sgn: 25, issuer: other }]);
@@ -531,9 +535,8 @@ test('two owners racing for overlapping references transfer once and respect a w
   assert.equal(winner.issuer, issuer);
   assert.ok([sub, rival].includes(winner.subject));
   assert.deepEqual(assigned, { issuer: other, subject: sub });
-  assert.deepEqual(await transfers(), [{ legacy_sgn: 18, subject: winner.subject,
-    evidence: winner.subject === sub ? 'proof-18' : 'rival', revision: 1, recorded: true }]);
-  assert.equal((await owner.query('SELECT FROM legacy_entry_transfers')).rowCount, 1);
+  await assertTransfers([{ legacy_sgn: 18, subject: winner.subject,
+    evidence: winner.subject === sub ? 'proof-18' : 'rival', revision: 1, legacy_sid: 9 }]);
 });
 
 test('a claim waits for an in-flight CLI import and audits the committed Entry revision', async t => {
@@ -551,14 +554,19 @@ test('a claim waits for an in-flight CLI import and audits the committed Entry r
   });
   assert.equal((await importing).entries.accepted, 1);
   assert.equal(await delivery, 'accepted');
-  assert.deepEqual(await transfers(), [{ legacy_sgn: 18, subject: sub, evidence: 'proof-18', revision: 2, recorded: true }]);
+  await assertTransfers([{ legacy_sgn: 18, subject: sub, evidence: 'proof-18', revision: 2, legacy_sid: 9 }]);
   assert.deepEqual((await owner.query('SELECT detail,revision,original_credit FROM entries')).rows,
     [{ detail: 'Revised', revision: 2, original_credit: 'Imaginary author' }]);
 });
 
 test('an Entry audit failure rolls back ownership, the effect, grant and binding together', async t => {
   const { run, source } = await snapshot(t);
-  ownerExport(source)(19, 'Secret');
+  source.exec(`INSERT INTO entries SELECT sgn,10,sign,signtext,text,source,detail,attribution,created_at,updated_at
+    FROM entries WHERE sgn=18`);
+  const add = ownerExport(source);
+  add(18, 'Secret');
+  add(18, 'Secret', 'reviewed', 10);
+  add(19, 'Secret');
   await run('--apply');
   const token = await sign();
   await owner.query(`ALTER TABLE audit_events ADD CONSTRAINT fail_transfer
@@ -577,7 +585,10 @@ test('an Entry audit failure rolls back ownership, the effect, grant and binding
   assert.deepEqual(await access(), [0, 0]);
   await claims.deliver(token);
   assert.deepEqual(await access(), [3, 0]);
-  assert.deepEqual(await transfers(), [{ legacy_sgn: 19, subject: sub, evidence: 'proof-18', revision: 1, recorded: true }]);
+  const first = { legacy_sgn: 18, legacy_sid: 9, subject: sub, evidence: 'proof-18', revision: 1 };
+  await assertTransfers([first, { ...first, legacy_sid: 10 }, { ...first, legacy_sgn: 19 }]);
+  assert.equal((await owner.query(`SELECT FROM entries e JOIN principals p ON p.id=e.owner_id
+    WHERE p.issuer=$1 AND p.subject=$2`, [issuer, sub])).rowCount, 3);
 });
 
 for (const javaScriptEnabled of [false, true]) {
@@ -592,6 +603,9 @@ for (const javaScriptEnabled of [false, true]) {
       UPDATE terms SET term='${'Magnolia'.repeat(20)}' WHERE ordinal=1 AND sgn=18`);
     await run('--apply');
     await owner.query('UPDATE collections SET require_site_grant=true WHERE legacy_sgn=18');
+    // Close Chromium before the HTTPS servers wait for idle browser connections.
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
     const { provider, consumer, origin, cookie, siteGrants, request } = await signedInContributor(t);
     const { rows: [work, hidden, credit] } = await owner.query(`SELECT collection_id,e.id FROM entries e
       JOIN collections c ON c.id=e.collection_id ORDER BY c.legacy_sgn`);
@@ -614,8 +628,6 @@ for (const javaScriptEnabled of [false, true]) {
     assert.equal((await owner.query('SELECT FROM entries WHERE owner_id IS NOT NULL')).rowCount, 2);
     assert.equal((await owner.query('SELECT FROM drafts')).rowCount, 0);
 
-    const browser = await chromium.launch();
-    t.after(() => browser.close());
     const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled, hasTouch: true });
     page.setDefaultTimeout(5000);
     await page.context().addCookies([{ url: origin, name: '__Host-signpuddle', value: cookie.split('=')[1], secure: true }]);
@@ -628,7 +640,9 @@ for (const javaScriptEnabled of [false, true]) {
     const denial = page.waitForResponse(response => response.request().method() === 'POST' && response.status() === 403);
     await publish('Publish');
     await denial;
-    assert.match(await page.locator('body').innerText(), /Nothing was published/);
+    const feedback = await page.locator('body').innerText();
+    assert.match(feedback, /Nothing was published/);
+    assert.doesNotMatch(feedback, /Held privately|Private phrase|Secret/);
     assert.doesNotMatch(await split(work), /Held privately/);
     assert.deepEqual((await owner.query('SELECT revision,detail FROM entries WHERE id=$1', [work.id])).rows,
       [{ revision: 1, detail: 'Detail' }]);
@@ -644,7 +658,6 @@ for (const javaScriptEnabled of [false, true]) {
         await page.goto(root);
         await link(mine).press('Enter');
         await page.waitForURL(root + '?list=mine');
-        assert.equal(page.url(), root + '?list=mine');
         const card = page.getByRole('link', { name: /Magnolia/ });
         await card.tap();
         await link(edit).waitFor();
