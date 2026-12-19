@@ -13,7 +13,7 @@ import { before, beforeEach, test } from 'node:test';
 import express from 'express';
 import { Client, Pool } from 'pg';
 import { createApp } from '../dist/app.js';
-import { confirmSettings, grantWebAccess, httpsFixture, login } from '../support/login.js';
+import { submitWithReview, grantWebAccess, httpsFixture, login } from '../support/login.js';
 import { docker, startDatabase } from '../support/service.js';
 import { revisionForm, sample } from '../support/media.js';
 
@@ -155,9 +155,7 @@ async function proxy(t) {
 
 async function post(path, fields) {
   const form = revisionForm(await (await get(path)).text());
-  const send = (url, data) => get(url, { method: 'POST', redirect: 'manual', headers: { origin, cookie },
-    body: new URLSearchParams({ csrf: form.csrf, ...data }) });
-  return confirmSettings(await send(path, { ...form, ...fields }), get, send);
+  return submitWithReview(get, origin, cookie, path, { ...form, ...fields });
 }
 const policy = public_level => post(collection + '/admin', {
   action: 'policy', public_level, registered_level: 0, country: 'BR', region: 'BR-SP',
@@ -883,4 +881,29 @@ test('silent authorization and step-up return to the Entry without removing its 
   const expired = await remove();
   assert.equal(expired.status, 401);
   assert.ok((await expired.text()).includes('href="/auth/sign-in?returnTo=' + encodeURIComponent(entry) + '"'));
+});
+
+test('publication failure after commit leaves the new policy in force and reconciliation can safely finish', async t => {
+  assert.equal((await upload()).status, 303);
+  const objects = join(root, 'objects', cid);
+  const original = join(objects, (await readdir(objects))[0]);
+  const { rename } = await import('node:fs/promises');
+  await rename(original, original + '.held');
+  try {
+    const result = await policy(1);
+    assert.equal(result.status, 303);
+    assert.equal(result.headers.get('location'), collection + '/admin');
+    const notice = result.headers.get('set-cookie').split(';')[0];
+    const page = await get(collection + '/admin', { headers: { cookie: cookie + '; ' + notice } });
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /Public access was saved.*media/s);
+    assert.equal((await fetch(origin + entry)).status, 200);
+    assert.equal((await owner.query("SELECT FROM audit_events WHERE action='policy'")).rowCount, 1);
+  } finally {
+    await rename(original + '.held', original);
+  }
+  const url = (await proxy(t)) + await link();
+  assert.equal((await fetch(url)).status, 404);
+  await reconcileMedia(db, new DiskMedia(root));
+  assert.deepEqual(Buffer.from(await (await fetch(url)).arrayBuffer()), png);
 });

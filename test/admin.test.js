@@ -1076,7 +1076,9 @@ test('interrupted settings keep safe input private through renewal and issuer fa
   const html = await (await get(resumed, actor.cookie)).text();
   assert.match(html, /Renewed details.*Save details/s);
   assert.doesNotMatch(await (await get(path, actor.cookie)).text(), /Renewed details/);
-  const other = await confirmed();
+  const other = await signIn(actor.sub);
+  await finish(await post('/auth/step-up', other.cookie, { csrf: other.csrf }), other.cookie);
+  assert.equal((await get(admin, other.cookie)).status, 200);
   const denied = await get(resumed, other.cookie);
   assert.equal(denied.status, 404);
   assert.doesNotMatch(await denied.text(), /Renewed details|New signs/);
@@ -1120,6 +1122,43 @@ test('renewal requires a new archive confirmation and a fresh Admin Site Grant',
   assert.equal((await get(path, actor.cookie)).status, 404);
 });
 
+test('an Admin can return from review to the proposed access without browser history', async () => {
+  const { actor, admin, path } = await createPrivate();
+  const send = (url, fields) => post(url, actor.cookie, { csrf: actor.csrf, ...fields });
+  const url = location(await send(admin, {
+    action: 'policy', revision: '1', country: 'BR', region: 'BR-SP', public_level: '1', registered_level: '2',
+  }));
+  const review = grantConfirmation(await (await get(url, actor.cookie)).text());
+  const editing = await send(url, { action: 'edit', review });
+  assert.equal(editing.status, 303);
+  const html = await (await get(location(editing), actor.cookie)).text();
+  assert.match(html, /BR-SP.*Review access/s);
+  assert.equal((await get(path)).status, 404);
+  assert.equal((await send(url, { action: 'confirm', review })).status, 404);
+  assert.equal((await get(path)).status, 404);
+});
+
+test('a policy change during final authorization restores the proposal beside the current settings', async () => {
+  const { actor, admin, cid, path } = await createPrivate();
+  const send = (url, fields) => post(url, actor.cookie, { csrf: actor.csrf, ...fields });
+  const url = location(await send(admin, {
+    action: 'policy', revision: '1', country: 'BR', region: 'BR-SP', public_level: '1', registered_level: '2',
+  }));
+  const review = grantConfirmation(await (await get(url, actor.cookie)).text());
+  provider.response.onUserInfo = async () => {
+    delete provider.response.onUserInfo;
+    await owner.query("UPDATE collections SET region='US-NY', policy_revision=2 WHERE id=$1", [cid]);
+  };
+  const stale = await send(url, { action: 'confirm', review });
+  assert.equal(stale.status, 409);
+  const html = await stale.text();
+  assert.match(html, /US-NY.*BR-SP.*Review access/s);
+  assert.doesNotMatch(html, /name="review"/);
+  assert.equal(revisionOf(html), '2');
+  assert.equal((await get(path)).status, 404);
+  assert.equal((await owner.query("SELECT FROM audit_events WHERE action='policy'")).rowCount, 0);
+});
+
 test('access and archive require review of the same Collection and unchanged policy', async () => {
   const { actor, admin, path } = await createPrivate();
   const send = (url, fields) => post(url, actor.cookie, { csrf: actor.csrf, ...fields });
@@ -1130,6 +1169,17 @@ test('access and archive require review of the same Collection and unchanged pol
   assert.equal((await get(path)).status, 404);
   const review = location(proposed);
   assert.ok(review.startsWith(admin + '/settings/'));
+  for (const suffix of ['?action=confirm', '?continued=1&continued=1']) {
+    const invalid = await get(review + suffix, actor.cookie);
+    assert.equal(invalid.status, 422);
+    assert.doesNotMatch(await invalid.text(), /BR-SP|New signs|name="review"/);
+  }
+  const other = await signIn(actor.sub);
+  await finish(await post('/auth/step-up', other.cookie, { csrf: other.csrf }), other.cookie);
+  assert.equal((await get(admin, other.cookie)).status, 200);
+  const hidden = await get(review, other.cookie);
+  assert.equal(hidden.status, 404);
+  assert.doesNotMatch(await hidden.text(), /BR-SP|New signs|name="review"/);
   const html = await (await get(review, actor.cookie)).text();
   assert.match(html, /New signs.*US-CA.*BR-SP.*None.*View.*None.*Add/s);
   const confirmation = { action: 'confirm', review: grantConfirmation(html) };
@@ -1377,7 +1427,12 @@ test('recovery and administration resume at the selected form without replaying 
   const revision = revisionOf(await (await get(admin, cookie)).text());
   await owner.query('UPDATE partner_sessions SET recent_auth_time=NULL');
   const change = await post(admin, cookie, { ...metadata, csrf, revision, action: 'metadata', returnTo: recovery });
-  assert.equal(location(await finish(change, cookie)), admin);
+  const selected = location(await finish(change, cookie));
+  assert.ok(selected.startsWith(admin + '/settings/'));
+  const pending = await (await get(selected, cookie)).text();
+  assert.ok(pending.includes('action="' + admin + '"'));
+  assert.match(pending, /New signs/);
+  assert.doesNotMatch(pending, /returnTo|\/recover/);
   const page = await (await get(admin, cookie)).text();
   assert.ok(page.includes('action="' + admin + '"'));
   assert.match(page, /Private garden/);
@@ -1761,10 +1816,10 @@ test('localized settings keep focus, input and review across sizes with and with
     await page.context().addCookies([{ name: '__Host-signpuddle', value: actor.cookie.split('=')[1], url: origin }]);
     const fit = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     const button = name => page.getByRole('button', { name, exact: true });
-    for (const [locale, country, region, review, error, cancel, archive, confirm] of [
-      ['en', 'Country', 'Region', 'Review access', 'Check the Collection fields', 'Cancel', 'Review archive', 'Confirm archive'],
-      ['pt-BR', 'País', 'Região', 'Revisar acesso', 'Verifique os campos', 'Cancelar', 'Revisar arquivamento', 'Confirmar arquivamento'],
-      ['ar', 'البلد', 'المنطقة', 'مراجعة الوصول', 'تحقّق من الحقول', 'إلغاء', 'مراجعة الأرشفة', 'تأكيد الأرشفة'],
+    for (const [locale, country, region, review, error, cancel, archive, confirm, edit] of [
+      ['en', 'Country', 'Region', 'Review access', 'Check the Collection fields', 'Cancel', 'Review archive', 'Confirm archive', 'Edit access'],
+      ['pt-BR', 'País', 'Região', 'Revisar acesso', 'Verifique os campos', 'Cancelar', 'Revisar arquivamento', 'Confirmar arquivamento', 'Editar acesso'],
+      ['ar', 'البلد', 'المنطقة', 'مراجعة الوصول', 'تحقّق من الحقول', 'إلغاء', 'مراجعة الأرشفة', 'تأكيد الأرشفة', 'تعديل الوصول'],
     ]) {
       const settings = origin + '/' + locale + admin.slice(3);
       for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
@@ -1787,7 +1842,9 @@ test('localized settings keep focus, input and review across sizes with and with
         assert.ok((await page.getByRole('main').innerText()).includes(longName));
         assert.ok((await page.getByRole('table').innerText()).includes('BR-SP'));
         await fit();
-        await Promise.all([page.waitForURL(settings), button(cancel).tap()]);
+        await Promise.all([page.waitForURL(target => target.href !== url), button(edit).tap()]);
+        assert.equal(await page.getByLabel(region).inputValue(), 'BR-SP');
+        await Promise.all([page.waitForURL(settings), page.getByRole('link', { name: cancel, exact: true }).tap()]);
         assert.equal(await page.getByLabel(country).inputValue(), 'US');
         assert.equal((await get(new URL(url).pathname, actor.cookie)).status, 404);
         await Promise.all([page.waitForURL(settings + '/settings/*'), button(archive).tap()]);

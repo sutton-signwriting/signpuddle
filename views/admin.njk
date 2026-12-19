@@ -38,7 +38,7 @@
 {% if build %}
 <h2>{{ t.exports }}</h2>
 <p>{{ t.exportStatus[build.status] }} · {{ t.verifiedFiles }} {{ build.progress }}</p>
-{% if build.failure %}<p role="alert" tabindex="-1" autofocus>{{ t.exportFailure[build.failure] }}</p>{% endif %}
+{% if build.failure %}<p role="alert" tabindex="-1"{% if not feedback %} autofocus{% endif %}>{{ t.exportFailure[build.failure] }}</p>{% endif %}
 <form method="post" action="{{ path }}">
   {{ binding() }}
   <button name="action" value="refresh">{{ t.refreshExports }}</button>

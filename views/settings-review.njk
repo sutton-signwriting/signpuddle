@@ -28,6 +28,7 @@
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="review" value="{{ review }}">
     <button name="action" value="confirm"{% if not next %} class="archive-confirm"{% endif %}>{{ t.saveAccess if next else t.confirmArchive }}</button>
+    {% if next %}<button name="action" value="edit">{{ t.editAccess }}</button>{% endif %}
     <button name="action" value="cancel">{{ t.cancel }}</button>
   </form>
 </article>

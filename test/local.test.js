@@ -946,3 +946,28 @@ test('local password renewal restores creation fields and the selected recovery 
     principal_id: deputy.id, level: 5, origin: 'recover', actor_id: deputy.id, action: 'recover', revision: 2,
   }]);
 });
+
+test('local password renewal returns to the same access review and rejects a prior confirmation', async () => {
+  const { cookie, csrf, id } = await operator('Maple');
+  const created = await createCollection(cookie, {
+    csrf, name: 'Maple leaves', language: 'ASL', country: 'US',
+    kind: 'dictionary', icon: '📘', public_level: '0', registered_level: '0',
+  });
+  const path = created.headers.get('location');
+  const proposal = await post(path + '/admin', cookie, {
+    action: 'policy', csrf, revision: '1', country: 'CA', region: 'CA-ON', public_level: '1', registered_level: '2',
+  });
+  const url = proposal.headers.get('location');
+  const review = async () => grantConfirmation(await (await get(url, cookie)).text());
+  const confirm = token => post(url, cookie, { csrf, action: 'confirm', review: token });
+  const prior = await review();
+  await owner.query('UPDATE local_sessions SET recent_auth_time=NULL WHERE principal_id=$1', [id]);
+  const prompt = await confirm(prior);
+  assert.ok((await prompt.text()).includes(url));
+  const renewed = await post('/auth/step-up', cookie, { password, csrf, returnTo: url });
+  assert.equal(renewed.headers.get('location'), url);
+  assert.equal((await confirm(prior)).status, 409);
+  assert.equal((await get(path)).status, 404);
+  assert.equal((await confirm(await review())).status, 303);
+  assert.match(await (await get(path)).text(), /Ontario/);
+});

@@ -178,6 +178,8 @@ export default {
   accountHelp: 'Use o ID interno do SignPuddle ou o ID da conta local na página de sessão do destinatário.',
   staleSettings: 'Nada mudou. Compare os dados com a coleção atual antes de enviar novamente.',
   resumeSettings: 'As alterações ainda não foram salvas. Confira os campos e envie novamente.',
+  editAccess: 'Editar acesso',
+  mediaPending: 'O acesso público foi salvo. Algumas mídias podem ficar indisponíveis até a próxima verificação.',
   reviewAccess: 'Revisar acesso', reviewArchive: 'Revisar arquivamento', confirmArchive: 'Confirmar arquivamento',
   publicHelp: 'Qualquer pessoa poderá consultar a coleção, as entradas e a mídia pública. Quem iniciar sessão terá pelo menos acesso público. Permissões individuais podem ampliar o acesso.',
   withdrawHelp: 'A mídia pública e as exportações estáticas serão removidas do acesso público.',

@@ -229,12 +229,15 @@ session until creation succeeds or the session is deleted.
 
 Open **Collection settings** to edit descriptive details at manage level.
 Admins can choose **Review access** to compare the current and proposed
-country, region and defaults. Choose **None** for both levels to make a
+country, region and defaults. **Edit access** returns to the proposed
+values without relying on browser history. Choose **None** for both levels to make a
 Collection private. **Review archive** opens a separate confirmation.
 Restriction and archive withdraw public media and Static Exports before
 the policy commits. Migration 036 keeps pending reviews and interrupted
 settings forms private to the submitting session. After renewed sign-in,
-check the details and submit again.
+check the details and submit again. If settings report a media problem
+after public access was saved, the policy is already in force. Check
+media reconciliation before retrying.
 
 Confirm recent sign-in and open **Members** to inspect a Collection Grant and the
 defaults that apply. Choose a member or use **Add person** with the exact **Global Account UUID**

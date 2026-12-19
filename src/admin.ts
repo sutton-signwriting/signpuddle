@@ -6,7 +6,7 @@ import {
   type CollectionPolicySnapshot, requireLevel, AdminError, icons, kinds, loadPolicy, inspectMembers,
 } from './administration.js';
 import { collectionCreation, recoverAdministration } from './collection-setup.js';
-import { type EntryStorage, publishMedia } from './media-publication.js';
+import type { EntryStorage } from './media-publication.js';
 import { submitSettings, settingsReview } from './collection-settings.js';
 import { grantReview, proposeGrant } from './grant-review.js';
 import { isUuid } from './collections.js';
@@ -18,6 +18,7 @@ import { digest, AuthorizationRequired, ConfirmationRequired, SessionEnded, type
 
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
+const mediaNotice = '__Host-signpuddle-publication';
 const grantNotice = '__Host-signpuddle-grant';
 
 function validFields(form: Record<string, unknown>) {
@@ -30,7 +31,7 @@ function validConfirmation(form: Record<string, unknown>, actions: string[]) {
 }
 
 function noticeMarker(session: string, destination: string, action: string) {
-  return digest(['grant', session, destination, action].join(':')).toString('base64url');
+  return digest(['notice', session, destination, action].join(':')).toString('base64url');
 }
 
 export function administration(db: Pool, login: { origin: string; issuer?: string; isNexus?: boolean }, sessions: SessionStore, start: Challenge, storage: EntryStorage) {
@@ -101,6 +102,7 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
         feedback: status === 409 ? t.staleGrant : status === 422 ? t.invalidGrant : undefined,
       }));
     const continued = !write && req.query.continued === '1';
+    if (settingsId && Object.keys(req.query).some(key => key !== 'continued' || !continued)) return fail(422);
     let actor;
     try {
       actor = await sessions.use(req, continued ? 'background' : undefined);
@@ -172,17 +174,21 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
         }
         return res.redirect(303, result.id ? links.settingsReview(cid, result.id) : links.collection(cid));
       }
+      if (!actor.id && !write && !settingsId) return fail(401);
       if (!actor.id) throw new AuthorizationRequired();
       if (settingsId) {
-        if (write && !validConfirmation(req.body, ['confirm', 'cancel'])) return fail(422);
-        const result = await settingsReview(db, sessions, actor, cid, settingsId, storage, mode, write ? req.body : undefined);
-        if (!('next' in result)) return correct(result);
+        if (write && !validConfirmation(req.body, ['confirm', 'cancel', 'edit'])) return fail(422);
+        const result = await settingsReview(storage, sessions, actor, cid, settingsId, mode, write ? req.body : undefined);
+        if ('status' in result) return correct(result);
         if (!write) return res.send(templates.render('settings-review.njk', {
           ...context, ...result, csrf, roles, path, switches: switchesFor(path),
         }));
         if (req.body.action === 'cancel') return res.redirect(303, links.admin(cid));
-        if (storage.store && result.next?.public_level && !result.item.public_level) {
-          await publishMedia(db, storage.store, result.item.id);
+        if (result.edit) return res.redirect(303, links.settingsReview(cid, result.edit));
+        if (result.mediaPending) {
+          const destination = links.admin(cid);
+          res.cookie(mediaNotice, noticeMarker(actor.sessionId, destination, 'media'), { ...cookie, maxAge: 60_000 });
+          return res.redirect(303, destination);
         }
         return res.redirect(303, result.next ? links.collection(cid) : localized(locale, '/'));
       }
@@ -219,7 +225,10 @@ export function administration(db: Pool, login: { origin: string; issuer?: strin
         (await db.query(`SELECT x.status, x.failure, x.progress FROM exports x JOIN collection_access($1) a
           ON x.collection_id=a.id WHERE a.level>=$2 AND a.id=$3 AND x.actor_id IS NULL`,
           [actor.id, levels.manage, cid])).rows[0];
+      const pending = parseCookie(req.headers.cookie ?? '')[mediaNotice] === noticeMarker(actor.sessionId, path, 'media');
+      if (pending) res.clearCookie(mediaNotice, cookie);
       res.send(templates.render('admin.njk', {
+        feedback: pending && t.mediaPending,
         ...context, csrf, recent: actor.recent, roles, levels, kinds, icons, switches: switchesFor(path),
         item: previous, path, cid, build, revision: previous.policy_revision,
       }));

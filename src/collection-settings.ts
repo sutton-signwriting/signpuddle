@@ -1,12 +1,17 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { accountSource, administer, AdminError, loadPolicy, policy, requireLevel } from './administration.js';
-import { type EntryStorage, publicationWithdrawal } from './media-publication.js';
+import { failures } from './monitor.js';
+import { type EntryStorage, publicationWithdrawal, publishMedia } from './media-publication.js';
 import { levels } from './policy.js';
 import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type Actor, type Authority, type SessionStore } from './session-store.js';
 import { writeCollection } from './write-auth.js';
 
 type Form = Record<string, string>;
+
+function settingsRole({ action }: Form) {
+  return action === 'metadata' || action === 'refresh' ? 'manage' : 'admin';
+}
 
 function settingsFields(form: Form): Form | undefined {
   const { action, revision, name, description, kind, icon, language, country, region, public_level, registered_level } = form;
@@ -26,10 +31,10 @@ async function proposeSettings(db: PoolClient, authority: Authority, actor: Acto
 }
 
 // Only keep entered values. Never save a CSRF token or a prior authorization.
-async function holdSettings(pool: Pool, sessionId: string, mode: Authority['mode'], cid: string, fields: Form) {
+async function holdSettings(pool: Pool | PoolClient, sessionId: string, mode: Authority['mode'], cid: string, fields: Form) {
   const id = randomUUID();
   const { session } = accountSource({ mode });
-  const minimum = fields.action === 'metadata' ? levels.manage : levels.admin;
+  const minimum = levels[settingsRole(fields)];
   await pool.query(`
     INSERT INTO collection_settings_forms (id, ${session}, collection_id, fields, interrupted)
     SELECT $1, s.id, a.id, $4, true FROM ${session}s s JOIN collection_access(s.principal_id) a ON a.id=$3
@@ -42,7 +47,7 @@ export async function submitSettings(storage: EntryStorage, sessions: SessionSto
   actor: Actor | { id: undefined; sessionId: string }, mode: Authority['mode'], cid: string, form: Form) {
   const { pool } = storage;
   const fields = settingsFields(form);
-  const role = ['metadata', 'refresh'].includes(form.action) ? 'manage' : 'admin';
+  const role = settingsRole(form);
   try {
     if (!actor.id) throw new AuthorizationRequired();
     const manager = actor;
@@ -66,7 +71,6 @@ export async function submitSettings(storage: EntryStorage, sessions: SessionSto
       if (!actor.id || ![409, 422].includes(error.status)) throw error;
       return correction(pool, sessions, actor, cid, fields, error.status);
     }
-    if (form.returnTo) throw error;
     const id = await holdSettings(pool, actor.sessionId, mode, cid, fields);
     const challenge = error instanceof ConfirmationRequired ? 'step-up' as const
       : error instanceof AuthorizationRequired ? 'continue' as const : undefined;
@@ -80,56 +84,70 @@ async function correction(pool: Pool, sessions: SessionStore, actor: Actor, cid:
   const previous = await loadPolicy(pool, cid, actor.id);
   if (!previous) throw new AdminError(404);
   return writeCollection(sessions, actor, {
-    previous, revision: String(previous.policy_revision), role: fields.action === 'metadata' ? 'manage' : 'admin',
+    previous, revision: String(previous.policy_revision), role: settingsRole(fields),
     async commit({ item }) {
       return { item, fields, status: fields.revision === String(item.policy_revision) ? status : 409 };
     },
   });
 }
 
-export async function settingsReview(pool: Pool, sessions: SessionStore, actor: Actor, cid: string, id: string,
-  storage: EntryStorage, mode: Authority['mode'], submission?: Form) {
+export async function settingsReview(storage: EntryStorage, sessions: SessionStore, actor: Actor, cid: string, id: string,
+  mode: Authority['mode'], submission?: Form) {
+  const { pool, store } = storage;
   const previous = await loadPolicy(pool, cid, actor.id);
   if (!previous) throw new AdminError(404);
   requireLevel(previous, levels.manage);
   const { session } = accountSource({ mode });
-  const { rows: [draft] } = await pool.query<{ fields: Form }>(`
-    SELECT fields FROM collection_settings_forms WHERE id=$1 AND collection_id=$2 AND ${session}=$3 AND interrupted
-  `, [id, cid, actor.sessionId]);
-  if (draft) {
+  // The web role can insert or discard a proposal, never change its fields.
+  const selection = `FROM collection_settings_forms WHERE id=$1 AND collection_id=$2 AND ${session}=$3`;
+  const params = [id, cid, actor.sessionId];
+  const { rows: [row] } = await pool.query<{ fields: Form; interrupted: boolean }>(
+    'SELECT fields, interrupted ' + selection, params);
+  if (!row) throw new AdminError(404);
+  const { fields } = row;
+  if (row.interrupted) {
     if (submission) throw new AdminError(422);
-    return correction(pool, sessions, actor, cid, draft.fields, 200);
+    return correction(pool, sessions, actor, cid, fields, 200);
   }
   requireLevel(previous, levels.admin);
-  const files = publicationWithdrawal(storage, previous.id);
+  const next = fields.action === 'policy' ? policy(fields) : undefined;
+  if (!next && submission?.action === 'edit') throw new AdminError(422);
   const confirm = submission?.action === 'confirm';
+  const files = publicationWithdrawal(storage, previous.id);
   const result = await writeCollection(sessions, actor, {
-    withLock: confirm ? files.withLock : undefined,
-    role: 'admin', previous, revision: String(previous.policy_revision),
+    role: 'admin', previous, revision: fields.revision,
+    withLock: confirm && previous.public_level && !next?.public_level ? files.withLock : undefined,
     async prepare({ db, item, authority }) {
-      const { session } = accountSource(authority);
-      const { rows: [row] } = await db.query<{ fields: Form }>(`
-        SELECT fields FROM collection_settings_forms WHERE id=$1 AND collection_id=$2 AND ${session}=$3 AND NOT interrupted
-      `, [id, cid, actor.sessionId]);
-      if (!row) throw new AdminError(404);
-      const { fields } = row;
-      const next = fields.action === 'policy' ? policy(fields) : undefined;
+      // Another request may have consumed this review while we waited.
+      if (!(await db.query('SELECT ' + selection, params)).rowCount) throw new AdminError(404);
       const review = createHmac('sha256', actor.sessionId).update(JSON.stringify([
         'settings', id, actor.id, authority.authorizationRevision, cid, item.policy_revision, item.name,
         item.country, item.region, item.public_level, item.registered_level, item.require_site_grant, fields,
       ])).digest('base64url');
-      const stale = fields.revision !== String(item.policy_revision) || !!submission && submission.review !== review;
-      if (stale) return { fields, stale };
+      if (submission && submission.review !== review) throw new AdminError(409);
       if (confirm && item.public_level && !next?.public_level) await files.prepare(db);
-      return { fields, next, review, stale };
+      return review;
     },
-    async commit({ db, item, prepared }) {
-      if (prepared.stale) return { item, fields: prepared.fields, status: 409 };
-      if (confirm) await administer(db, item, actor.id, prepared.fields, () => files.withdraw(db));
+    async commit({ db, item, prepared: review }) {
+      if (confirm) await administer(db, item, actor.id, fields, () => files.withdraw(db));
       if (submission) await db.query('DELETE FROM collection_settings_forms WHERE id=$1', [id]);
-      return { item, ...prepared };
+      const edit = submission?.action === 'edit' ? await holdSettings(db, actor.sessionId, mode, cid, fields) : undefined;
+      return { item, next, review, edit };
     },
-  }).catch(files.rollback);
+  }).catch(files.rollback).catch(error => {
+    if (error instanceof AdminError && error.status === 409) return correction(pool, sessions, actor, cid, fields, 409);
+    throw error;
+  });
+  if ('status' in result) return result;
   await files.committed();
-  return result;
+  // Visibility is committed. Reconciliation can repair a failed projection.
+  if (confirm && store && next?.public_level && !result.item.public_level) {
+    try {
+      await publishMedia(pool, store, result.item.id);
+    } catch {
+      failures.unavailable++;
+      return { ...result, mediaPending: true };
+    }
+  }
+  return { ...result, mediaPending: false };
 }

@@ -178,6 +178,8 @@ export default {
   accountHelp: 'Use the internal SignPuddle ID or local account ID on the recipient’s My session page.',
   staleSettings: 'Nothing changed. Compare your entries with the current Collection before submitting again.',
   resumeSettings: 'Your changes have not been saved. Check the fields and submit again.',
+  editAccess: 'Edit access',
+  mediaPending: 'Public access was saved. Some media may be unavailable until the next media check.',
   reviewAccess: 'Review access', reviewArchive: 'Review archive', confirmArchive: 'Confirm archive',
   publicHelp: 'Anyone can read this Collection, its Entries and public media. Signed-in readers get at least public access. Explicit grants can give more access.',
   withdrawHelp: 'Public media and Static Exports will be withdrawn.',

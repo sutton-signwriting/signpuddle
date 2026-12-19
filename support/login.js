@@ -17,6 +17,12 @@ export function grantConfirmation(html) {
   return review;
 }
 
+export async function submitWithReview(get, origin, cookie, path, form) {
+  const send = (url, data) => get(url, { method: 'POST', redirect: 'manual', headers: { origin, cookie },
+    body: new URLSearchParams({ csrf: form.csrf, ...data }) });
+  return confirmSettings(await send(path, form), get, send);
+}
+
 export async function confirmSettings(response, get, post) {
   const url = response.headers.get('location');
   if (!url?.includes('/admin/settings/')) return response;
