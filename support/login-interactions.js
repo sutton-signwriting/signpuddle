@@ -5,6 +5,8 @@ import { parseCookie } from 'cookie';
 const emailInput = '<label>Email <input type="email" name="email"></label>';
 const passwordInput = '<label>Password <input type="password" name="password"></label>';
 
+const loginSession = req => parseCookie(req.headers.cookie ?? '')['__Host-login-session'];
+
 // Only Login sees credentials or mail. Each form advances the same pushed
 // request, and only consent can release an authorization code.
 export function loginInteractions(app, issuer, defaultSubject, approve) {
@@ -12,14 +14,22 @@ export function loginInteractions(app, issuer, defaultSubject, approve) {
   const mail = [];
   let now = 0;
   const links = new Map();
-  app.get('/login', (_req, res) => res.send('Standalone sign in'));
+  const accounts = new Map();
+  const matches = new Map();
+  app.get('/login', (_req, res) => res.send(
+    `<form method="post">${emailInput}${passwordInput}<button>Sign in</button></form>`));
+  app.post('/login', express.urlencoded({ extended: false }), (req, res) => {
+    const account = accounts.get(req.body.email);
+    if (!account || account.password !== req.body.password) return res.sendStatus(403);
+    res.cookie('__Host-login-session', randomUUID(), { secure: true, httpOnly: true, sameSite: 'lax' });
+    res.send('Signed in');
+  });
+
   app.get('/reset/:token', (req, res) => {
     const reset = links.get(req.params.token);
     if (!reset) return res.sendStatus(422);
     reset(res);
   });
-  const accounts = new Map();
-  const matches = new Map();
 
   app.post('/decision/:id', express.urlencoded({ extended: false }), (req, res) => {
     const next = prompts.get(req.params.id);
@@ -29,6 +39,7 @@ export function loginInteractions(app, issuer, defaultSubject, approve) {
   });
 
   function start(res, params) {
+    const initialSession = loginSession(res.req);
     const deadline = now + 600;
     let finished = false;
     const name = '__Host-interaction-' + randomUUID();
@@ -38,7 +49,9 @@ export function loginInteractions(app, issuer, defaultSubject, approve) {
     let current;
     const context = params.signpuddle ? 'Entry ' + params.signpuddle.split(':')[1] + ' · ' + new URL(params.redirect_uri).host : '';
 
-    function prompt(res, fields, next, standalone = false) {
+    function prompt(res, fields, next, { reset = false } = {}) {
+      if (active(res.req) && loginSession(res.req) !== initialSession) return res.sendStatus(403);
+      const standalone = reset && !active(res.req);
       if (params.signpuddle) res.set({
         'Cross-Origin-Opener-Policy': 'same-origin',
         'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'",
@@ -50,8 +63,12 @@ export function loginInteractions(app, issuer, defaultSubject, approve) {
         current = id;
       }
       prompts.set(id, (res, body) => {
-        if (standalone) return next(res, body);
-        if (!active(res.req)) return res.sendStatus(403);
+        if (standalone) return next(res, body, true);
+        if (!active(res.req)) {
+          if (reset) return res.status(422).send('<p role="alert">Open your email link again to reset your password.</p>');
+          return res.sendStatus(403);
+        }
+        if (loginSession(res.req) !== initialSession) return res.sendStatus(403);
         if (body.action === 'cancel') {
           finished = true;
           const query = new URLSearchParams({ state: params.state, iss: issuer, error: 'access_denied' });
@@ -71,6 +88,20 @@ export function loginInteractions(app, issuer, defaultSubject, approve) {
       });
     }
 
+    function offerLinking(res, account) {
+      if (!account.deferred.length) return consent(res, account.sub);
+      const choices = account.deferred.map((name, i) =>
+        `<label><input type="checkbox" name="link${i}">${name}</label>`).join('');
+      prompt(res, choices + '<button>Confirm choices</button><button name="action" value="skip">Skip for now</button>',
+        (res, body) => {
+          if (body.action !== 'skip') {
+            account.linked = account.deferred.filter((_, i) => body['link' + i]);
+            account.deferred = account.deferred.filter(name => !account.linked.includes(name));
+          }
+          consent(res, account.sub);
+        });
+    }
+
     function register(res) {
       prompt(res, emailInput + passwordInput + '<button>Create account</button>', (res, { email, password }) => {
         const code = String(randomInt(100000, 1000000));
@@ -81,17 +112,7 @@ export function loginInteractions(app, issuer, defaultSubject, approve) {
             if (accounts.has(email)) return res.sendStatus(409);
             const account = { sub: randomUUID(), password, linked: [], deferred: matches.get(email) ?? [] };
             accounts.set(email, account);
-            if (!account.deferred.length) return consent(res, account.sub);
-            const choices = account.deferred.map((name, i) =>
-              `<label><input type="checkbox" name="link${i}">${name}</label>`).join('');
-            prompt(res, choices + '<button>Confirm choices</button><button name="action" value="skip">Skip for now</button>',
-              (res, body) => {
-                if (body.action !== 'skip') {
-                  account.linked = account.deferred.filter((_, i) => body['link' + i]);
-                  account.deferred = account.deferred.filter(name => !account.linked.includes(name));
-                }
-                consent(res, account.sub);
-              });
+            offerLinking(res, account);
           });
         }
         verify(res);
@@ -118,14 +139,13 @@ export function loginInteractions(app, issuer, defaultSubject, approve) {
         const expires = now + 1800;
         links.set(token, res => {
           if (now >= expires) return res.sendStatus(422);
-          const standalone = !active(res.req);
-          prompt(res, passwordInput + '<button>Reset password</button>', (res, { password }) => {
+          prompt(res, passwordInput + '<button>Reset password</button>', (res, { password }, standalone) => {
             if (!links.delete(token) || now >= expires) return res.sendStatus(422);
             account.password = password;
             const status = '<p role="status">Password reset</p>';
             if (standalone) return res.send(status + '<a href="/login">Sign in</a>');
             prompt(res, status + '<button>Sign in</button>', res => signIn(res, account));
-          }, standalone);
+          }, { reset: true });
         });
       }
       prompt(res, '<p role="status">Check your email</p><button name="action" value="resend">Resend link</button><button>Sign in</button>',

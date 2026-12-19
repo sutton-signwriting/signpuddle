@@ -1254,9 +1254,8 @@ async function register(login, email) {
   await login.getByLabel('Email').fill(email);
   await login.getByLabel('Password').fill('synthetic first password');
   await login.getByRole('button', { name: 'Create account' }).click();
-  const mail = provider.interactions.mail.at(-1);
-  assert.equal(mail.to, email);
-  const code = mail.text.match(/\b\d{6}\b/)[0];
+  assert.match(await login.locator('body').innerText(), /Entry 1 · test\.signpuddle\.org/);
+  const code = latestMailFor(email).match(/\b\d{6}\b/)[0];
   await login.getByLabel('Verification code').fill('000000');
   await login.getByRole('button', { name: 'Verify email' }).click();
   assert.doesNotMatch(await login.content(), /HistoricalWriter|DeferredWriter/);
@@ -1286,6 +1285,7 @@ async function noPartnerSession(page) {
 
 async function confirmTask({ page, login, url, pushed }, task, sub, expired = false) {
   assert.equal(new URL(login.url()).origin, issuer);
+  assert.match(await login.locator('body').innerText(), /Entry 1 · test\.signpuddle\.org/);
   await noPartnerSession(page);
   if (expired) {
     await owner.query(`UPDATE auth_transactions SET save_expires_at=clock_timestamp()
@@ -1356,11 +1356,16 @@ async function requestReset(login, email) {
   return login.getByRole('status').innerText();
 }
 
-function resetLink(email) {
+function latestMailFor(email) {
   const mail = provider.interactions.mail.at(-1);
   assert.equal(mail.to, email);
-  assert.equal(new URL(mail.text).origin, issuer);
   return mail.text;
+}
+
+function resetLink(email) {
+  const link = latestMailFor(email);
+  assert.equal(new URL(link).origin, issuer);
+  return link;
 }
 
 async function completeReset(login, link) {
@@ -1382,7 +1387,7 @@ test('recovery requires the latest link, renewed sign-in by the same account and
   const { accounts, mail } = provider.interactions;
   const email = 'known@example.test';
   const other = 'other@example.test';
-  const sub = '9a3efced-f923-4646-8453-21ea37760e26';
+  const sub = 'aeaaeb42-3207-48ae-ab7b-bddf20aae101';
   accounts.set(other, { sub: '9a3efced-f923-4646-8453-21ea37760e27', password: 'other password' });
   for (const javaScriptEnabled of [false, true]) {
     for (const task of tasks) {
@@ -1417,18 +1422,32 @@ test('cancelling recovery or losing the interaction leaves only standalone reset
   const browser = await interactiveReader(t);
   const email = 'reset@example.test';
   const { accounts, advance } = provider.interactions;
-  accounts.set(email, { sub: '9a3efced-f923-4646-8453-21ea37760e26', password: 'old password' });
   const before = await sessionState();
-  for (const outcome of ['cancel', 'lost', 'lapse', 'expire']) {
+  for (const outcome of ['cancel', 'lost', 'lapse', 'during', 'expire']) {
+    accounts.set(email, { sub: '9a3efced-f923-4646-8453-21ea37760e26', password: 'old password' });
     const { page, login, url } = await beginTask(browser, outcome !== 'cancel', 'en', 'Sign in to save');
     await requestReset(login, email);
     const link = resetLink(email);
     if (outcome === 'cancel') {
       await returnFromLogin(page, login, 'Cancel', url);
       assert.equal(await page.locator(':focus').innerText(), 'Sign in to save');
+    } else if (outcome === 'lost') {
+      await login.context().clearCookies({ domain: new URL(issuer).hostname });
+    } else if (outcome === 'during') {
+      await login.goto(link);
+      await login.getByLabel('Password').fill('must not take effect');
+      advance(600);
+      const [rejected] = await Promise.all([
+        login.waitForResponse(r => r.request().method() === 'POST'),
+        login.getByRole('button', { name: 'Reset password' }).click(),
+      ]);
+      assert.equal(rejected.status(), 422);
+      await login.getByRole('alert').waitFor();
+      assert.doesNotMatch(await login.content(), /signpuddle.org|Entry 1|example.test/);
+      assert.equal(accounts.get(email).password, 'old password');
+      await noPartnerSession(page);
     } else {
-      if (outcome === 'lost') await login.context().clearCookies({ domain: new URL(issuer).hostname });
-      else advance(outcome === 'lapse' ? 600 : 1800);
+      advance(outcome === 'lapse' ? 600 : 1800);
     }
     if (outcome === 'expire') {
       assert.equal((await login.goto(link)).status(), 422);
@@ -1469,8 +1488,13 @@ test('another registration cannot read a saved or late draft, and recovery rejec
   await page.getByRole('button', { name: 'Save draft' }).click();
   await context.clearCookies();
   await text.fill('late private draft');
-  await page.getByRole('button', { name: 'Publish' }).click();
+  const [late] = await Promise.all([
+    page.waitForResponse(r => r.url() === create && r.request().method() === 'POST'),
+    page.getByRole('button', { name: 'Publish' }).click(),
+  ]);
+  assert.equal(late.status(), 401);
   assert.doesNotMatch(await page.content(), /private draft/);
+  assert.deepEqual((await owner.query('SELECT id FROM entries WHERE collection_id=$1', [cid])).rows, [{ id: eid }]);
 
   const signup = await openTask(page, false, 'en', 'Sign in to save');
   await register(page, 'second@example.test');
@@ -1549,4 +1573,26 @@ test('changing the partner session before approval or cancellation rejects the r
     await saves(0);
     await page.context().close();
   }
+});
+
+test('a different Login session cannot open the reset link with another account’s task', async t => {
+  const browser = await interactiveReader(t);
+  const { page, login } = await beginTask(browser, true, 'en', 'Sign in to save');
+  const email = 'waiting@example.test';
+  const other = 'switch@example.test';
+  const { accounts } = provider.interactions;
+  accounts.set(email, { sub: '9a3efced-f923-4646-8453-21ea37760e26', password: 'old password' });
+  accounts.set(other, { sub: '9a3efced-f923-4646-8453-21ea37760e27', password: 'second password' });
+  const before = await sessionState();
+  await requestReset(login, email);
+  const link = resetLink(email);
+  const tab = await page.context().newPage();
+  tab.setDefaultTimeout(4000);
+  await tab.goto(issuer + '/login');
+  await enterCredentials(tab, other, 'second password');
+  assert.equal((await login.goto(link)).status(), 403);
+  assert.doesNotMatch(await login.content(), /Entry 1|signpuddle.org|example.test/);
+  assert.equal(accounts.get(email).password, 'old password');
+  await noPartnerSession(page);
+  assert.deepEqual(await sessionState(), before);
 });
