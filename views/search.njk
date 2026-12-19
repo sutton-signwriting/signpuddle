@@ -23,7 +23,7 @@
   {% if not (result.items or result.counts).length %}
   <p role="status" tabindex="-1" autofocus>
     {% if result.total %}{{ t.emptyPage }} <a href="{{ firstPage }}">{{ t.firstPage }}</a>
-    {% else %}{{ t.noSaved if list == "saved" or list == "visit" else (t.noMine if list == "mine" else t.noMatches) }} <a href="#{{ search.type }}">{{ t.editSearch }}</a> · <a href="{{ root }}">{{ t.browseEntries }}</a>
+    {% else %}{{ emptyResults }} <a href="#{{ search.type }}">{{ t.editSearch }}</a> · <a href="{{ root }}">{{ t.browseEntries }}</a>
     {% endif %}
   </p>
   {% endif %}

@@ -290,7 +290,7 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
     remove: index ? select(focus.part, focus.path[index - 1].key) : clear,
   })) ?? [];
   const frequency = {
-    ...state, select, crumbs, returnSelected,
+    ...state, select, crumbs, returnSelected: origin.selection, returnHit: originHit,
     back: link(returnPage, { entry: returnSelected, hit: returnHit })
       + (!invalid && returnSelected ? '#' + (returnHit ?? 'card') + '-' + returnSelected : ''),
     group: link(1, { view: 'group' }), base: link(1, { view: 'base' }), symbol: link(1, { view: 'symbol' }),
@@ -355,8 +355,15 @@ export function splitContext(cid: string, eid: string, params: Record<string, un
   if (results.invalid || ('ignored' in results && results.ignored.some(key => key in options))) return;
   const hit = 'hit' in results ? results.hit : undefined;
   const back = results.path();
-  const returnSelected = 'frequency' in results ? results.frequency.returnSelected : undefined;
-  return { back, hit, returnSelected, list: results.list, topic: results.topic, path: splitPath(browsePage({ cid, eid }).path(), back, hit) };
+  return { back, hit, results, path: splitPath(browsePage({ cid, eid }).path(), back, hit) };
+}
+
+export function withoutFrequencyOrigin(path: string) {
+  const [base, query] = path.split('?');
+  const params = new URLSearchParams(query);
+  params.delete('returnSelected');
+  params.delete('returnHit');
+  return base + '?' + params;
 }
 
 // Removing a Saved Entry also invalidates its selection and any matching position.

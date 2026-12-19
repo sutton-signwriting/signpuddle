@@ -780,7 +780,8 @@ test('a local reader returns to the selected Saved Entry without moving visit bo
   const { rows: [entry] } = await owner.query(`WITH book AS (
     INSERT INTO collections(name,kind,icon,language,country,public_level,published)
     VALUES ('Visit','dictionary','📘','Libras','BR',1,true) RETURNING id
-  ) INSERT INTO entries(collection_id, sign) SELECT id, 'M520x520S10000490x490' FROM book
+  ) INSERT INTO entries(collection_id, sign, owner_id)
+    SELECT id, 'M520x520S10000490x490', principal_id FROM book CROSS JOIN local_accounts WHERE login='visitreader'
     RETURNING collection_id, id`);
   const root = origin + '/en/collections/' + entry.collection_id;
   const browser = await chromium.launch();
@@ -796,6 +797,7 @@ test('a local reader returns to the selected Saved Entry without moving visit bo
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Sign in' }).click();
   assert.equal(page.url(), root + '/entries/' + entry.id + '?from=browse&list=visit');
+  assert.ok(await page.getByRole('link', { name: 'Edit Entry' }).isVisible());
   assert.equal(await page.getByRole('link', { name: 'Share Entry' }).getAttribute('href'),
     '/en/collections/' + entry.collection_id + '/entries/' + entry.id);
   await page.locator('[rel=up]').click();
@@ -808,6 +810,15 @@ test('a local reader returns to the selected Saved Entry without moving visit bo
   await page.getByRole('link', { name: 'Saved', exact: true }).click();
   await page.getByRole('button', { name: 'Remove from account' }).click();
   assert.match(await page.locator('main').innerText(), /No saved Entries/);
+  await owner.query(`INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
+    SELECT collection_id,owner_id,1,owner_id,'synthetic' FROM entries WHERE id=$1`, [entry.id]);
+  await owner.query('UPDATE collections SET public_level=0 WHERE id=$1', [entry.collection_id]);
+  assert.equal((await page.goto(root + '/entries/' + entry.id)).status(), 200);
+  for (const path of ['?list=visit', '/search?type=symbol&q=100&list=visit', '/entries/' + entry.id + '?from=browse&list=visit']) {
+    assert.equal((await page.goto(root + path)).status(), 404);
+    assert.ok(!(await page.content()).includes(entry.id));
+  }
+  await owner.query('UPDATE collections SET public_level=1 WHERE id=$1', [entry.collection_id]);
   await page.context().clearCookies({ name: '__Host-signpuddle' });
   await page.goto(root + '?list=saved');
   assert.ok(await page.getByRole('button', { name: 'Remove from this visit' }).isVisible());
@@ -1015,4 +1026,39 @@ test('local import approval needs a new review after password confirmation', asy
   await work();
   assert.match(await (await get(job, cookie)).text(), /Entries applied 1/);
   assert.match(await (await get(collection, cookie)).text(), /Orchid/);
+});
+
+test('browser Back rechecks an overlapping Saved search with the new local account', async t => {
+  const first = await operator('Search first');
+  const second = await operator('Search second');
+  const { root, cid } = await localAssignmentCollection(first, 2);
+  const { rows: [previous, shared] } = await owner.query('SELECT id FROM entries WHERE collection_id=$1 ORDER BY id', [cid]);
+  await owner.query('INSERT INTO saved_entries VALUES ($1,$3),($1,$4),($2,$4)', [first.id, second.id, previous.id, shared.id]);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const javaScriptEnabled of [false, true]) {
+    const page = await localPage(browser, { javaScriptEnabled });
+    page.setDefaultTimeout(4000);
+    async function useAccount(reader) {
+      const [name, value] = reader.cookie.split('=');
+      await page.context().addCookies([{ name, value, url: origin, secure: true, httpOnly: true }]);
+    }
+    await useAccount(first);
+    const path = root + '/search?type=symbol&q=100&list=saved&frequency=base&returnPage=1' +
+      '&returnSelected=' + previous.id + '&returnHit=sign-1&focus=spatial.S100';
+    await page.goto(origin + path);
+    assert.match(await page.locator('main').innerText(), /Entries \(2\)/);
+    const open = page.locator('#open-' + shared.id);
+    await open.click();
+    await useAccount(second);
+    await page.goBack();
+    assert.match(await page.locator('main').innerText(), /Entries \(1\)/);
+    assert.ok(!(await page.content()).includes(previous.id));
+    assert.ok(!page.url().includes(previous.id));
+    await open.click();
+    assert.equal(await page.locator('[rel=bookmark]').getAttribute('href'), root + '/entries/' + shared.id);
+    assert.ok(!(await page.content()).includes(previous.id));
+    assert.ok(!page.url().includes(previous.id));
+    await page.context().close();
+  }
 });

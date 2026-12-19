@@ -6,7 +6,7 @@
 {% endmacro %}
   <nav class="lists" aria-label="{{ t.entries }}">
     <a href="{{ allLink }}"{% if not list %} aria-current="page"{% endif %}>{{ t.all }}</a>
-    <a href="{{ savedLink }}"{% if list == "saved" or (list == "visit" and not signedIn) %} aria-current="page"{% endif %}>{{ t.savedEntries }}</a>
+    <a href="{{ savedLink }}"{% if activeSaved %} aria-current="page"{% endif %}>{{ t.savedEntries }}</a>
     {% if list == "visit" and signedIn %}<a href="{{ visitLink }}" aria-current="page">{{ t.visitSaved }}</a>{% endif %}
     {% if signedIn %}<a href="{{ mineLink }}"{% if list == "mine" %} aria-current="page"{% endif %}>{{ t.mine }}</a>{% endif %}
   </nav>

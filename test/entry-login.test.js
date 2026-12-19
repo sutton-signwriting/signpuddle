@@ -268,9 +268,7 @@ test('a Saved Split hit keeps its visit anchor and drops an unavailable selectio
   const visit = await fetch(origin + entry);
   const cookie = visit.headers.getSetCookie().find(c => c.startsWith('__Host-signpuddle-visit=')).split(';')[0];
   const action = entry + '/bookmark';
-  const form = (await visit.text()).split('action="' + action + '"')[1].split('</form>')[0];
-  const values = Object.fromEntries(Array.from(form.matchAll(/name="(\w+)" value="([^"]*)"/g),
-    ([, key, value]) => [key, value.replaceAll('&amp;', '&')]));
+  const values = bookmarkValues(await visit.text(), action);
   assert.equal((await submitSave({ origin, cookie, action, values })).status, 303);
   const page = await fetch(origin + entry + query + '&returnSelected=' + other + '&returnHit=sign-1' + focus, {
     headers: { cookie },
@@ -482,13 +480,17 @@ async function finishSave(flow, origin = base) {
   return { cookie, origin, read, path: location(response) };
 }
 
+function bookmarkValues(html, action) {
+  const form = html.split('action="' + action + '"')[1]?.split('</form>')[0];
+  assert.ok(form, 'Expected a bookmark form for ' + action);
+  return Object.fromEntries(Array.from(form.matchAll(/name="(\w+)" value="([^"]*)"/g),
+    ([, key, value]) => [key, value.replaceAll('&amp;', '&')]));
+}
+
 async function saveForm(reader, path = reader.path) {
   const html = await reader.read(path);
   const action = entry + '/save';
-  const form = html.split('action="' + action + '"')[1]?.split('</form>')[0];
-  assert.ok(form, 'Expected an account save form');
-  const values = Object.fromEntries(Array.from(form.matchAll(/name="(\w+)" value="([^"]*)"/g),
-    ([, key, value]) => [key, value.replaceAll('&amp;', '&')]));
+  const values = bookmarkValues(html, action);
   return { ...reader, html, action, values };
 }
 

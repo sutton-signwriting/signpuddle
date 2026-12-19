@@ -335,7 +335,11 @@ test('switching accounts rechecks both selections even when the focused Saved hi
     shared + '?from=search&' + query + report + '&hit=sign-1']) {
     const before = await form(first, path, shared);
     assert.ok(before.html.includes(old));
-    const after = await form(second, path, shared);
+    const redirect = await get(second, path);
+    assert.equal(redirect.status, 302);
+    const cleaned = redirect.headers.get('location');
+    assert.doesNotMatch(cleaned, /returnSelected|returnHit/);
+    const after = await form(second, cleaned, shared);
     assert.ok(!after.html.includes(old), 'previous selection survived a switch');
     assert.doesNotMatch(after.html, /Rose 001|returnHit/);
     if (path.startsWith(shared)) assert.ok(after.html.includes('rel="bookmark" href="' + shared + '"'));
@@ -349,18 +353,28 @@ test('switching accounts rechecks both selections even when the focused Saved hi
   }
 });
 
-test('switching a personal Inline search to Word preserves the reading choices', async () => {
-  const reader = await signIn();
+async function useAccount(page, reader) {
+  const [name, value] = reader.cookie.split('=');
+  await page.context().addCookies([{ name, value, url: reader.base, secure: true, httpOnly: true }]);
+}
+
+test('switching a personal Inline search to Word preserves the reading choices', async t => {
+  const { first } = await personalRoses(t);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
+  page.setDefaultTimeout(4000);
+  await useAccount(page, first);
   const filters = 'spoken=pt&topic=Garden&sort=desc&list=mine&layout=columns';
-  const html = await (await get(reader, collection + '/search?type=symbol&q=100&' + filters)).text();
-  const word = html.match(/class="modes"[^>]*>\s*<a href="([^"]+)"/)[1].replaceAll('&amp;', '&');
-  assert.equal(word, collection + '/search?' + filters);
-  const page = await get(reader, word);
-  assert.equal(page.status, 200);
-  const form = await page.text();
-  for (const [key, value] of new URLSearchParams(filters)) {
-    assert.ok(form.includes('name="' + key + '" value="' + value + '"'));
-  }
+  await page.goto(origin + collection + '/search?type=symbol&q=100&' + filters);
+  await page.getByRole('link', { name: 'Search by word' }).click();
+  await page.getByLabel('Word', { exact: true }).fill('Rose');
+  await page.getByLabel('Match').selectOption('prefix');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  assert.equal(await page.getByRole('heading', { level: 2 }).innerText(), 'Entries (14)');
+  assert.equal(await page.locator('.lists [aria-current]').innerText(), 'Mine');
+  assert.equal(await page.locator('.layouts [aria-current]').innerText(), 'Columns');
+  assert.equal(await page.locator('li a.open').first().innerText(), 'Rosa 029 · Rose 029');
 });
 
 async function personalRoses(t) {
@@ -383,7 +397,7 @@ async function personalRoses(t) {
     FROM unnest($1::uuid[]) WITH ORDINALITY AS r(id,n) WHERE e.id=r.id`, [ids, left, right]);
   await owner.query(`INSERT INTO terms(entry_id,ordinal,term,language)
     SELECT id,2,'Rosa ' || lpad(n::text,3,'0'),'pt' FROM unnest($1::uuid[]) WITH ORDINALITY AS r(id,n)`, [ids]);
-  return { first, second, left, right, paths, ids };
+  return { first, second, right, paths, ids };
 }
 
 test('personal frequency keeps both pages and positions through term and interface changes in every layout', async t => {
@@ -398,8 +412,7 @@ test('personal frequency keeps both pages and positions through term and interfa
       const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true, hasTouch: true,
         extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.' + address++ } });
       page.setDefaultTimeout(4000);
-      const [name, value] = first.cookie.split('=');
-      await page.context().addCookies([{ name, value, url: origin, secure: true, httpOnly: true }]);
+      await useAccount(page, first);
       const root = origin + collection.replace('/en/', '/' + locale + '/');
       const previous = list === 'mine' ? ids[26] : ids[13];
       const start = root + '/search?type=query&q=QS100uu&spoken=en&topic=Garden&sort=asc&list=' + list +
@@ -510,4 +523,34 @@ test('a session closed while waiting for the Saved frequency scan cannot disclos
   assert.equal(response.status, 404);
   assert.equal(response.headers.get('cache-control'), 'private, no-store');
   assert.doesNotMatch(await response.text(), /Rose|Garden|S100|Jardim/);
+});
+
+test('Split rechecks Mine if ownership changes while account controls load', async t => {
+  const { first, right, ids, paths } = await personalRoses(t);
+  const path = paths[0] + '?from=search&type=symbol&q=100&list=mine&hit=sign-1';
+  assert.equal((await get(first, path)).status, 200);
+  const changed = await whileBlocked(() => get(first, path),
+    { text: 'UPDATE entries SET owner_id=$1 WHERE id=$2', values: [right, ids[0]] },
+    'LOCK saved_entries IN ACCESS EXCLUSIVE MODE');
+  assert.equal(changed.status, 404);
+  assert.doesNotMatch(await changed.text(), /Rosa 001|Rose 001|Garden|sign-1/);
+});
+
+test('edits invalidate stale Split hits and frequency origins even when both Entries stay Saved', async t => {
+  const { first, ids, paths } = await personalRoses(t);
+  const options = 'type=symbol&q=100&list=saved';
+  const report = '&frequency=base&returnPage=2&returnSelected=' + ids[13] + '&returnHit=signtext-2&focus=spatial.S100';
+  const hit = paths[0] + '?from=search&' + options + '&hit=signtext-2' + report;
+  assert.equal((await get(first, hit)).status, 200);
+  await owner.query("UPDATE entries SET signtext='M520x520S15a10490x490' WHERE id=$1", [ids[13]]);
+  for (const path of [hit, collection + '/search?' + options + report]) {
+    const cleaned = await get(first, path);
+    assert.equal(cleaned.status, 302);
+    assert.doesNotMatch(cleaned.headers.get('location'), /returnSelected|returnHit/);
+    assert.equal((await get(first, cleaned.headers.get('location'))).status, 200);
+  }
+  await owner.query("UPDATE entries SET signtext='M520x520S15a10490x490 M520x520S15a10490x490' WHERE id=$1", [ids[0]]);
+  const rejected = await get(first, hit);
+  assert.equal(rejected.status, 404);
+  assert.doesNotMatch(await rejected.text(), /Rosa 001|Rose 001|signtext-2/);
 });

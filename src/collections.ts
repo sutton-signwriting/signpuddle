@@ -154,16 +154,6 @@ export function listFilter(values: unknown[], list?: EntryList, column = 'entry_
   return `AND ${column} IN (SELECT entry_id FROM saved_entries WHERE principal_id=$${values.push(list.principal)})`;
 }
 
-// Split and frequency can refer to Entries outside the visible page.
-export async function personalSelections(db: Pool, cid: string, actor: string | undefined, list: EntryList,
-  topic: string | undefined, ids: string[]) {
-  const values: unknown[] = [actor, cid, ids, topic];
-  const { rows } = await db.query<{ id: string }>(`${readScope(actor)}
-    SELECT id FROM readable WHERE collection_id=$2 AND id=ANY($3::uuid[])
-      AND ($4::text IS NULL OR topic=$4) ${listFilter(values, list, 'id')}`, values);
-  return new Set(rows.map(row => row.id));
-}
-
 type CollectionPage = { entryList?: EntryList; page: number; selection?: string; topic?: string; spoken?: string; sort: Sort };
 
 export async function findCollection(db: Pool, id: string, { page, selection, topic, spoken, sort, entryList }: CollectionPage,
