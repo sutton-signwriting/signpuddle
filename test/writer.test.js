@@ -1367,12 +1367,16 @@ const newerEdit = {
   text: 'A tree', source: 'Shared source',
 };
 
+async function saveBeforePublication(first, second, draft = privateEdit, publication = newerEdit) {
+  assert.equal((await post(edit, first, { ...await form(edit, first), action: 'save', ...draft })).status, 303);
+  assert.equal((await post(edit, second, { ...await form(edit, second), action: 'publish', ...publication })).status, 303);
+}
+
 async function competingEdits(draft = privateEdit) {
   await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
   const first = await signIn();
   const second = await signIn();
-  assert.equal((await post(edit, first, { ...await form(edit, first), action: 'save', ...draft })).status, 303);
-  assert.equal((await post(edit, second, { ...await form(edit, second), action: 'publish', ...newerEdit })).status, 303);
+  await saveBeforePublication(first, second, draft);
   return { first, second };
 }
 
@@ -1414,7 +1418,12 @@ test('choosing published notes and SignWriting with draft terms changes only the
   for (const value of Object.values(reviewed)) assert.ok(review.includes(value));
   assert.doesNotMatch(review, /Private note|Pine/);
   assert.match(await (await get(entry)).text(), /Pine/);
-  assert.equal((await post(edit, first, choices)).status, 409);
+  const replay = await post(edit, first, choices);
+  assert.equal(replay.status, 409);
+  assert.doesNotMatch(await replay.text(), /Published note|Private note|Oak|Pine/);
+  assert.deepEqual((await owner.query('SELECT revision, base_revision, payload FROM drafts')).rows,
+    [{ revision: 2, base_revision: 2, payload: reviewed }]);
+  assert.deepEqual((await owner.query('SELECT revision, detail FROM entries')).rows, [{ revision: 2, detail: newerEdit.detail }]);
   const published = await post(edit, first, { ...await form(edit, first), ...reviewed, action: 'publish' });
   assert.equal(published.status, 303);
   assert.equal(location(published), entry);
@@ -1440,7 +1449,9 @@ test('tampered or incomplete decisions cannot replace a stale draft or inject fi
     assert.doesNotMatch(await rejected.text(), /Private note|Published note|Injected note/);
   }
   for (const drift of [{ draftBase: '2' }, { base: '1' }, { draft: randomUUID() }, { revision: '2' }]) {
-    assert.equal((await post(edit, first, { ...choices, ...drift })).status, 409);
+    const rejected = await post(edit, first, { ...choices, ...drift });
+    assert.equal(rejected.status, 409);
+    assert.doesNotMatch(await rejected.text(), /Private note|Published note|Pine|Oak/);
   }
   assert.deepEqual((await owner.query("SELECT revision, base_revision, payload->>'detail' AS note FROM drafts")).rows,
     [{ revision: 1, base_revision: 1, note: privateEdit.detail }]);
@@ -1544,8 +1555,7 @@ for (const javaScriptEnabled of [false, true]) {
         const detail = labels.notes.repeat(45) + '\n<&>';
         const draft = { ...privateEdit, detail, signtext: sign, topic: 'Old topic', attribution: 'Draft author' };
         const published = { ...newerEdit, topic: 'New topic', attribution: 'Other author' };
-        assert.equal((await post(edit, first, { ...await form(edit, first), ...draft, action: 'save' })).status, 303);
-        assert.equal((await post(edit, second, { ...await form(edit, second), ...published, action: 'publish' })).status, 303);
+        await saveBeforePublication(first, second, draft, published);
         revision++;
         await page.goto(path);
         const alert = page.getByRole('alert');
@@ -1578,6 +1588,12 @@ for (const javaScriptEnabled of [false, true]) {
         assert.equal(await page.locator('[name=terms]').inputValue(), 'Pine\nWood');
         assert.ok(await fits());
         assert.deepEqual((await owner.query('SELECT revision, detail FROM entries')).rows, [{ revision, detail: newerEdit.detail }]);
+        await page.goBack();
+        assert.equal(await button(labels.save).count(), 0);
+        assert.equal(await page.getByRole('textbox', { name: labels.notes, exact: true }).inputValue(), detail);
+        assert.deepEqual((await owner.query("SELECT revision, payload->>'detail' AS note FROM drafts")).rows,
+          [{ revision: 2, note: detail }]);
+        assert.deepEqual((await owner.query('SELECT revision, detail FROM entries')).rows, [{ revision, detail: newerEdit.detail }]);
         await button(labels.publish).press('Enter');
         await page.waitForURL(path.slice(0, -5));
         revision++;
@@ -1595,8 +1611,7 @@ test('switching language carries partial choices only for the same compared revi
   const page = await browserPage(t);
   const first = (await page.context().cookies(origin)).map(c => c.name + '=' + c.value).join('; ');
   const second = await signIn();
-  assert.equal((await post(edit, first, { ...await form(edit, first), ...privateEdit, action: 'save' })).status, 303);
-  assert.equal((await post(edit, second, { ...await form(edit, second), ...newerEdit, action: 'publish' })).status, 303);
+  await saveBeforePublication(first, second);
   await page.goto(origin + edit);
   await page.getByRole('radio', { name: /Keep draft Private note/ }).check();
   await page.getByText('Português (Brasil)', { exact: true }).click();
@@ -1627,4 +1642,46 @@ test('unfinished SignWriting can be kept for correction but cannot publish from 
     [{ base_revision: 2, sign: 'L520', note: privateEdit.detail }]);
   assert.deepEqual((await owner.query('SELECT revision, sign, detail FROM entries')).rows,
     [{ revision: 2, sign: newerEdit.sign, detail: newerEdit.detail }]);
+});
+
+test('a language change detects stale choices before the final session check after a lock wait', async () => {
+  const { first, second } = await competingEdits();
+  const choices = { ...await comparisonForm(first), action: 'compare' };
+  assert.equal((await post(edit, second, {
+    ...await form(edit, second), ...newerEdit, action: 'publish', detail: 'Next publication',
+  })).status, 303);
+  const { result } = await logoutWhileBlocked(first, choices.csrf, 'SELECT id FROM drafts FOR UPDATE',
+    () => post(edit.replace('/en/', '/pt-BR/'), first, choices));
+  assert.equal(result.status, 409);
+  assert.doesNotMatch(await result.text(), /Private note|Next publication|Pine|Oak/);
+  assert.deepEqual((await owner.query("SELECT revision, base_revision, payload->>'detail' AS note FROM drafts")).rows,
+    [{ revision: 1, base_revision: 1, note: privateEdit.detail }]);
+  assert.deepEqual((await owner.query('SELECT revision, detail FROM entries')).rows, [{ revision: 3, detail: 'Next publication' }]);
+});
+
+test('a failed reconciliation retries only the choices against the same revisions without JavaScript', async t => {
+  await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+  const page = await browserPage(t);
+  const first = (await page.context().cookies(origin)).map(c => c.name + '=' + c.value).join('; ');
+  await saveBeforePublication(first, await signIn());
+  await page.goto(origin + edit);
+  for (const name of [/Keep published Pine/, /Keep draft L520/, /Keep draft Private note/]) {
+    await page.getByRole('radio', { name }).check();
+  }
+  const save = page.getByRole('button', { name: 'Save and review draft' });
+  await owner.query('REVOKE UPDATE ON drafts FROM health_probe');
+  try {
+    const response = page.waitForResponse(r => r.url() === origin + edit && r.request().method() === 'POST');
+    await save.click();
+    assert.equal((await response).status(), 503);
+  } finally {
+    await owner.query('GRANT UPDATE ON drafts TO health_probe');
+  }
+  assert.doesNotMatch(await page.content(), /Private note|Published note|Pine|Oak/);
+  await page.getByRole('button', { name: 'Resume draft' }).click();
+  assert.equal(await page.getByRole('radio', { checked: true }).count(), 3);
+  assert.ok(await page.getByRole('radio', { name: /Keep published Pine/ }).isChecked());
+  assert.ok(await page.getByRole('radio', { name: /Keep draft Private note/ }).isChecked());
+  assert.deepEqual((await owner.query('SELECT revision, base_revision FROM drafts')).rows, [{ revision: 1, base_revision: 1 }]);
+  assert.deepEqual((await owner.query('SELECT revision, detail FROM entries')).rows, [{ revision: 2, detail: newerEdit.detail }]);
 });

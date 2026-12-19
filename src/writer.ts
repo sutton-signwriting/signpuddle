@@ -21,6 +21,19 @@ import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type Session
 const writerActions = ['save', 'publish', 'preview'];
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 
+// Only identifiers and valid choices may travel through a retry. The comparison
+// POST checks access and all three revisions again before displaying content.
+function comparisonRetry(form: Record<string, string>) {
+  const { csrf, draft, revision, base, draftBase } = form;
+  if (!isUuid(draft) || ![revision, base, draftBase].every(value => /^[1-9]\d{0,9}$/.test(value))) return;
+  const retry: Record<string, string> = { csrf, draft, revision, base, draftBase };
+  for (const field of editorFields) {
+    const key = 'keep-' + field;
+    if (form[key] === 'published' || form[key] === 'draft') retry[key] = form[key];
+  }
+  return retry;
+}
+
 export function writing(db: Pool, login: { origin: string; issuer?: string }, sessions: SessionStore, start: Challenge, withdraw: Withdraw) {
   const routes = Router({ strict: true, caseSensitive: true });
   const parse = urlencoded({ extended: false, limit: '128kb', parameterLimit: 80 });
@@ -52,16 +65,17 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
     const post = req.method === 'POST';
     const csrf = sessions.csrfToken(req);
     let held = false;
-    let comparing = false;
+    let comparison: 'compare' | 'reconcile' | undefined;
     const fail = (status: number) => {
       const messages: Record<number, string> = {
         401: t.writerLogin, 403: t.forbidden, 404: t.missing, 409: t.draftConflict,
-        413: t.formTooLarge, 422: req.body?.action === 'reconcile' ? t.chooseFields : t.invalidEntry,
+        413: t.formTooLarge, 422: comparison ? t.chooseFields : t.invalidEntry,
       };
       res.status(status).send(templates.render('error.njk', {
         ...context, message: messages[status] ?? t.unavailable, signIn: status === 401 && signInLink(path),
+        comparisonRetry: comparison && [422, 503].includes(status) && comparisonRetry(req.body),
         held, retry: !deleting && (status === 409 || (held && [403, 503].includes(status)) ||
-          (req.body?.action === 'reconcile' && [422, 503].includes(status))) && path,
+          (comparison && [422, 503].includes(status))) && path,
       }));
     };
     if ((cid && !isUuid(cid)) || (eid && !isUuid(eid))) return fail(404);
@@ -88,7 +102,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           transfer = true;
         } else if (body.action === 'reconcile' || body.action === 'compare') {
           if (body.csrf !== csrf) return fail(403);
-          comparing = body.action === 'compare';
+          comparison = body.action;
         } else if (body.action === 'restore' || body.action === 'discard') {
           if (body.csrf !== csrf || (body.action === 'discard' && body.confirm !== 'yes')) return fail(403);
           if ((body.action === 'restore' || body.recovery) && !isUuid(body.recovery)) return fail(422);
@@ -141,7 +155,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
         await deleteEntry(sessions, actor, target, item, req.body.revision, withdraw);
         return res.redirect(303, collection);
       }
-      if (post && !submission && !transfer && !comparing) {
+      if (post && !submission && !transfer && comparison !== 'compare') {
         await selectVersion(sessions, actor, target, req.body);
         return res.redirect(303, req.body.action === 'discard' && !req.body.recovery ? cancel : path);
       }
@@ -172,9 +186,12 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
       }
       const editor = await writeCollection(sessions, actor, {
         target, role: writerRole(target),
-        prepare: ({ db }) => prepareTarget(db, target, redisplay ? submission?.binding : undefined),
+        async prepare({ db }) {
+          const prepared = await prepareTarget(db, target, redisplay ? submission?.binding : undefined);
+          if (comparison) checkComparison(req.body, prepared.draft, prepared.entry);
+          return prepared;
+        },
         async commit({ db, item, prepared: { draft, entry, copy } }) {
-          if (comparing) checkComparison(req.body, draft, entry);
           let terms;
           if (copy) {
             await db.query('DELETE FROM draft_recoveries WHERE id=$1', [copy.id]);
@@ -214,7 +231,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
       }
       res.status(invalid ? 422 : 200).send(templates.render('writer.njk', {
         ...context, ...editor, switches, timestamp, searchForm, root: collection, path, limits, topicLimit, csrf, cancel, eid,
-        images, invalid, feedback, attempt, editorFields, choices: comparing ? req.body : {},
+        images, invalid, feedback, attempt, editorFields, choices: comparison ? req.body : {},
       }));
     } catch (error) {
       if (actor && error instanceof ConfirmationRequired) return start(res, path, 'step-up', actor.sessionId);

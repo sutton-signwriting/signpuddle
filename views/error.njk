@@ -7,7 +7,12 @@
   {% if held %}<p>{{ t.retained }}</p>{% endif %}
   <nav>
     {% if recovery %}<a href="{{ recovery }}">{{ recoveryLabel }}</a>{% endif %}
-    {% if retry %}<a href="{{ retry }}">{{ t.resume }}</a>{% endif %}
+    {% if comparisonRetry %}
+    <form action="{{ retry }}" method="post">
+      {% for key, value in comparisonRetry %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+      <button name="action" value="compare">{{ t.resume }}</button>
+    </form>
+    {% elif retry %}<a href="{{ retry }}">{{ t.resume }}</a>{% endif %}
     {% if signIn %}<a href="{{ signIn }}">{{ t.signIn }}</a>{% endif %}
     <a href="{{ shellHome }}">{{ t.browse }}</a>
   </nav>
