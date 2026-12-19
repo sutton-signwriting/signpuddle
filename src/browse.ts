@@ -112,11 +112,19 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       if (transfer.invalid) search.invalid = true;
       else search.q = transfer.fsw;
     }
+    const root = localized(locale, browse.root);
+    function wordError(message: string) {
+      res.status(422).send(templates.render('search.njk', {
+        ...context, root, search, message, layout: browse.layout, spoken: browse.spoken,
+        topic: browse.topic, sort: browse.sort,
+      }));
+    }
     const { switch: languageSwitch, ...options } = req.query;
     const split = cid && eid && options.from !== undefined ? splitContext(cid, eid, options) : undefined;
     if (search?.invalid || invalid || (eid && req.query.from !== undefined && !split)) {
       const message = !search ? t.invalid : search.frequency.invalid ? t.invalidFrequency
         : search.type === 'word' ? t.invalidWord : t.invalidSearch;
+      if (search?.type === 'word') return wordError(message);
       const recovery = cid && !eid && !search && !req.params.tool
         ? localized(locale, browse.path()) : directoryReturn(locale);
       res.status(422).send(templates.render('error.njk', {
@@ -124,7 +132,6 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       }));
       return;
     }
-    const root = localized(locale, browse.root);
     const pageTool = toolPage(root, req.params.tool, req.query.entry);
     if (req.params.tool && !pageTool) return next();
     const translating = pageTool?.tool.kind === 'translation';
@@ -143,6 +150,19 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       tag, name: languages[tag],
       href: switchLocale({ locale, path }, tag) + (split?.hit ? '#' + split.hit : ''),
     }));
+    function resultFilters(detail?: { tags: Set<string>; preferred?: string }) {
+      const names = new Intl.DisplayNames(locale, { type: 'language' });
+      const { tags = new Set<string>(), preferred } = detail ?? {};
+      const params = { spoken: browse.spoken, layout: browse.layout, sort: browse.sort };
+      const clearTopic = search?.type === 'word'
+        ? searchPage(cid!, { ...params, q: search.q, mode: search.mode }, locale).path()
+        : localized(locale, browsePage({ cid, params }).path());
+      return {
+        ...params, preferred, topic: browse.topic, sorts, clearTopic: browse.topic && clearTopic,
+        unavailableLanguage: preferred && !tags.has(preferred) ? names.of(preferred) : null,
+        languages: Array.from(tags, tag => ({ tag, label: names.of(tag) })),
+      };
+    }
     const reading = (rows: { id: string }[]) => {
       const current = rows.find(row => row.id === browse.selection);
       const preview = browse.layout === 'reader' ? current ?? rows[0] : undefined;
@@ -238,7 +258,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       }
       if (cid && search) {
         const result = search.type === 'word'
-          ? await searchWords(db, cid, search, page, principal?.id)
+          ? await searchWords(db, cid, search, page, locale, browse.spoken, principal?.id)
           : await searchSigns(db, cid, search, page, principal?.id);
         if (!result) return missing();
         const selected = result.items?.find(row => row.id === browse.selection);
@@ -247,9 +267,10 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
           !selected.positions?.some(pos => pos.field + '-' + pos.position === search.hit))) return missing(t.noEntry);
         const cards = result.items?.map(row => ({ ...row, terms: row.terms.map(term => ({ term })) }));
         res.send(templates.render('search.njk', {
-          ...reading(cards ?? []), cards, spoken: browse.spoken,
+          ...reading(cards ?? []), cards, ...resultFilters('tags' in result ? result : undefined),
           ...context, search, result, root, entryUrl, signIn, switches: switches(),
-          previous: page > 1 ? search.path(page - 1) : null,
+          firstPage: search.path(1),
+          previous: page > 1 && result.total ? search.path(page - 1) : null,
           next: result.hasNext ? search.path(page + 1) : null,
         }));
         return;
@@ -287,16 +308,16 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         return;
       }
       if (search && (error instanceof BroadSearch || error instanceof Error && 'code' in error && error.code === '57014')) {
-        const message = search.type === 'word' ? t.broadSearch : t.broadPattern;
+        if (search.type === 'word') return wordError(t.broadSearch);
+        const message = t.broadPattern;
         res.status(422).send(templates.render('error.njk', { ...context, message }));
         return;
       }
       return unavailable(context);
     }
     const detail = 'total' in result ? undefined : result.items[0];
-    const tags = detail?.tags ?? new Set<string>();
-    const preferred = detail?.preferred;
     const names = new Intl.DisplayNames(locale, { type: 'language' });
+    const preferred = detail?.preferred;
     const cards = detail?.entries.map(row => {
       const terms = row.terms.map(({ term, language }) => ({ term, tag: termLanguage(language) }));
       return { ...row, terms, fallback: preferred && terms[0]?.tag !== preferred ? names.of(preferred) : null };
@@ -317,17 +338,13 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       })),
     }));
     res.send(templates.render('browse.njk', {
+      search: cid && searchPage(cid, {}),
       ...context,
       signIn, switches: switches(),
       choices: detail?.choices.map(choice => ({
         ...choice, href: localized(locale, browsePage({ cid: choice.id, params: { spoken: browse.spoken } }).path()),
       })),
-      ...reading(cards ?? []), cards, preferred, page, topic: browse.topic, spoken: browse.spoken, sort: browse.sort, sorts,
-      clearTopic: browse.topic && localized(locale, browsePage({ cid, params: {
-        spoken: browse.spoken, layout: browse.layout, sort: browse.sort,
-      } }).path()),
-      unavailableLanguage: preferred && !tags.has(preferred) ? names.of(preferred) : null,
-      languages: Array.from(tags, tag => ({ tag, label: names.of(tag) })),
+      ...reading(cards ?? []), cards, ...resultFilters(detail), page,
       entryUrl, items, cid, canCreate, levels, controls, downloads: collectionDownloads, media, total: listing?.total,
       firstPage: (listing?.total && !items.length) || (detail?.entry_count && !cards?.length) ? localized(locale, browse.path(1)) : null,
       previous: page > 1 && (cards ?? items).length ? localized(locale, browse.path(page - 1)) : null,

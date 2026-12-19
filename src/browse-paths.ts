@@ -39,7 +39,7 @@ export function signInLink(path: string) {
 export const layouts = ['cards', 'reader', 'columns'] as const;
 const readingKeys = ['spoken', 'selected', 'page', 'layout'];
 const collectionKeys = [...readingKeys, 'topic', 'sort'];
-const searchKeys = [...signParams, ...frequencyParams, ...readingKeys, 'hit'];
+const searchKeys = [...signParams, ...frequencyParams, ...collectionKeys, 'hit'];
 
 function readingOptions(params: Record<string, unknown>) {
   const layout = layouts.find(name => name === params.layout) ?? 'cards';
@@ -55,16 +55,22 @@ function browseKeys(cid?: string, eid?: string) {
   return eid ? [] : cid ? collectionKeys : [...fields, 'page'];
 }
 
+function collectionFilters(params: Record<string, unknown>) {
+  const topic = entryTopic(params.topic);
+  const sort = sorts.find(option => option === params.sort) ?? 'featured';
+  const invalid = (params.topic !== undefined && topic === undefined) ||
+    (params.sort !== undefined && sort !== params.sort);
+  return { topic: topic || undefined, sort, invalid };
+}
+
 type BrowseRequest = { cid?: string; eid?: string; params?: Record<string, unknown> };
 
 export function browsePage({ cid, eid, params = {} }: BrowseRequest) {
   const selected = Object.fromEntries(browseKeys(cid, eid).map(key => [key, params[key]]));
   const state = parseBrowseQuery(selected);
   const { spoken, selection, layout, invalid } = readingOptions(selected);
-  const topic = entryTopic(selected.topic);
-  const sort = sorts.find(option => option === selected.sort) ?? 'featured';
-  if (invalid || (selected.topic !== undefined && topic === undefined) ||
-      (selected.sort !== undefined && sort !== selected.sort)) state.invalid = true;
+  const { topic, sort, invalid: invalidFilters } = collectionFilters(selected);
+  if (invalid || invalidFilters) state.invalid = true;
   const resource = (id: string) => isUuid(id) ? id : 'missing';
   const root = cid ? '/collections/' + resource(cid) : '/';
   function path(page = state.page, entry = page === state.page ? selection : undefined, view = layout) {
@@ -72,7 +78,7 @@ export function browsePage({ cid, eid, params = {} }: BrowseRequest) {
     const values = readingParams(state.filters, { page, spoken, topic, sort, entry, layout: view });
     return values.size ? root + '?' + values : root;
   }
-  return { ...state, spoken, topic: topic || undefined, sort, selection, layout, root, path };
+  return { ...state, spoken, topic, sort, selection, layout, root, path };
 }
 
 export const browseLanguage = /^[^\\\p{Cc}]{1,100}$/u;
@@ -183,10 +189,13 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
   const paging = parseBrowseQuery({ page: params.page });
   const state = frequencyQuery(params, search.submitted);
   const reading = readingOptions(params);
+  const { topic, sort, invalid: invalidFilters } = collectionFilters(params);
+  const unsupportedFilters = (params.topic !== undefined || params.sort !== undefined)
+    && (search.type !== 'word' || !search.submitted);
   const hit = matchAnchor(params.hit);
   const invalidHit = params.hit !== undefined && (!hit || !reading.selection || search.type === 'word');
   const invalidSelection = !!reading.selection && (!search.submitted || (!!state.level && !state.focus));
-  const invalid = reading.invalid || (!!reading.spoken && !search.submitted) || invalidSelection || invalidHit
+  const invalid = invalidFilters || unsupportedFilters || reading.invalid || (!!reading.spoken && !search.submitted) || invalidSelection || invalidHit
     || unexpected || paging.invalid || search.invalid || state.invalid;
   const { level, focus, returnPage } = state;
   // Switching the form back to exact can still submit checked structural options.
@@ -201,7 +210,7 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
   function link(page: number, view?: typeof level, selection?: string, layout = reading.layout, entry?: string) {
     if (invalid) return base;
     const values = readingParams(criteria, {
-      page, layout, entry, spoken: reading.spoken, hit: entry === reading.selection ? hit : undefined,
+      page, layout, entry, topic, sort, spoken: reading.spoken, hit: entry === reading.selection ? hit : undefined,
     });
     if (view) {
       values.set('frequency', view);
@@ -220,7 +229,7 @@ export function searchQuery(params: Record<string, unknown>, base = '') {
   };
   const query = (page = paging.page, entry = page === paging.page ? reading.selection : undefined, layout = reading.layout) =>
     link(page, level, focus && selection(focus.part, focus.key), layout, entry);
-  return { ...search, frequency, query, hit, invalid, ignored };
+  return { ...search, topic, sort, frequency, query, hit, invalid, ignored };
 }
 
 export const signText = { name: 'signtext', title: 'SignText', kind: 'editor', field: 'signtext' } as const;

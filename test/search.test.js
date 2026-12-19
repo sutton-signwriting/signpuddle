@@ -29,7 +29,7 @@ test('a reader can search by exact term without JavaScript and share the localiz
   const page = await browser.newPage({ javaScriptEnabled: false });
   page.setDefaultTimeout(2500);
   await page.goto(origin + collection);
-  await page.getByRole('link', { name: 'Search by word' }).click();
+  assert.equal(await page.getByLabel('Word').count(), 1);
   await page.getByLabel('Word').fill('  FLOWER ');
   await page.getByLabel('Match').selectOption('exact');
   await page.getByRole('button', { name: 'Search' }).click();
@@ -89,11 +89,18 @@ test('invalid searches are distinct from empty results and hidden Collections', 
   const path = origin + collection + '/search';
   const empty = await fetch(path + '?q=missing');
   assert.equal(empty.status, 200);
-  assert.match(await empty.text(), /No matching Entries/);
+  const feedback = await empty.text();
+  assert.match(feedback, /No matching Entries/);
+  assert.match(feedback, /Edit search/);
+  assert.match(feedback, /Browse all entries/);
   for (const query of ['q=', 'q=%00', 'q=+', 'q=a&q=b', 'q=a&mode=unknown', 'q=a&page=0', 'q=' + 'a'.repeat(257)]) {
     const response = await fetch(path + '?' + query);
     assert.equal(response.status, 422, query);
   }
+  const long = '木'.repeat(257);
+  const excessive = await fetch(path + '?q=' + encodeURIComponent(long));
+  assert.equal(excessive.status, 422);
+  assert.ok((await excessive.text()).includes(long));
   const missing = await fetch(path.replace('000001/', '000009/') + '?q=Flower');
   assert.equal(missing.status, 404);
   const body = await missing.text();
@@ -110,7 +117,10 @@ test('a slow search reports the time limit and leaves later reads usable', async
   try {
     const response = await fetch(path);
     assert.equal(response.status, 422);
-    assert.match(await response.text(), /Search took too long/);
+    const feedback = await response.text();
+    assert.match(feedback, /Search took too long/);
+    assert.match(feedback, /value="low"/);
+    assert.doesNotMatch(feedback, /Flower|No matching Entries/);
   } finally {
     await owner.query('ROLLBACK');
   }
@@ -360,7 +370,7 @@ test('drill from group to rotation and remove constraints without JavaScript', a
   await choose('S100', 3);
   await choose('0', 2);
   await choose('0', 2);
-  assert.equal(await page.locator('main li a.open').innerText(), 'Flor · Flower');
+  assert.equal(await page.locator('main li a.open').innerText(), 'Flower · Flor');
   await follow('Remove Rotation');
   assert.equal(await page.locator('tbody tr').count(), 1);
   await follow('ISWA group G100');
@@ -425,4 +435,104 @@ test('search previews belong to the active result set and restore the matched po
   const missing = await fetch(path + '?q=absent&layout=reader&selected=' + eid, { headers });
   assert.equal(missing.status, 404);
   assert.ok(!(await missing.text()).includes(eid));
+});
+
+test('word search filters distinct Entries by topic and sorts by preferred term before paging', async t => {
+  const { rows } = await owner.query(`INSERT INTO entries(collection_id,topic,sign)
+    SELECT $1,CASE WHEN n=15 THEN 'Other' ELSE 'Garden' END,'M520x520S10000490x490'
+    FROM generate_series(1,15) n RETURNING id`, [collection.split('/').pop()]);
+  const ids = rows.map(row => row.id);
+  t.after(() => owner.query('DELETE FROM entries WHERE id=ANY($1)', [ids]));
+  await owner.query(`INSERT INTO terms(entry_id,ordinal,term,language)
+    SELECT id,ordinal,term,language FROM unnest($1::uuid[]) WITH ORDINALITY AS e(id,n),
+    LATERAL (VALUES (1,'Red rose ' || chr(64+n::int),'en'), (2,'Rosa ' || chr(80-n::int),'pt'),
+      (3,'Red rose ' || chr(64+n::int),'en')) t(ordinal,term,language)`, [ids]);
+  const page = await frequencyBrowser(t);
+  await page.goto(origin + collection + '?topic=Garden&sort=asc&spoken=pt');
+  await page.getByLabel('Word').fill('red rose');
+  await page.getByLabel('Match').selectOption('prefix');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  assert.equal(await page.locator('h2').innerText(), 'Entries (14)');
+  const hits = page.locator('li a.open');
+  assert.equal(await hits.count(), 12);
+  assert.match(await hits.first().innerText(), /Red rose N/);
+  await page.locator('[rel=next]').click();
+  assert.deepEqual(await hits.allInnerTexts(), ['Red rose B', 'Red rose A']);
+  await page.getByLabel('Term language').selectOption('en');
+  await page.getByRole('button', { name: 'Show terms' }).click();
+  assert.equal(await hits.first().innerText(), 'Red rose A');
+});
+
+test('localized prefix searches return to page two through Split and browser Back in every layout', async t => {
+  const topic = 'Chá & café ' + '花'.repeat(70);
+  const { rows } = await owner.query(`WITH added AS (
+    INSERT INTO entries(collection_id, topic, sign)
+    SELECT $1,$2,'M520x520S10000490x490' FROM generate_series(1,14) RETURNING id
+  ) INSERT INTO terms(entry_id,ordinal,term,language)
+    SELECT id,1,'Tea ' || chr(64+row_number() OVER ()::int),'pt' FROM added RETURNING entry_id`,
+  [collection.split('/').pop(), topic]);
+  t.after(() => owner.query('DELETE FROM entries WHERE id=ANY($1)', [rows.map(row => row.entry_id)]));
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  let client = 100;
+  for (const javaScriptEnabled of [false, true]) {
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      const page = await browser.newPage({ javaScriptEnabled, viewport: { width, height }, hasTouch: width < 1000,
+        extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.' + client++ } });
+      page.setDefaultTimeout(4000);
+      const filters = { spoken: 'pt', topic, sort: 'desc' };
+      await page.goto(origin + collection + '?' + new URLSearchParams(filters));
+      const word = page.getByRole('textbox');
+      await word.fill('Tea');
+      await page.getByLabel('Match').selectOption('prefix');
+      await word.press('Enter');
+      await page.locator('[rel=next]').click();
+      const hits = page.locator('li a.open');
+      for (const [index, locale, layout] of [[1, 'pt-BR', 'reader'], [2, 'ar', 'columns'], [0, 'en', 'cards']]) {
+        await page.locator('[hreflang="' + locale + '"]').click();
+        await page.locator('.layouts a').nth(index).press('Enter');
+        await page.waitForURL(url => (url.searchParams.get('layout') ?? 'cards') === layout);
+        const check = async () => {
+          const url = new URL(page.url());
+          assert.ok(url.pathname.startsWith('/' + locale + '/'));
+          for (const [name, value] of Object.entries({ ...filters, q: 'Tea', mode: 'prefix', page: '2' })) {
+            assert.equal(url.searchParams.get(name), value);
+          }
+          assert.equal(url.searchParams.get('layout') ?? 'cards', layout);
+          assert.deepEqual((await hits.allTextContents()).map(term => term.trim()), ['Tea B', 'Tea A']);
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        };
+        await check();
+        if (index === 1) await page.locator("li a[href$='#preview']").first().click();
+        const open = index === 1 ? page.locator('#preview .primary') : hits.first();
+        await open.focus();
+        await open.press('Enter');
+        await page.waitForURL(/entries\//);
+        await page.goBack();
+        await check();
+        await open.click();
+        await page.locator('[rel=up]').click();
+        await check();
+        assert.equal(new URL(page.url()).hash, '#' + await page.locator('li:has([aria-current])').getAttribute('id'));
+      }
+      for (const locale of ['pt-BR', 'ar', 'en']) {
+        const path = origin + '/' + locale + collection.slice(3);
+        const response = await page.goto(path + '/search?q=Tea&mode=prefix&page=0');
+        assert.equal(response.status(), 422);
+        assert.ok(await page.getByRole('alert').isVisible());
+        assert.equal(await word.inputValue(), 'Tea');
+        assert.ok(await word.evaluate(el => el === document.activeElement));
+        await word.fill('absent');
+        await word.press('Enter');
+        const feedback = page.getByRole('status');
+        assert.ok(await feedback.isVisible());
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await feedback.getByRole('link').first().click();
+        assert.ok(await word.evaluate(el => el === document.activeElement));
+        await feedback.getByRole('link').last().click();
+        assert.equal(page.url(), path);
+      }
+      await page.close();
+    }
+  }
 });

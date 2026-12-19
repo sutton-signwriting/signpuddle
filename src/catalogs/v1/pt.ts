@@ -75,6 +75,8 @@ export default {
   invalidWord: 'Insira uma palavra de até 256 caracteres e verifique o tipo de correspondência e a página.',
   broadSearch: 'A pesquisa demorou demasiado. Tente uma palavra mais específica.',
   prefix: 'Começa com', contains: 'Contém', noMatches: 'Nenhuma entrada correspondente nesta página.',
+  editSearch: 'Editar pesquisa', browseEntries: 'Ver todas as entradas',
+  wordExample: 'Experimente uma palavra ou expressão como “flor vermelha”.',
   wordSearch: 'Pesquisar por palavra', word: 'Palavra', match: 'Correspondência', search: 'Pesquisar', exact: 'Exata',
   tooManyRequests: 'Demasiados pedidos. Tente novamente dentro de um minuto.',
   writerLogin: 'Entre com a conta original para retomar o trabalho.',

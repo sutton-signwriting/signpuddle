@@ -72,12 +72,12 @@ test('sign-in preserves a full-length Unicode word search and its page', async t
   t.after(() => browser.close());
   const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
   page.setDefaultTimeout(3000);
-  const query = new URLSearchParams({ q: '木'.repeat(256), mode: 'contains', page: '2' });
+  const query = new URLSearchParams({ q: '木'.repeat(256), mode: 'contains', spoken: 'pt', topic: '花'.repeat(100), sort: 'desc', page: '2', layout: 'columns' });
   const url = origin + collection + '/search?' + query;
   await page.goto(url);
   await page.getByRole('link', { name: 'تسجيل الدخول' }).click();
   assert.equal(page.url(), url);
-  assert.equal(await page.locator('[name=q]').inputValue(), '木'.repeat(256));
+  assert.equal(await page.locator('input[name=q]:visible').inputValue(), '木'.repeat(256));
 });
 
 test('a browser without JavaScript returns to its Collection and Login locale applies on unprefixed visits', async t => {

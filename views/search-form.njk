@@ -1,0 +1,48 @@
+  <nav class="modes" aria-label="{{ t.search }}">
+    {% for type in ['word', 'symbol', 'sign', 'query'] %}
+    <a href="{{ searchForm(root, type) }}"{% if type == search.type %} aria-current="page"{% endif %}>{{ t[type + 'Search'] }}</a>
+    {% endfor %}
+  </nav>
+  <form class="filters" method="get" action="{{ searchForm(root) }}">
+    {% if layout != 'cards' %}<input type="hidden" name="layout" value="{{ layout }}">{% endif %}
+    {% if spoken %}<input type="hidden" name="spoken" value="{{ spoken }}">{% endif %}
+    {% if topic %}<input type="hidden" name="topic" value="{{ topic }}">{% endif %}
+    {% if sort and sort != "featured" %}<input type="hidden" name="sort" value="{{ sort }}">{% endif %}
+    {% if search.type == "symbol" %}
+    <input type="hidden" name="type" value="symbol">
+    <label>{{ t.base }} <input name="q" dir="ltr" value="{{ search.q }}" placeholder="100" required maxlength="4"></label>
+    {% for name in ["fill", "rotation", "part"] %}
+    <label>{{ t[name] }} <select name="{{ name }}">
+      {% if name != "part" %}<option value="">{{ t.any }}</option>{% endif %}
+      {% for value in search[name + "s"] %}
+      <option value="{{ value }}"{% if value == search[name] %} selected{% endif %}>{{ t[value] or value }}</option>
+      {% endfor %}
+    </select></label>
+    {% endfor %}
+    {% elif search.type == "sign" %}
+    <input type="hidden" name="type" value="sign">
+    <label>{{ t.fswSign }} <input data-compose="sign" name="q" dir="ltr" value="{{ search.q }}" placeholder="M520x520S10000490x490" required maxlength="4096"></label>
+    <label>{{ t.match }} <select name="mode">
+      <option value="exact">{{ t.exact }}</option>
+      <option value="structural"{% if search.mode == "structural" %} selected{% endif %}>{{ t.structural }}</option>
+    </select></label>
+    <fieldset><legend>{{ t.structural }}</legend>
+      {% for flag in search.flags %}
+      <label><input name="{{ flag }}" type="checkbox" value="1"{% if search[flag] %} checked{% endif %}> {{ t[flag] }}</label>
+      {% endfor %}
+    </fieldset>
+    {% elif search.type == "query" %}
+    <input type="hidden" name="type" value="query">
+    <label>{{ t.querySearch }} <input name="q" dir="ltr" value="{{ search.q }}" placeholder="QS100uu490x490V5" required maxlength="256"></label>
+    {% else %}
+    {% if message %}<p class="full" role="alert" id="word-error">{{ message }}</p>{% endif %}
+    <span id="word-example">{{ t.wordExample }}</span>
+    <label>{{ t.word }} <input id="word" dir="auto" name="q" {% if message %}autofocus aria-describedby="word-error word-example"{% else %}aria-describedby="word-example"{% endif %} value="{{ search.q }}" required maxlength="256"></label>
+    <label>{{ t.match }} <select name="mode">
+      {% for mode in search.modes %}
+      <option value="{{ mode }}"{% if mode == search.mode %} selected{% endif %}>{{ t[mode] }}</option>
+      {% endfor %}
+    </select></label>
+    {% endif %}
+    <button>{{ t.search }}</button>
+  </form>

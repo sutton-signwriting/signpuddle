@@ -67,55 +67,15 @@
   <nav aria-label="{{ t.tools }}">{% for tool in tools %}
     {{ toolAnchor(item.url, tool) }}
   {% endfor %}</nav>
-  <nav aria-label="{{ t.search }}">{% for type in ['word', 'symbol', 'sign', 'query'] %}
-    <a href="{{ searchForm(item.url, type) }}">{{ t[type + 'Search'] }}</a>
-  {% endfor %}</nav>
   {% endif %}
   </article>
   {% if cid %}
-  <div class="card-heading">
-  <h2>{{ t.entries }} ({{ item.entry_count }})</h2>
-  {% if languages.length or unavailableLanguage %}
-  <form class="filters" method="get" action="{{ item.url }}">
-    <label>{{ t.spoken }}
-      <select name="spoken">
-        {% if not preferred %}<option disabled selected>{{ t.all }}</option>{% endif %}
-        {% if unavailableLanguage %}<option selected value="{{ preferred }}">{{ t.noTerm }} {{ unavailableLanguage }}</option>{% endif %}
-        {% for language in languages %}
-        <option value="{{ language.tag }}"{% if language.tag == preferred %} selected{% endif %}>{{ language.label }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    {% if layout != 'cards' %}<input type="hidden" name="layout" value="{{ layout }}">{% endif %}
-    {% if topic %}<input type="hidden" name="topic" value="{{ topic }}">{% endif %}
-    {% if sort != 'featured' %}<input type="hidden" name="sort" value="{{ sort }}">{% endif %}
-    {% if selection %}<input type="hidden" name="selected" value="{{ selection }}">{% endif %}
-    {% if page > 1 %}<input type="hidden" name="page" value="{{ page }}">{% endif %}
-    <button>{{ t.showTerms }}</button>
-  </form>
-  {% endif %}
-  <form class="filters" method="get" action="{{ item.url }}">
-    {% if spoken %}<input type="hidden" name="spoken" value="{{ spoken }}">{% endif %}
-    {% if layout != 'cards' %}<input type="hidden" name="layout" value="{{ layout }}">{% endif %}
-    <label>{{ t.topic }}
-      <select name="topic">
-        <option value="">{{ t.all }}</option>
-        {% for choice in item.topics %}
-        <option dir="auto" value="{{ choice }}"{% if topic == choice %} selected{% endif %}>{{ choice }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label>{{ t.sortBy }}
-      <select name="sort">
-        {% for option in sorts %}
-        <option value="{{ option }}"{% if option == sort %} selected{% endif %}>{{ t[option] }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <button>{{ t.filter }}</button>
-    {% if clearTopic %}<a href="{{ clearTopic }}">{{ t.clearTopic }}</a>{% endif %}
-  </form>
-  </div>
+  {% set root = item.url %}
+  {% include "search-form.njk" %}
+  {% set entryCount = item.entry_count %}
+  {% set topics = item.topics %}
+  {% set filterAction = item.url %}
+  {% include "result-filters.njk" %}
   {% if not cards.length %}
   <p role="status" tabindex="-1" autofocus>
     {% if firstPage %}{{ t.emptyPage }} <a href="{{ firstPage }}">{{ t.firstPage }}</a>

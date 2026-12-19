@@ -75,6 +75,8 @@ export default {
   invalidWord: 'Enter a word of up to 256 characters and check the match type and page.',
   broadSearch: 'Search took too long. Try a more specific word.',
   prefix: 'Starts with', contains: 'Contains', noMatches: 'No matching Entries on this page.',
+  editSearch: 'Edit search', browseEntries: 'Browse all entries',
+  wordExample: 'Try a word or phrase like “red flower”.',
   wordSearch: 'Search by word', word: 'Word', match: 'Match', search: 'Search', exact: 'Exact',
   tooManyRequests: 'Too many requests. Try again in a minute.',
   writerLogin: 'Sign in with the original account to resume your work.',
