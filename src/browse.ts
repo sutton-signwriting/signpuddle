@@ -157,10 +157,10 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     let visit: Awaited<ReturnType<typeof readVisit>> | undefined;
     let entryList: ReturnType<typeof personalList>;
     // A scan or waiting for controls may outlive membership, a grant or the session.
-    async function canRespond() {
+    async function canRespond(visible: { id: string }[] = []) {
       if (!cid || !entryList) return true;
       const currentList = 'entries' in entryList ? { entries: (await readVisit(db, res)).entries } : entryList;
-      const check = await checkSelections(db, cid, results, currentList, locale, reader);
+      const check = await checkSelections(db, cid, results, currentList, visible, locale, reader);
       if (actor) {
         const current = await sessions?.use(req, 'poll');
         if (current?.id !== actor.id || current.sessionId !== actor.sessionId) {
@@ -169,6 +169,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         }
       }
       if (check === 'hidden') hiddenSelection();
+      if (check === 'changed') res.redirect(destination);
       if (check === 'stale-origin') res.redirect(withoutFrequencyOrigin(destination));
       return check === 'current';
     }
@@ -342,7 +343,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
           return { ...row, terms: [{ term: translation, tag: preferred }, ...matches] };
         });
         bookmark = cards?.length ? await forms(links.path(), cards) : undefined;
-        if (!await canRespond()) return;
+        if (!await canRespond(cards)) return;
         res.send(templates.render('search.njk', {
           ...reading(cards ?? [], links), cards, ...filters, bookmark,
           ...context, modeLink, search: links, result, root, entryUrl, signIn: signInFor(links.path()), switches: switches(links.path()),
@@ -383,7 +384,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       }
       if (!('total' in result) && result.items[0].entries.length) bookmark = await forms(destination, result.items[0].entries);
       collectionDownloads = cid && await downloads(result.items[0]?.id);
-      if (!await canRespond()) return;
+      if (!await canRespond('total' in result ? [] : result.items[0].entries)) return;
     } catch (error) {
       if (translating && error instanceof AdminError) {
         if (error.status === 404) return missing();

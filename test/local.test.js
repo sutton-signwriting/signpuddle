@@ -12,7 +12,7 @@ import { Client, Pool } from 'pg';
 import { startDatabase } from '../support/service.js';
 import express from 'express';
 import { chromium } from 'playwright';
-import { checkSessionLayout, grantCollectionAccess, grantWebAccess, grantConfirmation, httpsFixture, login } from '../support/login.js';
+import { checkSessionLayout, grantCollectionAccess, grantWebAccess, grantConfirmation, httpsFixture, login, useAccount } from '../support/login.js';
 
 let origin, listen;
 let visitor = 0;
@@ -1039,18 +1039,14 @@ test('browser Back rechecks an overlapping Saved search with the new local accou
   for (const javaScriptEnabled of [false, true]) {
     const page = await localPage(browser, { javaScriptEnabled });
     page.setDefaultTimeout(4000);
-    async function useAccount(reader) {
-      const [name, value] = reader.cookie.split('=');
-      await page.context().addCookies([{ name, value, url: origin, secure: true, httpOnly: true }]);
-    }
-    await useAccount(first);
+    await useAccount(page, first.cookie, origin);
     const path = root + '/search?type=symbol&q=100&list=saved&frequency=base&returnPage=1' +
       '&returnSelected=' + previous.id + '&returnHit=sign-1&focus=spatial.S100';
     await page.goto(origin + path);
     assert.match(await page.locator('main').innerText(), /Entries \(2\)/);
     const open = page.locator('#open-' + shared.id);
     await open.click();
-    await useAccount(second);
+    await useAccount(page, second.cookie, origin);
     await page.goBack();
     assert.match(await page.locator('main').innerText(), /Entries \(1\)/);
     assert.ok(!(await page.content()).includes(previous.id));

@@ -11,6 +11,11 @@ import express from 'express';
 import { loginInteractions } from './login-interactions.js';
 import { grantVisits } from './service.js';
 
+export async function useAccount(page, cookie, url) {
+  const [name, value] = cookie.split('=');
+  await page.context().addCookies([{ name, value, url, secure: true, httpOnly: true }]);
+}
+
 export function grantConfirmation(html) {
   const review = /name="review" value="([\w-]+)"/.exec(html)?.[1];
   assert.ok(review, 'Expected a grant confirmation form');

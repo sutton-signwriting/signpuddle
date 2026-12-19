@@ -28,19 +28,22 @@ export function includesHit(item: SearchItem, hit?: string) {
 // A frequency origin and a Split hit may be on different pages and match different positions.
 // Run the original indexed search on just the candidate Entry, without paging the entire list.
 export async function checkSelections(db: Pool, cid: string, results: Results, list: EntryList,
-  locale: string, actor?: string) {
+  visible: { id: string }[], locale: string, actor?: string) {
   if (!isUuid(cid)) return 'hidden';
   const search = 'frequency' in results ? results : undefined;
   const previous = search?.frequency.returnSelected;
   const selected = results.selection;
-  const ids = [selected, previous].filter((id): id is string => !!id);
+  const ids = visible.map(item => item.id);
+  if (selected) ids.push(selected);
+  if (previous) ids.push(previous);
   if (!ids.length) return await collectionInfo(db, cid, actor) ? 'current' : 'hidden';
   const values: unknown[] = [actor, cid, ids, results.topic];
   const { rows } = await db.query<{ id: string }>(`${readScope(actor)}
     SELECT id FROM readable WHERE collection_id=$2 AND id=ANY($3::uuid[])
       AND ($4::text IS NULL OR topic=$4) ${listFilter(values, list, 'id')}`, values);
+  const current = new Set(rows.map(row => row.id));
   async function matches(id: string, hit?: string, origin = false) {
-    if (!rows.some(row => row.id === id)) return false;
+    if (!current.has(id)) return false;
     if (!search) return true;
     const frequency = origin ? { ...search.frequency, level: undefined } : search.frequency;
     const result = await searchEntries(db, cid, {
@@ -51,5 +54,9 @@ export async function checkSelections(db: Pool, cid: string, results: Results, l
   }
   if (selected && !await matches(selected, search?.hit)) return 'hidden';
   if (previous && !await matches(previous, search?.frequency.returnHit, true)) return 'stale-origin';
+  // Reader can display the first card without an explicit selection.
+  if (visible.some(item => !current.has(item.id))) {
+    return await collectionInfo(db, cid, actor) ? 'changed' : 'hidden';
+  }
   return 'current';
 }

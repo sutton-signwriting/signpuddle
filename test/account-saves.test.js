@@ -7,7 +7,7 @@ import { Client, Pool } from 'pg';
 import express from 'express';
 import { checkSavedRoses, roses } from '../support/roses.js';
 import { startDatabase } from '../support/service.js';
-import { grantWebAccess, httpsFixture, login } from '../support/login.js';
+import { grantWebAccess, httpsFixture, login, useAccount } from '../support/login.js';
 import { createApp } from '../dist/app.js';
 
 let owner, origin, db, otherOrigin;
@@ -353,18 +353,13 @@ test('switching accounts rechecks both selections even when the focused Saved hi
   }
 });
 
-async function useAccount(page, reader) {
-  const [name, value] = reader.cookie.split('=');
-  await page.context().addCookies([{ name, value, url: reader.base, secure: true, httpOnly: true }]);
-}
-
 test('switching a personal Inline search to Word preserves the reading choices', async t => {
   const { first } = await personalRoses(t);
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
   page.setDefaultTimeout(4000);
-  await useAccount(page, first);
+  await useAccount(page, first.cookie, origin);
   const filters = 'spoken=pt&topic=Garden&sort=desc&list=mine&layout=columns';
   await page.goto(origin + collection + '/search?type=symbol&q=100&' + filters);
   await page.getByRole('link', { name: 'Search by word' }).click();
@@ -412,7 +407,7 @@ test('personal frequency keeps both pages and positions through term and interfa
       const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true, hasTouch: true,
         extraHTTPHeaders: { 'x-forwarded-for': '192.0.2.' + address++ } });
       page.setDefaultTimeout(4000);
-      await useAccount(page, first);
+      await useAccount(page, first.cookie, origin);
       const root = origin + collection.replace('/en/', '/' + locale + '/');
       const previous = list === 'mine' ? ids[26] : ids[13];
       const start = root + '/search?type=query&q=QS100uu&spoken=en&topic=Garden&sort=asc&list=' + list +
@@ -426,9 +421,12 @@ test('personal frequency keeps both pages and positions through term and interfa
         assert.ok((await choice.boundingBox()).height >= 44);
         await choice.tap();
         await page.locator('.layouts a').nth(['cards', 'reader', 'columns'].indexOf(layout)).click();
+        await page.waitForURL(url => (url.searchParams.get('layout') ?? 'cards') === layout && url.hash !== '');
         const hit = page.locator('li a[href$="#signtext-2"]').first();
         const anchor = await hit.getAttribute('id');
-        await hit.press('Enter');
+        await hit.focus();
+        assert.equal(await page.locator(':focus').getAttribute('id'), anchor);
+        await page.keyboard.press('Enter');
         await page.waitForURL(/#signtext-2$/);
         assert.equal(await page.locator(':focus').getAttribute('id'), 'signtext-2');
         const share = await page.locator('[rel=bookmark]').getAttribute('href');
@@ -553,4 +551,22 @@ test('edits invalidate stale Split hits and frequency origins even when both Ent
   const rejected = await get(first, hit);
   assert.equal(rejected.status, 404);
   assert.doesNotMatch(await rejected.text(), /Rosa 001|Rose 001|signtext-2/);
+});
+
+test('Reader refreshes Mine after losing its implicit preview while loading account controls', async t => {
+  const { first, ids } = await personalRoses(t);
+  const path = collection + '/search?q=Rose&mode=prefix&spoken=en&sort=asc&list=mine&layout=reader';
+  const before = await (await get(first, path)).text();
+  assert.match(before, /Entries \(15\)/);
+  assert.ok(before.includes('id="read-' + ids[0] + '"'));
+  const changed = await whileBlocked(() => get(first, path),
+    { text: 'UPDATE entries SET deleted_at=now() WHERE id=$1', values: [ids[0]] },
+    'LOCK saved_entries IN ACCESS EXCLUSIVE MODE');
+  assert.equal(changed.status, 302);
+  assert.equal(changed.headers.get('location'), path);
+  assert.ok(!(await changed.text()).includes(ids[0]));
+  const after = await (await get(first, path)).text();
+  assert.match(after, /Entries \(14\)/);
+  assert.ok(!after.includes(ids[0]));
+  assert.ok(after.includes('id="read-' + ids[2] + '"'));
 });
