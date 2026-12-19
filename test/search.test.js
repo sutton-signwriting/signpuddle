@@ -412,6 +412,10 @@ test('drill from group to rotation and remove constraints without JavaScript', a
   await choose('0', 2);
   await choose('0', 2);
   assert.equal(await page.locator('main li a.open').innerText(), 'Flower · Flor');
+  await follow('Passage 1');
+  assert.equal(await page.locator(':target').innerText(), 'L520x520S10000490x490');
+  await follow('Back to results');
+  assert.equal(await page.locator(':focus').innerText(), 'Passage 1');
   await follow('Remove Rotation');
   assert.equal(await page.locator('tbody tr').count(), 1);
   await follow('ISWA group G100');
@@ -769,6 +773,88 @@ test('SignMaker returns to the search field and waits for explicit submission', 
       await input.press('Enter');
       assert.equal(new URL(page.url()).searchParams.get('q'), edited);
       await page.locator('a[href$="#sign-1"]').waitFor();
+    }
+  }
+});
+
+test('frequency recovers from a deleted selection and an empty report page', async t => {
+  const { rows: [entry] } = await owner.query(`WITH added AS (
+    INSERT INTO entries(collection_id,sign) VALUES ($1,'M520x520S10011490x490') RETURNING id
+  ) INSERT INTO terms(entry_id,ordinal,term) SELECT id,1,'Transient' FROM added RETURNING entry_id`,
+  [collection.split('/').pop()]);
+  t.after(() => owner.query('DELETE FROM entries WHERE id=$1', [entry.entry_id]));
+  const page = await frequencyBrowser(t);
+  const report = origin + collection + '/search?q=Transient&frequency=base';
+  await page.goto(report + '&page=2');
+  const feedback = page.getByRole('status');
+  assert.ok(await feedback.isVisible());
+  await feedback.getByRole('link').click();
+  await page.getByRole('link', { name: 'Spatial ISWA base S100' }).click();
+  assert.equal(await page.getByRole('link', { name: 'Sign 1' }).count(), 1);
+  await owner.query('UPDATE entries SET deleted_at=now() WHERE id=$1', [entry.entry_id]);
+  await page.reload();
+  assert.equal(await page.getByText('No matching Entries on this page.', { exact: false }).count(), 1);
+  assert.ok(await feedback.evaluate(el => el === document.activeElement));
+  assert.equal(await page.getByRole('link', { name: 'Sign 1' }).count(), 0);
+  await page.getByRole('link', { name: 'Remove ISWA group' }).click();
+  assert.ok(await feedback.isVisible());
+  assert.equal(await page.getByRole('link', { name: 'Spatial ISWA base S100' }).count(), 0);
+});
+
+test('localized frequency keeps the originating page separate from focused positions through Split', async t => {
+  const repeated = 'AS10011S00000M550x550S10000490x490S10000510x510';
+  const { rows } = await owner.query(`WITH added AS (
+    INSERT INTO entries(collection_id,topic,sign,signtext)
+    SELECT $1,CASE WHEN n<=25 THEN 'Garden' END,$2,'M550x550S15a10490x490 ' || $2
+    FROM generate_series(1,26) n RETURNING id
+  ) INSERT INTO terms(entry_id,ordinal,term,language)
+    SELECT id,1,'Petal','en' FROM added RETURNING entry_id`, [collection.split('/').pop(), repeated]);
+  const ids = rows.map(row => row.entry_id);
+  t.after(() => owner.query('DELETE FROM entries WHERE id=ANY($1)', [ids]));
+  await owner.query(`INSERT INTO terms(entry_id,ordinal,term,language)
+    SELECT id,2,'Pétala','pt' FROM unnest($1::uuid[]) id`, [ids]);
+  for await (const { page } of searchPages(t, 190)) {
+    for (const [locale, frequency, spatial, columns, back] of [
+      ['en', 'Symbol frequency', 'Spatial', 'Columns', 'Back to search results'],
+      ['pt-BR', 'Frequência de símbolos', 'Espacial', 'Colunas', 'Voltar aos resultados'],
+      ['ar', 'تكرار الرموز', 'الموضع', 'أعمدة', 'العودة إلى نتائج البحث'],
+    ]) {
+      const path = origin + collection.replace('/en/', '/' + locale + '/') +
+        '/search?q=Pet&mode=prefix&spoken=pt&topic=Garden&sort=desc&page=3';
+      await page.goto(path);
+      const link = name => page.getByRole('link', { name, exact: true });
+      await link(frequency).click();
+      const rows = page.getByRole('row').filter({ has: page.getByRole('link') });
+      assert.deepEqual((await rows.allInnerTexts()).map(text => text.split('\t').slice(1)),
+        [['S100', '100', '25'], ['S100', '50', '25'], ['S15a', '25', '25']]);
+      const choice = rows.filter({ hasText: spatial }).filter({ hasText: 'S100' }).getByRole('link');
+      assert.ok((await choice.boundingBox()).height >= 44);
+      await choice.press('Enter');
+      await page.waitForURL(/focus=spatial.S100$/);
+      await page.locator('[rel=next]').click();
+      await link(columns).click();
+      await page.waitForURL(url => url.searchParams.get('layout') === 'columns');
+      const positions = page.locator('li a[href*="#sign"]');
+      assert.equal(await positions.count(), 24);
+      assert.equal(await page.locator('li a.open').first().innerText(), 'Pétala · Petal');
+      const hit = page.locator('li a[href$="#signtext-2"]').first();
+      const drill = page.url();
+      await hit.press('Enter');
+      await page.waitForURL(/#signtext-2$/);
+      assert.equal(await page.locator(':focus').innerText(), repeated);
+      await page.goBack();
+      assert.equal(page.url(), drill);
+      await hit.click();
+      await page.locator('[rel=up]').click();
+      assert.ok(await hit.evaluate(el => el === document.activeElement));
+      const options = new URL(page.url()).searchParams;
+      assert.equal(options.get('page'), '2');
+      assert.equal(options.get('returnPage'), '3');
+      assert.equal(options.get('focus'), 'spatial.S100');
+      assert.equal(options.get('layout'), 'columns');
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await link(back).click();
+      assert.equal(page.url(), path + '&layout=columns');
     }
   }
 });

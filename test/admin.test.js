@@ -88,7 +88,9 @@ test('Collection Grants scope private counts, filters, Entries, previews and ima
   await owner.query('REVOKE SELECT ON terms FROM health_probe');
   try {
     assert.match(await (await get(frequency, cookie)).text(), />S100<\/a><\/td><td>3<\/td><td>1</);
-    assert.match(await (await get(drill, cookie)).text(), /#signtext-2/);
+    const focused = await (await get(drill, cookie)).text();
+    assert.match(focused, /#sign-1/);
+    assert.doesNotMatch(focused, /#signtext-/);
     assert.match(await (await get(collection + '/search?q=Flor', cookie)).text(), />Flor</);
     assert.match(await (await get(collection + '/search?type=query&q=QS100uu', cookie)).text(), /#signtext-2/);
   } finally {
@@ -99,7 +101,11 @@ test('Collection Grants scope private counts, filters, Entries, previews and ima
   assert.equal((await post(entry + '/preview', cookie, {})).status, 422);
   assert.equal((await get(entry.replace('000001/', '000003/'), cookie)).status, 404);
   await owner.query('DELETE FROM collection_grants');
-  assert.equal((await get(entry + '/sign.svg', cookie)).status, 404);
+  for (const path of [frequency, drill, entry + '/sign.svg']) {
+    const denied = await get(path, cookie);
+    assert.equal(denied.status, 404);
+    assert.doesNotMatch(await denied.text(), /Jardim|Flower|#sign-1/);
+  }
 });
 
 const create = '/en/collections/new';

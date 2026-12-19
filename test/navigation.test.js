@@ -121,7 +121,7 @@ test('frequency paging and drilldown retain the original results page', () => {
     assert.equal(report.path(1), clear + '&focus=' + focus);
     assert.deepEqual(links.crumbs.map(step => step.href),
       ['G100', 'S100', 'S1001', 'S10011'].map(key => clear + '&focus=' + part + '.' + key));
-    assert.equal(links.remove, clear + '&focus=' + part + '.S1001');
+    assert.equal(links.crumbs.at(-1).remove, clear + '&focus=' + part + '.S1001');
     assert.equal(links.clear, clear);
     assert.equal(links.back, search + original + '&page=2');
   }

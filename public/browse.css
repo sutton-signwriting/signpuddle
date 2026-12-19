@@ -121,9 +121,15 @@ button[value="archive"] { background: #912f20; margin-block: 1rem; }
 .discard input[type="checkbox"], fieldset input[type="checkbox"] { display: inline; width: auto; }
 button[value="discard"], button[value="delete"] { background: #912f20; }
 span:target { background: #ffeb90; color: #171717; outline: 2px solid currentColor; }
-.frequency { margin-block: 1rem; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.constraints { gap: .5rem; }
+.constraints span { background: #f3f2fd; border-radius: .75rem; padding-inline-start: .75rem; }
+.constraints a[aria-current] { font-weight: 800; }
+.constraints a + a { min-width: 44px; text-align: center; text-decoration: none; font-weight: 800; }
+.frequency a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
+.frequency { width: 100%; margin-block: 1rem; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .frequency :is(th, td) { text-align: start; padding: .4rem clamp(.2rem, 1vw, 1rem); border-bottom: 1px solid #dcd9ee; }
-.frequency th { overflow-wrap: anywhere; }
+.frequency th { background: #f3f2fd; overflow-wrap: anywhere; }
+.frequency td { overflow-wrap: normal; }
 .frequency td:nth-child(n+3) { text-align: end; }
 
 @font-face { font-family: SuttonSignWritingLine; src: url(/assets/fonts/SuttonSignWritingLine.ttf); }

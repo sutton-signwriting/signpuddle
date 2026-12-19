@@ -278,7 +278,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         const languageName = preferred && new Intl.DisplayNames(locale, { type: 'language' }).of(preferred);
         const cards = result.items?.map(row => {
           const terms = row.terms.map(term => ({ term }));
-          if (!preferred || !('translation' in row)) return { ...row, terms };
+          if (!preferred) return { ...row, terms };
           const translation = row.translation;
           if (!translation) return { ...row, terms, fallback: languageName };
           const matches = terms.filter(item => item.term !== translation);

@@ -158,7 +158,7 @@ export async function searchSigns(db: Pool, cid: string, search: ReturnType<type
     const result = await searchResults(client, sql, [actor, cid, [...matches.keys()], preferredLanguages],
       languages, search.frequency, page, actor);
     if (!result) return;
-    for (const item of result.items ?? []) item.positions = matches.get(item.id);
+    for (const item of result.items ?? []) item.positions ??= matches.get(item.id);
     return { ...result, tags, preferred };
   });
 }

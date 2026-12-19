@@ -55,7 +55,7 @@ const codes: Record<Level, string> = {
 
 // The caller supplies one row per authorized matching Entry, before pagination.
 export async function frequencyPage(client: PoolClient, matches: string, values: unknown[],
-  frequency: Frequency, page: number, actor?: string) {
+  languages: string, frequency: Frequency, page: number, actor?: string) {
   const { focus, choice } = frequency;
   const bind = (value: unknown) => '$' + values.push(value);
   const offset = bind((page - 1) * pageSize);
@@ -65,7 +65,7 @@ export async function frequencyPage(client: PoolClient, matches: string, values:
   const paging = `LIMIT ${pageSize} OFFSET ${offset}`;
   const { rows: [result] } = await client.query<Result>(`
     ${matches}, hits AS (
-      SELECT entry_id, part, base, fill, rotation
+      SELECT entry_id, field, position, part, base, fill, rotation
       FROM ${actor ? 'active' : 'public'}_symbols JOIN matches ON entry_id=matches.id
       WHERE collection_id=$2 AND base <> '000' ${filter}
     ), counts AS (
@@ -79,7 +79,12 @@ export async function frequencyPage(client: PoolClient, matches: string, values:
         SELECT * FROM counts ORDER BY occurrences DESC, code, part DESC ${focus ? '' : paging}
       ) item) AS counts
       ${focus ? `, ARRAY(SELECT row_to_json(item) FROM (
-        ${searchItems('filtered', offset)}
+        SELECT page.*, ARRAY(
+          SELECT row_to_json(location) FROM (
+            SELECT DISTINCT field, position FROM hits WHERE entry_id=page.id ORDER BY field, position
+          ) location
+        ) AS positions
+        FROM (${searchItems('filtered', offset, languages)}) page
       ) item) AS items` : ''}
     FROM visible WHERE id=$2`, values);
   if (!result) return;

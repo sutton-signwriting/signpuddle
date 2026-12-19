@@ -19,13 +19,15 @@
   {% else %}
   <h2>{{ t.entries }} ({{ result.total }})</h2>
   {% endif %}
-  {% if not result.items.length %}
+  {% endif %}
+  {% if not (result.items or result.counts).length %}
   <p role="status" tabindex="-1" autofocus>
     {% if result.total %}{{ t.emptyPage }} <a href="{{ firstPage }}">{{ t.firstPage }}</a>
     {% else %}{{ t.noMatches }} <a href="#{{ search.type }}">{{ t.editSearch }}</a> · <a href="{{ root }}">{{ t.browseEntries }}</a>
     {% endif %}
   </p>
   {% endif %}
+  {% if result.items %}
   {% include "results.njk" %}
   {% endif %}
   {% include "pagination.njk" %}

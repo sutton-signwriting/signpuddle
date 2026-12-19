@@ -14,14 +14,14 @@ export function searchRank(sort: Sort, languages: string, featured: string) {
 type Result = {
   name: string;
   total: number;
-  items: (SearchItem & { translation: string | null })[];
+  items: SearchItem[];
   topics: string[];
 };
 
 // Both searches supply one ranked row per matching Entry in the same snapshot.
 export async function searchResults(client: PoolClient, sql: string, values: unknown[], languages: string,
   frequency: Frequency, page: number, actor?: string) {
-  if (frequency.level) return frequencyPage(client, sql, values, frequency, page, actor);
+  if (frequency.level) return frequencyPage(client, sql, values, languages, frequency, page, actor);
   const { rows: [result] } = await client.query<Result>(sql + `
     SELECT name, (SELECT count(*)::int FROM matches) AS total, ${topicChoices} AS topics,
       ARRAY(SELECT row_to_json(item) FROM (

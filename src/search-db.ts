@@ -22,15 +22,16 @@ export type Position = { field: Field; position: number };
 export type SearchItem = {
   id: string;
   terms: string[];
+  translation: string | null;
   sign: string | null;
   signtext: string | null;
   positions?: Position[];
 };
 
 // Attach writing only to the page of authorized hits, preserving matching terms and rank.
-export function searchItems(source: 'matches' | 'filtered', offset: string, languages?: string) {
-  const translation = languages ? `, (SELECT term FROM tagged
-    WHERE entry_id=page.id AND language=ANY(${languages}::text[]) ORDER BY ordinal LIMIT 1) AS translation` : '';
+export function searchItems(source: 'matches' | 'filtered', offset: string, languages: string) {
+  const translation = `, (SELECT term FROM tagged
+    WHERE entry_id=page.id AND language=ANY(${languages}::text[]) ORDER BY ordinal LIMIT 1) AS translation`;
   return `SELECT page.id, page.terms, e.sign, e.signtext${translation} FROM (
     SELECT id, terms, rank FROM ${source} ORDER BY rank, id LIMIT ${pageSize} OFFSET ${offset}
   ) page JOIN readable e ON e.id=page.id AND e.collection_id=$2 ORDER BY page.rank, page.id`;

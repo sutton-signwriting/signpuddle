@@ -1,25 +1,26 @@
 {% set freq = search.frequency %}
 <h2>{{ t.frequency }}</h2>
-<nav>
+<nav class="modes" aria-label="{{ t.frequency }}">
   <a href="{{ freq.back }}">{{ t.backToResults }}</a>
   {% if freq.focus %}
   <a href="{{ freq.clear }}">{{ t.clearSymbols }}</a>
   {% else %}
-  <a href="{{ freq.group }}">{{ t.group }}</a>
-  <a href="{{ freq.base }}">{{ t.base }}</a>
-  <a href="{{ freq.symbol }}">{{ t.symbol }}</a>
+  {% for level in ['group', 'base', 'symbol'] %}
+  <a href="{{ freq[level] }}"{% if freq.level == level %} aria-current="page"{% endif %}>{{ t[level] }}</a>
+  {% endfor %}
   {% endif %}
 </nav>
 {% if freq.focus %}
-<nav>
+<nav class="constraints" aria-label="{{ t[freq.focus.part] }}">
   {{ t[freq.focus.part] }}
   {% for step in freq.crumbs %}
-    / <a href="{{ step.href }}">{{ t[step.level] }} {{ step.label }}</a>
-    {% if loop.last and freq.remove %}<a href="{{ freq.remove }}">{{ t.remove }} {{ t[step.level] }}</a>{% endif %}
+    <span>
+    <a href="{{ step.href }}"{% if loop.last %} aria-current="step"{% endif %}>{{ t[step.level] }} <bdi dir="ltr">{{ step.label }}</bdi></a>
+    <a href="{{ step.remove }}" aria-label="{{ t.remove }} {{ t[step.level] }}">×</a>
+    </span>
   {% endfor %}
 </nav>
 {% endif %}
-{% if freq.choice %}
 {% if result.counts.length %}
 <table class="frequency">
   <thead><tr><th>{{ t.part }}</th><th>{{ t[freq.choice] }}</th><th>{{ t.occurrences }}</th><th>{{ t.entries }}</th></tr></thead>
@@ -29,5 +30,4 @@
   {% endfor %}
   </tbody>
 </table>
-{% else %}<p>{{ t.noMatches }}</p>{% endif %}
 {% endif %}
