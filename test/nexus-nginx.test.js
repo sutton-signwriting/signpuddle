@@ -202,6 +202,7 @@ test('paired nginx keeps apex reading links anonymous and isolates the www servi
     assert.match(rejected.body, /PNG.*GIF.*JPEG.*10.*MP4.*50/);
     assert.ok(rejected.body.includes('href="' + target + '"'));
     assert.equal(rejected.headers.get('cache-control'), 'private, no-store');
+    assert.match(rejected.headers.get('content-security-policy'), /default-src 'self'/);
     assert.equal(seen.at(-1).cookie, undefined);
     assert.equal(seen.at(-1)['content-length'], undefined);
   }

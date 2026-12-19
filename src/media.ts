@@ -23,6 +23,7 @@ import { AuthorizationRequired, ConfirmationRequired, digest, SessionEnded, type
 const templates = nunjucks.configure('views', { autoescape: true, throwOnUndefined: true });
 const route = '/:locale/collections/:cid/entries/:eid/media';
 
+const pagePolicy = "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 const noticeName = '__Host-signpuddle-media';
 const notices = ['mediaAdded', 'mediaReplaced', 'mediaRemoved'] as const;
 
@@ -157,6 +158,7 @@ export function mediaRoutes(db: Pool, store: MediaStorage, login: { origin: stri
     res.set('Cache-Control', 'private, no-store');
     if (!locale || !isUuid(cid) || !isUuid(eid)) return res.status(404).end();
     const context = uiContext(locale);
+    res.set('Content-Security-Policy', pagePolicy);
     res.status(413).send(templates.render('error.njk', {
       ...context, message: context.t.mediaTooLarge + ' ' + context.t.mediaHint,
       recovery: protectedPages(locale).entry(cid, eid), recoveryLabel: context.t.entry,
@@ -199,7 +201,7 @@ export function mediaRoutes(db: Pool, store: MediaStorage, login: { origin: stri
     const pages = protectedPages(locale);
     const path = pages.entry(cid, eid);
     res.locals.locale = locale;
-    res.set('Content-Security-Policy', "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' " + (login.issuer ?? ''));
+    res.set('Content-Security-Policy', login.issuer ? pagePolicy + ' ' + login.issuer : pagePolicy);
     const context = uiContext(locale);
     const { t } = context;
     const csrf = sessions.csrfToken(req);
