@@ -117,15 +117,14 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
     }
     const root = localized(locale, browse.root);
     function modeLink(type: 'word' | 'sign' | 'symbol' | 'query') {
-      const { layout, spoken, topic, sort } = browse;
-      const list = browse.saved ? 'saved' : undefined;
+      const { layout, spoken, topic, sort, list } = browse;
       const params = type === 'word' ? { list } : { type, layout, spoken, topic, sort, list };
       return searchPage(cid!, params, locale).path();
     }
     function searchError(message: string) {
       res.status(422).send(templates.render('search.njk', {
         ...context, modeLink, root, search, message, layout: browse.layout, spoken: browse.spoken,
-        topic: browse.topic, sort: browse.sort, saved: browse.saved,
+        topic: browse.topic, sort: browse.sort, list: browse.list,
       }));
     }
     const { switch: languageSwitch, ...options } = req.query;
@@ -164,14 +163,15 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       const { tags = new Set<string>(), preferred } = detail ?? {};
       const params = { spoken: browse.spoken, layout: browse.layout, sort: browse.sort };
       const criteria = { ...params, ...search?.criteria };
-      function filterLink(saved: boolean, topic?: string) {
-        const options = { ...criteria, list: saved ? 'saved' : undefined, topic };
+      function filterLink(list: typeof browse.list, topic?: string) {
+        const options = { ...criteria, list, topic };
         return search ? searchPage(cid!, options, locale).path()
           : localized(locale, browsePage({ cid, params: options }).path());
       }
       return {
-        ...params, preferred, topic: browse.topic, sorts, clearTopic: browse.topic && filterLink(browse.saved),
-        saved: browse.saved, allLink: filterLink(false, browse.topic), savedLink: filterLink(true, browse.topic),
+        ...params, preferred, topic: browse.topic, sorts, clearTopic: browse.topic && filterLink(browse.list),
+        list: browse.list, allLink: filterLink(undefined, browse.topic),
+        savedLink: filterLink('saved', browse.topic), mineLink: filterLink('mine', browse.topic),
         unavailableLanguage: preferred && !tags.has(preferred) ? names.of(preferred) : null,
         languages: Array.from(tags, tag => ({ tag, label: names.of(tag) })),
       };
@@ -275,12 +275,17 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       }
       const visit = cid && !principal?.id ? await readVisit(db, res) : undefined;
       const actor = principal?.id ? principal : undefined;
-      const list = actor ? { principal: actor.id } : { entries: visit?.entries ?? [] };
-      const savedList = browse.saved ? list : undefined;
+      let entryList;
+      if (browse.list === 'mine') {
+        if (!actor) return res.status(422).send(templates.render('error.njk', { ...context, signIn, message: t.mineLogin }));
+        entryList = { owner: actor.id };
+      } else if (browse.list === 'saved') {
+        entryList = actor ? { principal: actor.id } : { entries: visit?.entries ?? [] };
+      }
       const forms = (path: string, rows: { id: string }[]) =>
-        actor ? accountForms(db, req, actor, path, rows, !eid && browse.saved) : visit?.forms(path);
+        actor ? accountForms(db, req, actor, path, rows, !eid && browse.list === 'saved') : visit?.forms(path);
       if (cid && search) {
-        const query = { ...search, savedList };
+        const query = { ...search, entryList };
         const result = query.type === 'word'
           ? await searchWords(db, cid, query, page, locale, principal?.id)
           : await searchSigns(db, cid, query, page, locale, principal?.id);
@@ -332,7 +337,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         }));
         return;
       }
-      result = cid ? await findCollection(db, cid, { ...browse, savedList }, locale, principal?.id) : await listCollections(db, filters, page, principal?.id);
+      result = cid ? await findCollection(db, cid, { ...browse, entryList }, locale, principal?.id) : await listCollections(db, filters, page, principal?.id);
       if (cid && !result.items.length) return missing();
       if (browse.selection && !('total' in result)) {
         const current = result.items[0].selected_page;

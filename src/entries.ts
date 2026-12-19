@@ -4,6 +4,7 @@ import { readScope, entryScope, isUuid, orderedTerms, termLanguage } from './col
 
 type Entry = {
   level: number;
+  can_edit: boolean;
   language: string;
   collection_name: string;
   id: string;
@@ -53,6 +54,7 @@ export async function findEntry(db: Pool, cid: string, eid: string, actor?: stri
   const { rows } = await db.query<Entry>(
     `${entryScope(actor)} SELECT e.id, e.topic, e.sign, e.signtext, e.text, e.source, e.detail,
       e.attribution, e.original_credit, e.revision, e.history, e.created_at, e.updated_at, v.level, v.language, v.name AS collection_name,
+      ${actor ? 'can_edit_entry(v.level, (SELECT owner_id FROM active_entry_owners WHERE id=e.id), $1)' : 'false'} AS can_edit,
       ${orderedTerms('tagged')} AS terms
       FROM readable e JOIN visible v ON v.id=e.collection_id WHERE e.collection_id=$2 AND e.id=$3`, [actor, cid, eid]);
   return rows[0];

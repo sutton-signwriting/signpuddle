@@ -31,13 +31,21 @@ test('migration retains only known original credit and leaves unrecorded revisio
   const migrate = () => promisify(execFile)(process.execPath, ['dist/migrate.js'], {
     env: { DATABASE_URL: service.ownerUrl },
   });
-  await admin.query('CREATE TABLE schema_migrations(version integer PRIMARY KEY); INSERT INTO schema_migrations VALUES (28)');
+  await admin.query('CREATE TABLE schema_migrations(version integer PRIMARY KEY); INSERT INTO schema_migrations VALUES (28),(29)');
   await migrate();
   await admin.query(await readFile('db/demo.sql', 'utf8'));
   const { rows: [later] } = await admin.query(`INSERT INTO entries(collection_id, revision, sign, attribution)
     SELECT collection_id, 4, sign, 'Later attribution' FROM entries RETURNING id`);
-  await admin.query('DELETE FROM schema_migrations WHERE version=28');
+  // Both the interactive author and an import approver have a creator record.
+  await admin.query(`INSERT INTO principals (issuer, subject) VALUES ('local', 'writer');
+    UPDATE entries SET created_by=(SELECT id FROM principals);
+    INSERT INTO audit_events (actor_id, collection_id, action, revision, new_policy)
+      SELECT created_by, collection_id, 'entry-create', 1, jsonb_build_object('entry_id', id)
+      FROM entries WHERE revision=4;
+    DELETE FROM schema_migrations WHERE version IN (28,29)`);
   await migrate();
+  assert.deepEqual((await admin.query(`SELECT revision, owner_id=created_by AS owned
+    FROM entries ORDER BY revision`)).rows, [{ revision: 1, owned: null }, { revision: 4, owned: true }]);
   await grantVisits(admin);
   await admin.query('GRANT SELECT ON public_collections, public_entries, public_terms TO health_probe');
   const original = await (await fetch(service.origin + entry)).text();

@@ -4,7 +4,7 @@
     {% endfor %}
   </nav>
   <form class="filters" method="get" action="{{ searchForm(root) }}">
-    {% if saved %}<input type="hidden" name="list" value="saved">{% endif %}
+    {% if list %}<input type="hidden" name="list" value="{{ list }}">{% endif %}
     {% if layout != 'cards' %}<input type="hidden" name="layout" value="{{ layout }}">{% endif %}
     {% if spoken %}<input type="hidden" name="spoken" value="{{ spoken }}">{% endif %}
     {% if topic %}<input type="hidden" name="topic" value="{{ topic }}">{% endif %}

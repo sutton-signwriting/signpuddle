@@ -40,14 +40,14 @@ export async function listDrafts(db: PoolClient, owner: string) {
     FROM versions v JOIN collections c ON c.id=v.collection_id JOIN collection_access($1) a ON a.id=c.id
     LEFT JOIN entries e ON e.id=v.entry_id AND e.collection_id=c.id
     WHERE e.deleted_at IS NULL
-      AND a.level>=CASE WHEN entry_id IS NULL THEN 2 ELSE 3 END
+      AND CASE WHEN v.entry_id IS NULL THEN a.level>=2 ELSE can_edit_entry(a.level, e.owner_id, $1) END
     GROUP BY c.name, v.collection_id, v.entry_id, e.entry_reference
     ORDER BY updated_at DESC`, [owner]);
   return rows;
 }
 
 export function writerRole({ eid }: Target) {
-  return eid ? 'edit' : 'add';
+  return eid ? 'writer-edit' : 'add';
 }
 
 export async function prepareTarget(db: PoolClient, target: Target, binding?: Binding) {

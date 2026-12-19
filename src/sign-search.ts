@@ -2,7 +2,7 @@ import { searchRank, searchResults, type SearchOptions } from './search-results.
 import { type Position, searchSnapshot } from './search-db.js';
 import type { Pool } from 'pg';
 import { fswquery } from '@sutton-signwriting/core/core.js';
-import { entryScope, isUuid, savedFilter, readScope, termChoices, termPriority } from './collections.js';
+import { entryScope, isUuid, listFilter, readScope, termChoices, termPriority } from './collections.js';
 import { canonical, inventory } from './signwriting.js';
 
 const fills = [...'012345'];
@@ -129,13 +129,13 @@ export async function searchSigns(db: Pool, cid: string, search: ReturnType<type
           WHERE (o.entry_id,o.field,o.position)=(s.entry_id,s.field,s.position)
             AND ${candidates(search.pattern, values)}
         )`;
-      const saved = savedFilter(values, search.savedList);
+      const membership = listFilter(values, search.entryList);
       const topic = search.topic ? `AND entry_id IN (
         SELECT id FROM ${scope}_entries WHERE collection_id=$1 AND topic=$${values.push(search.topic)}
       )` : '';
       const { rows } = await client.query<Candidate>(`
         SELECT entry_id, field, position, fsw FROM ${scope}_signs s
-        WHERE collection_id=$1 ${topic} ${saved} AND ${predicate}
+        WHERE collection_id=$1 ${topic} ${membership} AND ${predicate}
         ORDER BY entry_id, field, position LIMIT ${limit + 1}`, values);
       if (rows.length > limit) throw new BroadSearch();
       const deadline = performance.now() + 150;

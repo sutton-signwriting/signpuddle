@@ -224,8 +224,12 @@ test('replacement, attachment removal and Entry deletion withdraw obsolete publi
 
 test('add permits the creator’s first attachment only, with current CSRF and Entry revision', async () => {
   const initial = await form();
-  await owner.query('UPDATE collection_grants SET level=2');
+  await owner.query(`UPDATE entries SET owner_id=(SELECT principal_id FROM collection_grants);
+    UPDATE collection_grants SET level=1`);
   const submit = fields => upload(png, 'sample.png', 'image/png', entry + '/media', fields);
+  assert.equal((await submit(initial)).status, 403);
+  assert.equal((await owner.query('SELECT FROM media')).rowCount, 0);
+  await owner.query('UPDATE collection_grants SET level=2');
   assert.equal((await submit(initial)).status, 403);
   await owner.query('UPDATE entries SET created_by=(SELECT id FROM principals)');
   assert.equal((await submit({ ...initial, csrf: 'bad' })).status, 403);

@@ -39,6 +39,7 @@ test('owner migrations and runtime grants can be replayed without granting DDL o
   await worker.query('SELECT * FROM exports FOR UPDATE');
   await activity.query('SELECT * FROM activity_reports FOR UPDATE');
   for (const db of [web, worker]) {
+    await denied(db.query('UPDATE entries SET owner_id=created_by'));
     await denied(db.query('UPDATE jobs SET actor_id=actor_id'));
     await denied(db.query('UPDATE exports SET collection_id=collection_id'));
   }

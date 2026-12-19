@@ -9,7 +9,7 @@
     {% if row[field] %}<img class="{{ field }}" loading="lazy" src="{{ entryUrl(row.id) }}/{{ field }}.svg" alt="{{ t[field] }} · {{ row[field] }}">{% endif %}
   {% endfor %}
 {% endmacro %}
-{% if saved %}<p id="{{ 'account-removed' if signedIn else 'visit-removed' }}" tabindex="-1" role="status">{{ t.accountRemoved if signedIn else t.visitRemoved }}</p>{% endif %}
+{% if list == "saved" %}<p id="{{ 'account-removed' if signedIn else 'visit-removed' }}" tabindex="-1" role="status">{{ t.accountRemoved if signedIn else t.visitRemoved }}</p>{% endif %}
 <nav id="results" class="layouts" aria-label="{{ t.readingLayout }}">
   {% for option in layouts %}
   <a href="{{ option.href }}"{% if layout == option.name %} aria-current="page"{% endif %}>{{ t[option.name] }}</a>

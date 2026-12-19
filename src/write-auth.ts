@@ -10,7 +10,7 @@ type Context = { db: PoolClient; item: CollectionPolicySnapshot; authority: Auth
 type Access =
   | { target: EntryTarget & { eid: string }; role: 'view'; previous?: never; revision?: never }
   | { target: EntryTarget; role: 'manage'; previous: CollectionPolicySnapshot; revision?: never }
-  | { target: EntryTarget; role: 'add' | 'edit'; previous?: CollectionPolicySnapshot; revision?: never; privileged?: false; client?: PoolClient }
+  | { target: EntryTarget; role: 'add' | 'edit' | 'writer-edit'; previous?: CollectionPolicySnapshot; revision?: never; privileged?: false; client?: PoolClient }
   | { target: EntryTarget; role: 'edit'; previous: CollectionPolicySnapshot; revision?: never; privileged: true }
   | { target?: never; role: 'admin'; upload: true; previous: CollectionPolicySnapshot; revision?: never; client?: PoolClient }
   | { target?: never; role: 'admin'; validationRetry: true; previous: CollectionPolicySnapshot; revision?: never }
@@ -38,7 +38,7 @@ function hasDrift(previous: CollectionPolicySnapshot, item: CollectionPolicySnap
 }
 
 function requireSiteGrant(item: CollectionPolicySnapshot, authority: Authority, role: Exclude<Access['role'], 'recover'>) {
-  if (item.require_site_grant && !covers(authority.grants, role, item)) throw new AdminError(403);
+  if (item.require_site_grant && !covers(authority.grants, role === 'writer-edit' ? 'edit' : role, item)) throw new AdminError(403);
 }
 
 async function lockCollection(db: PoolClient, actor: string, cid: string, role: Access['role'], target?: EntryTarget) {
@@ -61,15 +61,26 @@ async function lockCollection(db: PoolClient, actor: string, cid: string, role: 
       const found = await db.query(`SELECT FROM active_entries e WHERE collection_id=$1 AND e.id=$2 ${attachment}`, params);
       if (!found.rowCount) throw new AdminError(404);
     }
-    requireLevel(item, levels[role]);
+    requireLevel(item, role === 'writer-edit' ? levels.view : levels[role]);
   }
   return item;
+}
+
+// Only the writer can use ownership in place of Collection Edit. Evaluate
+// the row returned after any lock wait, before reading a draft.
+async function lockWriterEntry(db: PoolClient, item: CollectionPolicySnapshot, target: EntryTarget) {
+  const { rows: [entry] } = await db.query(`
+    SELECT can_edit_entry($3, owner_id, $4) AS allowed FROM entries
+    WHERE collection_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE
+  `, [item.id, target.eid, item.level, target.owner]);
+  if (!entry) throw new AdminError(404);
+  if (!entry.allowed) throw new AdminError(403);
 }
 
 // Finish the ordinary preflight before contacting Login for a required Site
 // Grant. Neither snapshot replaces authorization on the final write.
 export function preflightCollection<T>(sessions: SessionStore, actor: Actor, target: EntryTarget,
-  role: 'add' | 'edit' | 'manage', prepare: (db: PoolClient, target: EntryTarget) => Promise<T>,
+  role: 'add' | 'edit' | 'writer-edit' | 'manage', prepare: (db: PoolClient, target: EntryTarget) => Promise<T>,
   previous?: CollectionPolicySnapshot) {
   return sessions.write(actor, previous?.require_site_grant ? 'site' : 'ordinary', async (db, authority) => {
     if (target.owner !== actor.id) throw new AdminError(403);
@@ -78,6 +89,7 @@ export function preflightCollection<T>(sessions: SessionStore, actor: Actor, tar
       if (hasDrift(previous, item)) throw new AdminError(409);
       requireSiteGrant(item, authority, role);
     }
+    if (role === 'writer-edit') await lockWriterEntry(db, item, target);
     return { item, prepared: await prepare(db, target) };
   });
 }
@@ -86,7 +98,7 @@ function writeCheck(write: Access) {
   if (write.role === 'view') return 'ordinary';
   // Staging an import needs local admin. Approval and application check fresh Site Grants.
   if (write.role === 'admin' && 'upload' in write && write.upload) return 'ordinary';
-  if ((write.role === 'add' || write.role === 'edit') && !write.privileged) {
+  if ((write.role === 'add' || write.role === 'edit' || write.role === 'writer-edit') && !write.privileged) {
     return write.previous?.require_site_grant ? 'site' : 'ordinary';
   }
   return 'privileged';
@@ -113,6 +125,7 @@ export async function writeCollection<T, P>(sessions: SessionStore, actor: Actor
     if (check !== 'ordinary' && role !== 'recover' && !('validationRetry' in write)) {
       requireSiteGrant(item, authority, role);
     }
+    if (role === 'writer-edit') await lockWriterEntry(db, item, target);
     if (!write.prepare) {
       await recheck();
       return write.commit(ctx);

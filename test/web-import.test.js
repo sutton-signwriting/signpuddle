@@ -183,6 +183,8 @@ test('only the approved digest and revision publish, once, through word and sign
   assert.deepEqual(split.match(/Revision [0-9]+/g), ['Revision 1']);
   assert.match(split, /Unknown contributor.*Revision 1.*Imported.*Terms · Sign/s);
   assert.match(await page(collection + '/search?type=sign&q=' + sign), /Orchid/);
+  assert.doesNotMatch(await page(collection + '?list=mine'), /Orchid/);
+  assert.equal((await owner.query('SELECT owner_id FROM entries WHERE id=$1', [created.entry_id])).rows[0].owner_id, null);
 });
 
 test('validation rolls back at the first batch boundary after heartbeat loss', async t => {

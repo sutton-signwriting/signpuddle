@@ -160,6 +160,7 @@ export default {
   unavailable: 'الخدمة غير متاحة',
   invalid: 'خيارات التصفية غير صالحة',
   noCollections: 'لا توجد مجموعات تطابق هذه المرشحات.',
+  mine: 'مداخلي', noMine: 'لا توجد مداخل لك تطابق هذه الخيارات.', mineLogin: 'سجّل الدخول لعرض مداخلك.',
   savedEntries: 'المحفوظة', noSaved: 'لا توجد مداخل محفوظة مطابقة هنا.',
   continueInLogin: 'المتابعة في Login', loginWaiting: 'سجّل الدخول في النافذة المنفصلة أو تابع في علامة التبويب هذه.',
   returnEntry: 'العودة إلى المدخل', keepReading: 'متابعة القراءة', useThisTab: 'استخدام علامة التبويب هذه',

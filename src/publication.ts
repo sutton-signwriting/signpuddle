@@ -85,8 +85,9 @@ export async function saveEntry(db: PoolClient, { cid, eid, owner }: Target,
         topic=NULLIF(coalesce($9, topic), ''), updated_by=$7, updated_at=clock_timestamp(), revision=revision+1
         WHERE collection_id=$8 AND id=$10 AND deleted_at IS NULL
         RETURNING id, revision`, [...values, eid])
-    : await db.query(`INSERT INTO entries (sign, signtext, text, source, detail, attribution, created_by, updated_by, collection_id, topic)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,NULLIF($9, '')) RETURNING id, revision`, values);
+    : await db.query(`INSERT INTO entries (sign, signtext, text, source, detail, attribution, created_by, updated_by,
+        collection_id, topic${'imported' in sourceInfo ? '' : ', owner_id'})
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,NULLIF($9, '')${'imported' in sourceInfo ? '' : ', $7'}) RETURNING id, revision`, values);
   if (!result) throw new AdminError(409);
   await replaceTerms(db, result.id, terms, 'context' in sourceInfo ? sourceInfo.context : undefined);
   await recordPublication(db, result, before, 'imported' in sourceInfo ? sourceInfo : { credit: payload.editCredit });

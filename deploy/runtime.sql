@@ -18,7 +18,7 @@ GRANT USAGE ON SCHEMA public TO :"web", :"worker", :"activity";
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM :"web", :"worker", :"activity";
 
 GRANT SELECT ON public_collections, public_entries, public_terms, public_signs, public_symbols,
-  public_media, public_exports, legacy_ui, legacy_entry_keys, subdivisions, active_signs, active_symbols TO :"web";
+  public_media, public_exports, legacy_ui, legacy_entry_keys, subdivisions, active_signs, active_symbols, active_entry_owners TO :"web";
 GRANT SELECT, INSERT, DELETE, UPDATE (entries) ON visit_bookmarks TO :"web";
 GRANT SELECT, INSERT, DELETE ON saved_entries TO :"web";
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO :"web";
@@ -45,7 +45,7 @@ GRANT SELECT ON principals, partner_sessions, partner_session_status, collection
 GRANT UPDATE (content_revision) ON collections TO :"web", :"worker";
 GRANT SELECT, INSERT (sign, signtext, text, source, detail, attribution, topic, created_by, updated_by, collection_id),
   UPDATE (sign, signtext, text, source, detail, attribution, topic, updated_by, updated_at, revision) ON entries TO :"web", :"worker";
-GRANT UPDATE (deleted_at) ON entries TO :"web";
+GRANT INSERT (owner_id), UPDATE (deleted_at) ON entries TO :"web";
 GRANT INSERT ON entry_revisions TO :"web", :"worker";
 GRANT SELECT, INSERT, DELETE ON terms TO :"web", :"worker";
 GRANT INSERT ON audit_events TO :"web", :"worker";

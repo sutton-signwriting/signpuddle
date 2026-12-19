@@ -141,17 +141,20 @@ export function selectedTermKey(order: string) {
 
 export const topicChoices = 'ARRAY(SELECT DISTINCT topic FROM readable WHERE collection_id=$2 AND topic IS NOT NULL ORDER BY topic)';
 
-export type SavedList = { principal: string } | { entries: string[] };
+export type EntryList = { owner: string } | { principal: string } | { entries: string[] };
 
-export function savedFilter(values: unknown[], list?: SavedList, column = 'entry_id') {
+export function listFilter(values: unknown[], list?: EntryList, column = 'entry_id') {
   if (!list) return '';
+  if ('owner' in list) return `AND ${column} IN (
+    SELECT id FROM active_entry_owners WHERE owner_id=$${values.push(list.owner)}
+  )`;
   if ('entries' in list) return `AND ${column}=ANY($${values.push(list.entries)}::uuid[])`;
   return `AND ${column} IN (SELECT entry_id FROM saved_entries WHERE principal_id=$${values.push(list.principal)})`;
 }
 
-type CollectionPage = { savedList?: SavedList; page: number; selection?: string; topic?: string; spoken?: string; sort: Sort };
+type CollectionPage = { entryList?: EntryList; page: number; selection?: string; topic?: string; spoken?: string; sort: Sort };
 
-export async function findCollection(db: Pool, id: string, { page, selection, topic, spoken, sort, savedList }: CollectionPage,
+export async function findCollection(db: Pool, id: string, { page, selection, topic, spoken, sort, entryList }: CollectionPage,
   locale: string, actor?: string) {
   return searchSnapshot(db, async client => {
     if (!isUuid(id)) return { items: [], hasNext: false };
@@ -168,7 +171,7 @@ export async function findCollection(db: Pool, id: string, { page, selection, to
       ${entryScope(actor)}, matches AS NOT MATERIALIZED (
         SELECT e.id, e.sign, e.signtext, ${sortKey} AS sort_key
         FROM readable e WHERE collection_id=$2 AND ($6::text IS NULL OR topic=$6)
-          ${savedFilter(values, savedList, 'e.id')}
+          ${listFilter(values, entryList, 'e.id')}
       )
       SELECT c.*, (SELECT count(*)::int FROM matches) AS entry_count,
         ${topicChoices} AS topics,

@@ -118,8 +118,8 @@ test('a no-JS writer previews validated FSW, publishes ordered terms and edits t
   assert.ok(await visitor.getByText('Synthetic artist', { exact: true }).isVisible());
   await visitor.close();
   assert.equal(await page.getByRole('link', { name: 'Share Entry' }).getAttribute('href'), new URL(url).pathname);
-  assert.equal((await page.request.get(url + '/edit')).status(), 403);
-  await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+  await owner.query('UPDATE collections SET registered_level=1 WHERE legacy_sgn=42');
+  assert.equal((await page.request.get(url + '/edit')).status(), 200);
   await page.reload();
   await page.getByText('Edit Entry').click();
   assert.equal(await page.locator('[name=terms]').inputValue(), 'Arvore\nÁrvore');
@@ -556,12 +556,16 @@ test('deletion requires manage, recent sign-in, confirmation, current revision a
   assert.equal((await owner.query('SELECT 1 FROM entries WHERE legacy_sid=1 AND deleted_at IS NOT NULL AND revision=3')).rowCount, 1);
 });
 
-test('a changed Entry needs reconciliation before a saved edit can publish', async t => {
-  await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+test('an Entry Owner with View can resume, recover and reconcile before publishing', async t => {
   const page = await browserPage(t);
+  await owner.query(`UPDATE collections SET registered_level=1 WHERE legacy_sgn=42;
+    UPDATE entries SET owner_id=(SELECT id FROM principals)`);
   await page.goto(origin + edit);
   await page.locator('[name=text]').fill('my version');
   await page.getByRole('button', { name: 'Save draft' }).click();
+  await page.getByText('My drafts').click();
+  await page.getByRole('link', { name: /Jardim/ }).click();
+  assert.equal(await page.getByLabel('Description').inputValue(), 'my version');
   await owner.query(`UPDATE entries SET text='concurrent edit', revision=revision+1;
     UPDATE terms SET term='Pine', language=NULL`);
   await page.getByRole('button', { name: 'Publish' }).click();
@@ -1181,7 +1185,7 @@ test('two writers publish one revision at a time with current search, credit and
   assert.ok(await found('q=cedar'));
   assert.ok(await found('type=query&q=QS10000490x490V0'));
   assert.equal((await post(create, first, creation)).status, 403);
-  assert.equal((await get(target, first)).status, 403);
+  assert.equal((await get(target, first)).status, 200);
   await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
   const save = async (cookie, text) => {
     const saved = await post(target, cookie, { ...await form(target, cookie), action: 'save', sign, text });
@@ -2389,3 +2393,211 @@ test('adding punctuation reveals the new token at the end of a long passage', as
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   assert.equal(await field.inputValue(), long + ' S38700463x496');
 });
+
+test('Mine filters before counting, paging, ranking and matching SignWriting', async () => {
+  const cookie = await signIn();
+  await owner.query(`UPDATE collections SET registered_level=1 WHERE legacy_sgn=42;
+    WITH plants AS (
+      INSERT INTO entries (collection_id, sign, owner_id, topic, deleted_at, text)
+      SELECT collection_id, sign, CASE WHEN n>0 THEN p.id END, 'Trees', CASE WHEN n=14 THEN now() END, 'Tree ' || lpad((n+1)::text, 2, '0')
+      FROM entries CROSS JOIN principals p CROSS JOIN generate_series(0,14) n
+      RETURNING id, text
+    )
+    INSERT INTO terms (entry_id, ordinal, term) SELECT id, 1, text FROM plants`);
+  const mine = collection + '?list=mine';
+  assert.doesNotMatch(await (await get(collection)).text(), /list=mine/);
+  const read = async path => {
+    const response = await get(path, cookie);
+    assert.equal(response.status, 200);
+    return response.text();
+  };
+  for (const path of [mine, collection + '/search?q=Tree&mode=prefix&list=mine',
+    collection + '/search?type=symbol&q=100&list=mine']) {
+    const sorted = path + '&topic=Trees&sort=asc';
+    const first = await read(sorted);
+    assert.match(first, /Entries \(13\)/);
+    assert.match(first, /list=mine&amp;page=2/);
+    assert.doesNotMatch(first, /Tree 01|Tree 14|Tree 15|Flower/);
+    const last = await read(sorted + '&page=2');
+    assert.match(last, /Tree 14/);
+    assert.doesNotMatch(last, /Tree 13|Tree 15/);
+  }
+  const report = await read(collection + '/search?type=symbol&q=100&list=mine&frequency=base&returnPage=1');
+  assert.match(report, /S100<\/a>.*<td>13<\/td><td>13<\/td>/);
+  assert.equal((await get(mine + '&list=saved', cookie)).status, 422);
+});
+
+test('View follows current ownership despite forged attribution, creator, last editor and target changes', async () => {
+  const firstSubject = randomUUID();
+  const secondSubject = randomUUID();
+  const first = await signIn(firstSubject);
+  const second = await signIn(secondSubject);
+  const { rows: [other] } = await owner.query('SELECT id FROM principals WHERE subject=$1', [secondSubject]);
+  const created = await post(create, first, {
+    ...await form(create, first), action: 'publish', sign, attribution: secondSubject, terms: 'Elm', owner_id: other.id,
+  });
+  assert.equal(created.status, 303);
+  const path = location(created);
+  const target = path + '/edit';
+  const mine = collection + '?list=mine';
+  await owner.query('UPDATE collections SET registered_level=1 WHERE legacy_sgn=42');
+  assert.match(await (await get(mine, first)).text(), /Elm/);
+  assert.doesNotMatch(await (await get(mine, second)).text(), /Elm/);
+  assert.doesNotMatch(await (await get(path, second)).text(), /Edit Entry/);
+  for (const [url, cookie] of [[target, second], [edit, first], [create, first], [path + '/delete', first]]) {
+    const denied = await get(url, cookie);
+    assert.equal(denied.status, 403);
+    assert.doesNotMatch(await denied.text(), new RegExp('Elm|Flower|' + secondSubject));
+  }
+  const data = { ...await form(target, first), action: 'save', sign, text: 'First secret', attribution: firstSubject };
+  assert.equal((await post(edit, first, data)).status, 403);
+  assert.equal((await post(target, first, data)).status, 303);
+  await owner.query('UPDATE entries SET owner_id=$1 WHERE created_by IS NOT NULL', [other.id]);
+  assert.doesNotMatch(await (await get(mine, first)).text(), /Elm/);
+  assert.match(await (await get(mine, second)).text(), /Elm/);
+  assert.doesNotMatch(await (await get('/en/drafts', first)).text(), /Jardim/);
+  assert.equal((await get(target, first)).status, 403);
+  assert.doesNotMatch(await (await get(target, second)).text(), /First secret/);
+  const { rows: [draft] } = await owner.query('SELECT id, revision, base_revision FROM drafts');
+  const controls = await form(target, second);
+  assert.equal((await post(target, second, {
+    csrf: controls.csrf, action: 'discard', confirm: 'yes', draft: draft.id, revision: draft.revision, base: draft.base_revision,
+  })).status, 409);
+  assert.equal((await post(target, second, {
+    ...controls, action: 'publish', sign, terms: 'Oak', attribution: firstSubject, owner_id: firstSubject,
+  })).status, 303);
+  assert.equal((await get(target, first)).status, 403);
+  assert.match(await (await get(mine, second)).text(), /Oak/);
+  assert.deepEqual((await owner.query(`SELECT revision, owner_id=updated_by AS edited, created_by<>owner_id AS transferred
+    FROM entries WHERE created_by IS NOT NULL`)).rows, [{ revision: 2, edited: true, transferred: true }]);
+  assert.deepEqual((await owner.query("SELECT payload->>'text' AS text FROM drafts")).rows, [{ text: 'First secret' }]);
+});
+
+test('private View revocation hides Mine and drafts and blocks a bound owner edit', async () => {
+  const cookie = await signIn();
+  await owner.query(`UPDATE collections SET registered_level=0, public_level=0 WHERE legacy_sgn=42;
+    UPDATE entries SET owner_id=(SELECT id FROM principals);
+    INSERT INTO collection_grants (collection_id,principal_id,level,grantor_id,origin)
+      SELECT collection_id,owner_id,1,owner_id,'fixture' FROM entries`);
+  const mine = collection + '?list=mine';
+  assert.match(await (await get(mine, cookie)).text(), /Flower/);
+  assert.equal((await post(edit, cookie, { ...await form(edit, cookie), action: 'autosave', text: 'Unfinished' })).status, 200);
+  const data = { ...await form(edit, cookie), action: 'publish', sign, terms: 'Revoked' };
+  await owner.query('DELETE FROM collection_grants');
+  for (const response of [await post(edit, cookie, data), await get(mine, cookie), await get(edit, cookie),
+    await get(collection + '/search?q=Flo&mode=prefix&list=mine', cookie)]) {
+    assert.equal(response.status, 404);
+    assert.doesNotMatch(await response.text(), /Jardim|Flower|Unfinished|Revoked/);
+  }
+  assert.doesNotMatch(await (await get('/en/drafts', cookie)).text(), /Jardim/);
+  assert.deepEqual((await owner.query("SELECT revision, payload->>'text' AS text FROM drafts")).rows,
+    [{ revision: 1, text: 'Unfinished' }]);
+  assert.equal((await owner.query('SELECT revision FROM entries')).rows[0].revision, 1);
+});
+
+test('an Entry Owner with View needs a fresh matching Edit Site Grant to publish', async () => {
+  const cookie = await signIn();
+  await owner.query(`UPDATE collections SET registered_level=1, require_site_grant=true WHERE legacy_sgn=42;
+    UPDATE entries SET owner_id=(SELECT id FROM principals)`);
+  const submit = async text => post(edit, cookie, { ...await form(edit, cookie), action: 'publish', sign, text });
+  provider.response.profile.site_grants = [appointment];
+  await get('/en/', cookie);
+  for (const grants of [[], [{ ...appointment, role: 'add' }], [{ ...appointment, region: 'BR-RJ' }]]) {
+    provider.response.profile.site_grants = grants;
+    assert.equal((await submit('Private draft')).status, 403);
+    assert.doesNotMatch(await (await get(entry)).text(), /Private draft/);
+    assert.match(await (await get(edit, cookie)).text(), /Private draft/);
+  }
+  provider.response.profile.site_grants = [appointment];
+  assert.equal(location(await submit('Approved')), entry);
+  assert.match(await (await get(entry)).text(), /Approved/);
+  assert.deepEqual((await owner.query('SELECT revision FROM entry_revisions')).rows, [{ revision: 2 }]);
+});
+
+for (const action of ['autosave', 'publish']) {
+  test('ownership lost while waiting for the Entry lock blocks ' + action, async () => {
+    const cookie = await signIn();
+    await owner.query(`UPDATE collections SET registered_level=1, require_site_grant=true WHERE legacy_sgn=42;
+      UPDATE entries SET owner_id=(SELECT id FROM principals)`);
+    provider.response.profile.site_grants = [appointment];
+    const fields = { ...await form(edit, cookie), action, sign, text: 'Waiting draft' };
+    const lock = async () => {
+      await owner.query('BEGIN');
+      await owner.query('UPDATE entries SET owner_id=NULL');
+    };
+    // Publish saves first. Take the lock only when its separate UserInfo check begins.
+    if (action === 'publish') provider.response.onUserInfo = lock;
+    else await lock();
+    const pending = post(edit, cookie, fields);
+    try {
+      await waitForBlockedWriter();
+    } finally {
+      await owner.query('COMMIT');
+      delete provider.response.onUserInfo;
+    }
+    const denied = await pending;
+    assert.equal(denied.status, 403);
+    assert.doesNotMatch(await denied.text(), /Waiting draft|Flower/);
+    assert.doesNotMatch(await (await get('/en/drafts', cookie)).text(), /Jardim/);
+    assert.doesNotMatch(await (await get(collection + '?list=mine', cookie)).text(), /Flower/);
+    assert.deepEqual((await owner.query('SELECT revision, text FROM entries')).rows, [{ revision: 1, text: 'A sample passage' }]);
+    assert.deepEqual((await owner.query("SELECT revision, payload->>'text' AS text FROM drafts")).rows,
+      action === 'publish' ? [{ revision: 1, text: 'Waiting draft' }] : []);
+    assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
+  });
+}
+
+for (const javaScriptEnabled of [false, true]) {
+  test('localized Mine and View-only owner edits with JavaScript ' + javaScriptEnabled, async t => {
+    const page = await browserPage(t, javaScriptEnabled, { width: 390, height: 844 });
+    const term = 'Magnolia'.repeat(20);
+    await owner.query(`UPDATE collections SET registered_level=1 WHERE legacy_sgn=42;
+      UPDATE entries SET owner_id=(SELECT id FROM principals)`);
+    await owner.query('UPDATE terms SET term=$1 WHERE ordinal=1', [term]);
+    const fits = async () => assert.ok(await page.evaluate(async () => {
+      await document.fonts.ready;
+      return document.documentElement.scrollWidth <= innerWidth;
+    }));
+    const link = name => page.getByRole('link', { name, exact: true });
+    for (const [locale, mine, editLabel, save, saved, publish, invalid] of [
+      ['en', 'Mine', 'Edit Entry', 'Save draft', 'Draft saved', 'Publish', 'Invalid SignWriting'],
+      ['pt-BR', 'Minhas', 'Editar entrada', 'Salvar rascunho', 'Rascunho salvo', 'Publicar', 'SignWriting inválido'],
+      ['ar', 'مداخلي', 'تعديل المدخل', 'حفظ المسودة', 'حُفظت المسودة', 'نشر', 'غير صالحة'],
+    ]) {
+      const root = origin + collection.replace('/en/', '/' + locale + '/');
+      for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+        await page.setViewportSize({ width, height });
+        await page.goto(root);
+        assert.equal(await page.evaluate(() => document.dir), locale === 'ar' ? 'rtl' : 'ltr');
+        await link(mine).focus();
+        assert.ok(await link(mine).evaluate(el => document.activeElement === el && el.offsetHeight >= 44));
+        await link(mine).press('Enter');
+        assert.equal(await link(mine).getAttribute('aria-current'), 'page');
+        await fits();
+        const card = page.getByRole('link', { name: /Magnolia/ });
+        await card.tap();
+        await link(editLabel).waitFor();
+        await fits();
+        await page.goBack();
+        assert.equal(page.url(), root + '?list=mine');
+        await card.press('Enter');
+        await link(editLabel).press('Enter');
+        const field = page.locator('[name=sign]');
+        await field.fill('unfinished');
+        const submit = name => page.getByRole('button', { name, exact: true }).press('Enter');
+        await submit(publish);
+        assert.ok(await page.getByRole('alert').filter({ hasText: invalid }).isVisible());
+        assert.ok(await field.evaluate(el => document.activeElement === el));
+        await fits();
+        await field.fill(sign);
+        const note = locale + '-' + width;
+        await page.locator('[name=detail]').fill(note);
+        await submit(save);
+        assert.equal(await page.getByRole('status').innerText(), saved);
+        await submit(publish);
+        await page.getByText(note, { exact: true }).waitFor();
+        await fits();
+      }
+    }
+  });
+}

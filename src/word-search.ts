@@ -2,7 +2,7 @@ import { searchRank, searchResults, type SearchOptions } from './search-results.
 import { searchSnapshot } from './search-db.js';
 import type { Pool } from 'pg';
 import { caseFold } from 'unicode-case-folding';
-import { entryScope, isUuid, savedFilter, termChoices } from './collections.js';
+import { entryScope, isUuid, listFilter, termChoices } from './collections.js';
 
 const modes = ['exact', 'prefix', 'contains'] as const;
 type WordSearch = { key: string; mode: typeof modes[number] };
@@ -28,14 +28,14 @@ export async function searchWords(db: Pool, cid: string, search: WordSearch & Se
     const predicate = search.mode === 'exact' ? 'search_key=$3' : "search_key LIKE $5 ESCAPE '!'";
     if (search.mode !== 'exact') values.push(pattern);
     const languages = '$' + values.push(preferredLanguages);
-    const saved = savedFilter(values, search.savedList);
+    const membership = listFilter(values, search.entryList);
     const rank = searchRank(search.sort, languages, 'best');
     const sql = `
       ${entryScope(actor)}, spellings AS (
         SELECT entry_id, term, min(ordinal) AS ordinal,
           bool_or(coalesce(language=ANY(${languages}::text[]), false)) AS preferred,
           CASE WHEN search_key=$3 THEN 0 WHEN starts_with(search_key,$3) THEN 1 ELSE 2 END AS rank
-        FROM tagged WHERE ${predicate} ${saved}
+        FROM tagged WHERE ${predicate} ${membership}
         GROUP BY entry_id, term, search_key
       ), hits_by_entry AS (
         SELECT entry_id, min(rank) AS best, array_agg(term ORDER BY preferred DESC, ordinal) AS terms
