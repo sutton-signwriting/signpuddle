@@ -513,7 +513,7 @@ beyond the initial lease and session closure after renewal on synthetic data.
 
 ## Collection exports
 
-Migrate through 016. Every authenticated writer needs the queue grants
+Migrate through 028. Every authenticated writer needs the queue grants
 because the Collection trigger runs inside the writing transaction.
 Apply the [offline grants](db/import-grants.sql) to the migration role.
 For the authenticated web and worker role, also apply the Web import,
