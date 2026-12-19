@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { parseCookie } from 'cookie';
 import type { Request, Response } from 'express';
 import type { Pool, PoolClient } from 'pg';
-import { bookmarkForms, bookmarkToken } from './bookmark-form.js';
+import { bookmarkChange, bookmarkForms } from './bookmark-form.js';
 import { cookie } from './auth.js';
 import { digest } from './session-store.js';
 import { transaction } from './transaction.js';
@@ -41,11 +41,13 @@ export async function readVisit(db: Pool, res: Response) {
 
 export async function changeVisit(db: Pool, req: Request, cid: string, eid: string) {
   const key = handle(req);
-  const { change, path, csrf } = req.body ?? {};
-  if (!key || (change !== 'add' && change !== 'remove') || typeof path !== 'string') return 403;
+  if (!key) return 403;
   return transaction(db, async client => {
     const visit = await load(client, key, true);
-    if (!visit || csrf !== bookmarkToken(visit.form_key, req.path, change, path)) return 403;
+    if (!visit) return 403;
+    const form = bookmarkChange(req, visit.form_key);
+    if (!form) return 403;
+    const { change, path } = form;
     // Serialize duplicate submissions and drop withdrawn Entries before testing the limit.
     const { rows } = await client.query<{ id: string }>(`
       SELECT id FROM public_entries WHERE id=ANY($1::uuid[]) OR (collection_id=$2 AND id=$3)

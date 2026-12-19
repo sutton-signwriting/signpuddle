@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { Client, Pool } from 'pg';
 import express from 'express';
-import { roses } from '../support/roses.js';
+import { checkSavedRoses, roses } from '../support/roses.js';
 import { startDatabase } from '../support/service.js';
 import { grantWebAccess, httpsFixture, login } from '../support/login.js';
 import { createApp } from '../dist/app.js';
@@ -92,24 +92,17 @@ test('duplicate adds from Cards save once for this browser and Split can remove'
 });
 
 test('Saved precedes paging, search ranking, sign matching and frequency counts', async t => {
-  const items = await roses(t, owner, collection, 15);
   let cookie;
-  for (const path of items.slice(1, 14)) {
-    const add = await bookmark(path, cookie, path);
-    cookie = add.cookie;
-    assert.equal((await submit(add)).status, 303);
-  }
-  const options = 'spoken=en&topic=Garden&sort=asc&list=saved&page=2&layout=columns';
-  for (const prefix of ['?', '/search?q=Rose&mode=prefix&', '/search?type=symbol&q=100&']) {
-    const path = collection + prefix + options;
-    const page = await bookmark(path, cookie, items[13]);
-    assert.match(page.html, /Entries \(13\)/);
-    assert.match(page.html, /Rose 014/);
-    assert.doesNotMatch(page.html, /Rose 00|Rose 01[235]/);
-    assert.equal(page.values.path, path + '#visit-removed');
-  }
-  const frequency = await get(collection + '/search?q=Rose&mode=prefix&list=saved&frequency=base', cookie);
-  assert.match(await frequency.text(), /S100<\/a><\/td><td>13<\/td><td>13</);
+  await checkSavedRoses(t, owner, collection, {
+    scope: 'visit',
+    async save(path) {
+      const add = await bookmark(path, cookie, path);
+      cookie = add.cookie;
+      return submit(add);
+    },
+    removeForm: (path, target) => bookmark(path, cookie, target),
+    get: path => get(path, cookie),
+  });
   for (const query of ['?list=mine', '?list=saved&list=saved', '/search?q=Rose&list=other']) {
     assert.equal((await get(collection + query, cookie)).status, 422);
   }

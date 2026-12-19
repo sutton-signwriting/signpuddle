@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg';
 import { fsw } from '@sutton-signwriting/core/core.js';
 import { inventory } from './signwriting.js';
-import { type SearchQuery, type SearchItem, searchItems, pageSize } from './search-db.js';
+import { type SearchQuery, type SearchItem, searchItems, selectedPage, pageSize } from './search-db.js';
 
 const groups = fsw.group.map(start => start.toString(16)).reverse();
 const hierarchy = ['group', 'base', 'fill', 'rotation'] as const;
@@ -44,7 +44,7 @@ export function frequencyQuery(params: Record<string, unknown>, submitted: boole
 export type Frequency = ReturnType<typeof frequencyQuery>;
 
 type Counts = { part: string; code: string; occurrences: number; entries: number };
-type Result = { name: string; total: number; counts: Counts[]; items?: SearchItem[] };
+type Result = { name: string; selected_page: number | null; total: number; counts: Counts[]; items?: SearchItem[] };
 
 // Descending ISWA boundaries assign each base to the first group it reaches.
 const groupCode = "CASE " + groups.map(start => `WHEN base >= '${start}' THEN 'G${start}'`).join(' ') + " END";
@@ -55,7 +55,7 @@ const codes: Record<Level, string> = {
 
 // The caller supplies one row per authorized matching Entry, before pagination.
 export async function frequencyPage(client: PoolClient, query: SearchQuery,
-  frequency: Frequency, page: number, actor?: string) {
+  frequency: Frequency, page: number, actor?: string, selection?: string) {
   const { sql, languages } = query;
   const values = [...query.values];
   const { focus, choice } = frequency;
@@ -76,7 +76,7 @@ export async function frequencyPage(client: PoolClient, query: SearchQuery,
     ), filtered AS (
       SELECT * FROM matches WHERE id IN (SELECT entry_id FROM hits)
     )
-    SELECT name, (SELECT count(*)::int FROM ${focus ? 'filtered' : 'counts'}) AS total,
+    SELECT name, ${selectedPage('filtered', values, selection)}, (SELECT count(*)::int FROM ${focus ? 'filtered' : 'counts'}) AS total,
       ARRAY(SELECT row_to_json(item) FROM (
         SELECT * FROM counts ORDER BY occurrences DESC, code, part DESC ${focus ? '' : paging}
       ) item) AS counts

@@ -157,7 +157,7 @@ export async function searchSigns(db: Pool, cid: string, search: ReturnType<type
       FROM readable e WHERE collection_id=$2 AND e.id=ANY($3)
     )`;
     const values = [actor, cid, [...matches.keys()], preferredLanguages];
-    const result = await searchResults(client, { sql, values, languages }, search.frequency, page, actor);
+    const result = await searchResults(client, { sql, values, languages }, search, page, actor);
     if (!result) return;
     for (const item of result.items ?? []) item.positions ??= matches.get(item.id);
     return { ...result, tags, preferred };

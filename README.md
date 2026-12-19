@@ -54,6 +54,12 @@ session cookie has no persistent expiry. The server expires the visit after
 unclean PostgreSQL shutdown also clears this unlogged table. Sign-in leaves
 the visit separate from the account.
 
+Signed-in readers can use **Save to account** on an Entry or preview.
+**Saved** follows the account across sessions and devices. Only readable
+Entries appear. Removing an account save leaves visit bookmarks unchanged.
+For an existing OIDC or local installation, apply migration 023 and grant
+the web role SELECT, INSERT and DELETE on `saved_entries` before restarting.
+
 Search a Collection at `/:locale/collections/:cid/search` with `q` and an
 optional `page` starting at 1. Each page contains up to 12 distinct Entries.
 
@@ -129,7 +135,7 @@ an image exceeds the limits.
 ## Sign in with Login
 
 Public browsing works without Login configuration. To enable sign-in, run
-migrations through 014 and grant the web role the following additional permissions.
+migrations through 023 and grant the web role the following additional permissions.
 
 ```sql
 GRANT SELECT, INSERT, DELETE ON auth_transactions TO signpuddle;
@@ -138,6 +144,7 @@ GRANT SELECT, INSERT, DELETE, UPDATE (last_activity, first_activity, refresh_cip
   access_token, access_expires_at, recent_auth_time, additional_sids) ON partner_sessions TO signpuddle;
 GRANT SELECT, INSERT, UPDATE (closing_at, grant_cache) ON partner_session_status TO signpuddle;
 GRANT SELECT, INSERT, DELETE, UPDATE (expires_at) ON partner_ended_sessions TO signpuddle;
+GRANT SELECT, INSERT, DELETE ON saved_entries TO signpuddle;
 GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, active_terms, active_signs, active_symbols TO signpuddle;
 GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region,
   public_level, registered_level, policy_revision, archived_at) ON collections TO signpuddle;
@@ -305,7 +312,7 @@ for the web service and the account CLI. Nexus always requires OIDC.
 An unconfigured development server still supports anonymous browsing.
 A Login outage never switches authentication modes.
 
-Build and migrate through 014. The migration generates a permanent issuer
+Build and migrate through 023. Migration 007 generates a permanent issuer
 for this database. Preserve it on restore and initialize a fresh database
 for each independent installation. In addition to the public views in
 Local development, grant the following permissions to the web role
@@ -314,6 +321,7 @@ need database connection and schema usage. Keep the CLI credentials
 outside the service environment.
 
 ```sql
+GRANT SELECT, INSERT, DELETE ON saved_entries TO signpuddle;
 GRANT SELECT ON collections, collection_grants, subdivisions, active_entries, active_terms, active_signs, active_symbols TO signpuddle;
 GRANT INSERT, UPDATE (name, description, kind, icon, language, country, region,
   public_level, registered_level, policy_revision, archived_at) ON collections TO signpuddle;

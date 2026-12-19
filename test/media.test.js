@@ -14,7 +14,7 @@ import { Client, Pool } from 'pg';
 import { createApp } from '../dist/app.js';
 import { grantWebAccess, httpsFixture, login } from '../support/login.js';
 import { docker, startDatabase } from '../support/service.js';
-import { sample } from '../support/media.js';
+import { revisionForm, sample } from '../support/media.js';
 
 const cid = '00000000-0000-4000-8000-000000000001';
 const collection = '/en/collections/' + cid;
@@ -64,8 +64,7 @@ beforeEach(async () => {
 const get = (path, options = {}) => fetch(origin + path, { headers: { cookie }, ...options });
 async function form(path = entry) {
   const html = await (await get(path)).text();
-  const value = field => new RegExp('name="' + field + '" value="([^"]*)"').exec(html)?.[1];
-  return { csrf: value('csrf'), revision: value('revision') };
+  return revisionForm(html);
 }
 async function upload(bytes = png, name = 'flower.png', type = 'image/png', path = entry + '/media', fields) {
   const body = new FormData();

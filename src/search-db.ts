@@ -31,6 +31,14 @@ export type SearchItem = {
   positions?: Position[];
 };
 
+// A second device can move a Saved hit to another page while Split is open.
+export function selectedPage(source: 'matches' | 'filtered', values: unknown[], selection?: string) {
+  if (!selection) return 'NULL::int AS selected_page';
+  return `(SELECT ((position - 1) / ${pageSize} + 1)::int FROM (
+    SELECT id, row_number() OVER (ORDER BY rank, id) AS position FROM ${source}
+  ) ordered WHERE id=$${values.push(selection)}) AS selected_page`;
+}
+
 // Attach writing only to the page of authorized hits, preserving matching terms and rank.
 export function searchItems(source: 'matches' | 'filtered', offset: string, languages: string) {
   const translation = `, (SELECT term FROM tagged

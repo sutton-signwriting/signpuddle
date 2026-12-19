@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { Client, Pool } from 'pg';
 import express from 'express';
-import { roses } from '../support/roses.js';
+import { checkSavedRoses, roses } from '../support/roses.js';
 import { startDatabase } from '../support/service.js';
 import { grantWebAccess, httpsFixture, login } from '../support/login.js';
 import { createApp } from '../dist/app.js';
@@ -106,24 +106,49 @@ test('only explicit account saves persist across devices, scoped to issuer and s
 });
 
 test('the account list filters browse, word, sign and frequency results before counting and paging', async t => {
-  const items = await roses(t, owner, collection, 15);
   const reader = await signIn();
-  for (const path of items.slice(1, 14)) {
-    assert.equal((await submit(await form(reader, path, path))).status, 303);
-  }
-  const options = 'spoken=en&topic=Garden&sort=asc&list=saved&page=2&layout=columns';
-  for (const prefix of ['?', '/search?q=Rose&mode=prefix&', '/search?type=symbol&q=100&']) {
-    const path = collection + prefix + options;
-    const page = await get(reader, path);
-    const html = await page.text();
-    assert.ok(html.includes('Entries (13)'), path);
-    assert.match(html, /Rose 014/);
-    assert.doesNotMatch(html, /Rose 00|Rose 01[235]/);
-    assert.match(html, /Remove from account/);
-  }
-  const frequency = await get(reader, collection + '/search?q=Rose&mode=prefix&list=saved&frequency=base');
-  assert.match(await frequency.text(), /S100<\/a><\/td><td>13<\/td><td>13</);
+  await checkSavedRoses(t, owner, collection, {
+    scope: 'account',
+    save: async path => submit(await form(reader, path, path)),
+    removeForm: (path, target) => form(reader, path, target),
+    get: path => get(reader, path),
+  });
 });
+
+test('a reader can save from Split and return to the current Saved search page without writer or media access', async t => {
+  const reader = await signIn();
+  await owner.query('REVOKE ALL ON entries, media FROM health_probe');
+  t.after(() => grantWebAccess(owner));
+  const query = 'type=symbol&q=100&list=saved';
+  const report = '&frequency=base&returnPage=2&focus=spatial.S100';
+  const path = entry + '?from=search&' + query + '&page=2&hit=sign-1' + report;
+  const add = await form(reader, path);
+  assert.equal((await submit(add)).status, 303);
+  const remove = await form(reader, path);
+  const back = remove.html.match(/rel="up" href="([^"]+)"/)[1].replaceAll('&amp;', '&');
+  const selection = collection + '/search?' + query + '&selected=' + id;
+  assert.equal(back, selection + '&page=2&hit=sign-1' + report + '#sign-1-' + id);
+  for (const options of ['&hit=sign-1' + report, '&hit=sign-1']) {
+    const moved = await get(reader, selection + '&page=2' + options);
+    assert.equal(moved.status, 302);
+    assert.equal(moved.headers.get('location'), selection + options);
+    const result = await get(reader, selection + options);
+    assert.equal(result.status, 200);
+    assert.match(await result.text(), /Remove from account/);
+  }
+  assert.equal((await submit(remove)).status, 303);
+  assert.equal((await get(reader, selection)).status, 404);
+});
+
+async function checkDenied(response, status, count, eid = id) {
+  assert.equal(response.status, status);
+  assert.equal(response.headers.get('location'), null);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  const html = await response.text();
+  assert.doesNotMatch(html, /Flower|Rose 001|Garden|elsewhere/);
+  assert.ok(!html.includes(eid));
+  assert.equal((await owner.query('SELECT FROM saved_entries WHERE entry_id=$1', [eid])).rowCount, count);
+}
 
 test('forged, substituted, pending and logged-out posts leave private lists alone', async () => {
   const reader = await signIn();
@@ -139,10 +164,7 @@ test('forged, substituted, pending and logged-out posts leave private lists alon
     [{ ...add, values: [...Object.entries(values), ['change', 'remove']] }],
     [{ ...add, values: { ...values, pending: 'other-action' } }],
   ]) {
-    const denied = await submit(attempt, source);
-    assert.equal(denied.status, 403);
-    assert.equal(denied.headers.get('location'), null);
-    assert.doesNotMatch(await denied.text(), /Flower|10000000-0000|elsewhere/);
+    await checkDenied(await submit(attempt, source), 403, 0);
   }
   assert.equal((await owner.query('SELECT FROM saved_entries')).rowCount, 0);
   assert.equal((await submit(add)).status, 303);
@@ -150,12 +172,12 @@ test('forged, substituted, pending and logged-out posts leave private lists alon
   const session = await (await get(reader, '/auth/session')).text();
   const csrf = session.match(/name="csrf" value="([^"]+)"/)[1];
   assert.equal((await submit({ ...reader, action: '/auth/sign-out', values: { csrf } })).status, 303);
-  assert.equal((await submit(remove)).status, 403);
-  assert.equal((await submit({ ...remove, ...other })).status, 403);
+  await checkDenied(await submit(remove), 403, 1);
+  await checkDenied(await submit({ ...remove, ...other }), 403, 1);
   assert.match(await (await get(second, saved)).text(), /Flower/);
   assert.doesNotMatch(await (await get(other, saved)).text(), /Flower/);
   assert.equal((await submit(await form(second, entry))).status, 303);
-  assert.equal((await submit(add)).status, 403);
+  await checkDenied(await submit(add), 403, 0);
   assert.equal((await owner.query('SELECT FROM saved_entries')).rowCount, 0);
 });
 
@@ -199,7 +221,7 @@ test('access and session changes while waiting prevent writes and hidden members
     ["UPDATE entries SET deleted_at=now() WHERE topic='Garden'", "UPDATE entries SET deleted_at=NULL WHERE topic='Garden'"],
   ]) {
     const pending = await whileBlocked(remove, hide);
-    assert.equal(pending.status, 404);
+    await checkDenied(pending, 404, 1, eid);
     for (const location of [saved, preview, path, collection + '/search?q=Rose&mode=prefix&list=saved']) {
       const page = await get(reader, location);
       const html = await page.text();
@@ -209,15 +231,13 @@ test('access and session changes while waiting prevent writes and hidden members
       assert.ok(!html.includes(eid));
     }
     for (const request of [add, remove]) {
-      const denied = await submit(request);
-      assert.equal(denied.status, 404);
-      assert.doesNotMatch(await denied.text(), /Rose 001|Garden/);
+      await checkDenied(await submit(request), 404, 1, eid);
     }
     await owner.query(restore);
     assert.match(await (await get(reader, saved)).text(), /Rose 001/);
   }
   const closed = await whileBlocked(remove, 'UPDATE partner_session_status SET closing_at=now()');
-  assert.equal(closed.status, 403);
+  await checkDenied(closed, 403, 1, eid);
   const fresh = await signIn();
   assert.match(await (await get(fresh, saved)).text(), /Rose 001/);
   assert.equal((await submit(await form(fresh, saved, path))).status, 303);
@@ -229,10 +249,10 @@ test('localized account feedback and focus follow keyboard and touch from Reader
   t.after(() => browser.close());
   let address = 30;
   for (const javaScriptEnabled of [false, true]) {
-    for (const [locale, save, remove, list, savedMessage, removed, empty, expired] of [
-      ['en', 'Save to account', 'Remove from account', 'Saved', 'Saved to your account.', 'Removed from your account.', 'No saved Entries', 'expired'],
-      ['pt-BR', 'Salvar na conta', 'Remover da conta', 'Salvas', 'Entrada salva na sua conta.', 'Entrada removida da sua conta.', 'Nenhuma entrada salva', 'expirou'],
-      ['ar', 'حفظ في الحساب', 'إزالة من الحساب', 'المحفوظة', 'تم الحفظ في حسابك.', 'تمت الإزالة من حسابك.', 'لا توجد مداخل محفوظة', 'انتهت'],
+    for (const [locale, save, remove, list, savedMessage, removed, unsaved, empty, expired] of [
+      ['en', 'Save to account', 'Remove from account', 'Saved', 'Saved to your account.', 'Removed from your account.', 'Not saved to your account.', 'No saved Entries', 'expired'],
+      ['pt-BR', 'Salvar na conta', 'Remover da conta', 'Salvas', 'Entrada salva na sua conta.', 'Entrada removida da sua conta.', 'Entrada não salva na sua conta.', 'Nenhuma entrada salva', 'expirou'],
+      ['ar', 'حفظ في الحساب', 'إزالة من الحساب', 'المحفوظة', 'تم الحفظ في حسابك.', 'تمت الإزالة من حسابك.', 'غير محفوظ في حسابك.', 'لا توجد مداخل محفوظة', 'انتهت'],
     ]) {
       const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true, hasTouch: true });
       page.setDefaultTimeout(4000);
@@ -258,6 +278,13 @@ test('localized account feedback and focus follow keyboard and touch from Reader
         assert.ok(await preview.evaluate(el => el === document.activeElement));
         assert.equal(await preview.getByRole('status').innerText(), savedMessage);
         await fits();
+        await button(remove, preview).tap();
+        await button(save, preview).waitFor();
+        assert.ok(await preview.evaluate(el => el === document.activeElement));
+        assert.equal(await preview.getByRole('status').innerText(), unsaved);
+        await fits();
+        await button(save, preview).press('Enter');
+        await button(remove, preview).waitFor();
         await page.goto(root + '/search?q=Flo&mode=prefix&layout=columns');
         await page.getByRole('link', { name: list, exact: true }).tap();
         const results = root + '/search?q=Flo&mode=prefix&list=saved&layout=columns';

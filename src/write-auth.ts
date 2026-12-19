@@ -52,10 +52,13 @@ async function lockCollection(db: PoolClient, actor: string, cid: string, role: 
   if (role !== 'recover') {
     // A viewer can distinguish a missing Entry or attachment from a forbidden change.
     if (target?.eid && item.level >= levels.view) {
-      const found = await db.query(`SELECT FROM entries e WHERE collection_id=$1 AND e.id=$2 AND deleted_at IS NULL
-        AND ($3::uuid IS NULL OR EXISTS (
-          SELECT FROM media WHERE entry_id=e.id AND id=$3 AND state='ready'
-        )) ${role === 'view' ? 'FOR SHARE OF e' : ''}`, [cid, target.eid, target.mid]);
+      // Entry changes also lock the Collection for update. Its shared lock keeps
+      // this read stable without granting readers UPDATE on Entries or access to media.
+      const params = [cid, target.eid];
+      const attachment = target.mid ? `AND EXISTS (
+        SELECT FROM media WHERE entry_id=e.id AND id=$${params.push(target.mid)} AND state='ready'
+      )` : '';
+      const found = await db.query(`SELECT FROM active_entries e WHERE collection_id=$1 AND e.id=$2 ${attachment}`, params);
       if (!found.rowCount) throw new AdminError(404);
     }
     requireLevel(item, levels[role]);

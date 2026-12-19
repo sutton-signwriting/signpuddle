@@ -276,13 +276,16 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
       const list = actor ? { principal: actor.id } : { entries: visit?.entries ?? [] };
       const savedList = browse.saved ? list : undefined;
       const forms = (path: string, rows: { id: string }[]) =>
-        actor ? accountForms(db, req, actor, path, rows) : visit?.forms(path);
+        actor ? accountForms(db, req, actor, path, rows, !eid && browse.saved) : visit?.forms(path);
       if (cid && search) {
         const query = { ...search, savedList };
         const result = query.type === 'word'
           ? await searchWords(db, cid, query, page, locale, principal?.id)
           : await searchSigns(db, cid, query, page, locale, principal?.id);
         if (!result) return missing();
+        if (result.selected_page && result.selected_page !== page) {
+          return res.redirect(search.path(result.selected_page, browse.selection));
+        }
         const selected = result.items?.find(row => row.id === browse.selection);
         if (browse.selection && !selected) return missing(t.noEntry);
         if (search.hit && (!selected ||

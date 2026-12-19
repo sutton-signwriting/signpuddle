@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { sample } from '../support/media.js';
+import { revisionForm, sample } from '../support/media.js';
 import assert from 'node:assert/strict';
 import { createApp } from '../dist/app.js';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -446,7 +446,7 @@ test('local attachment removal returns to the Entry after a password challenge',
     VALUES($1, 'L520x520S10000490x490') RETURNING id`, [collection.split('/').at(-1)]);
   const entry = collection + '/entries/' + row.id;
   const cookie = cookieFor(await signIn('Photo editor'));
-  const csrf = token(await (await get(entry, cookie)).text());
+  const { csrf } = revisionForm(await (await get(entry, cookie)).text());
   const body = new FormData();
   body.set('csrf', csrf);
   body.set('revision', '1');

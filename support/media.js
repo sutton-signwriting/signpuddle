@@ -7,3 +7,10 @@ export function sample(format) {
   return execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=16x16',
     '-frames:v', '1', '-threads', '1', ...args, '-']);
 }
+
+// An Entry may also have an account save form with its own CSRF token.
+export function revisionForm(html) {
+  const form = html.split('<form ').map(part => part.split('</form>')[0]).find(part => part.includes('name="revision"'));
+  const value = field => new RegExp('name="' + field + '" value="([^"]*)"').exec(form)?.[1];
+  return { csrf: value('csrf'), revision: value('revision') };
+}
