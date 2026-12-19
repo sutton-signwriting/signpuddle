@@ -34,7 +34,7 @@ export default {
   invalidDisplay: 'Confira o FSW e as opções de apresentação. A imagem deve ter no máximo um milhão de pixels.',
   translate: 'Traduzir', fingerspell: 'Soletração', alphabet: 'Alfabeto', character: 'Caractere',
   invalidMapping: 'Informe um caractere e até 64 IDs de entradas desta coleção. Escolha um sinal diferente para cada entrada.',
-  mappingHelp: 'Copie os IDs do final dos links das entradas. Use um por linha, com o sinal preferido primeiro. Deixe em branco para remover a associação.',
+  mappingHelp: 'Copie o ID no final de cada link “{share}”. Use um por linha, com o sinal preferido primeiro. Deixe em branco para remover a associação.',
   saveMapping: 'Salvar associação', unresolved: 'Palavra desconhecida', unmapped: 'Caractere sem associação',
   correctTranslation: 'Edite o texto ou escolha um alfabeto para soletrar palavras desconhecidas. Envie novamente para atualizar as imagens.',
   openPassage: 'Abrir no SignText', appendPassage: 'Adicionar a uma nova entrada no SignText',

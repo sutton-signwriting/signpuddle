@@ -34,7 +34,7 @@ export default {
   invalidDisplay: 'Check the FSW and display settings. Images must fit within one million pixels.',
   translate: 'Translate', fingerspell: 'Fingerspeller', alphabet: 'Alphabet', character: 'Character',
   invalidMapping: 'Enter one character and up to 64 Entry IDs from this Collection. Choose a different sign for each Entry.',
-  mappingHelp: 'Copy Entry IDs from the ends of Entry links. Enter one per line, preferred sign first. Leave empty to remove this mapping.',
+  mappingHelp: 'Copy the ID at the end of each “{share}” link. Enter one per line, preferred sign first. Leave empty to remove this mapping.',
   saveMapping: 'Save mapping', unresolved: 'Unresolved word', unmapped: 'Unmapped character',
   correctTranslation: 'Edit the text or choose an alphabet to spell unknown words. Submit again to refresh previews.',
   openPassage: 'Open in SignText', appendPassage: 'Append to new Entry in SignText',

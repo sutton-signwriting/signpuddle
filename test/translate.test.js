@@ -765,10 +765,10 @@ for (const javaScriptEnabled of [false, true]) {
     const focused = locator => locator.evaluate(node => node === document.activeElement);
     for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
       await page.setViewportSize({ width, height });
-      for (const [locale, save, move, hint] of [
-        ['en', 'Save mapping', 'Move down', 'one character'],
-        ['pt-BR', 'Salvar associação', 'Mover para baixo', 'um caractere'],
-        ['ar', 'حفظ الربط', 'تحريك لأسفل', 'حرفًا واحدًا'],
+      for (const [locale, save, move, hint, share] of [
+        ['en', 'Save mapping', 'Move down', 'one character', 'Share Entry'],
+        ['pt-BR', 'Salvar associação', 'Mover para baixo', 'um caractere', 'Compartilhar entrada'],
+        ['ar', 'حفظ الربط', 'تحريك لأسفل', 'حرفًا واحدًا', 'مشاركة المدخل'],
       ]) {
         const path = origin + settings.replace('/en/', '/' + locale + '/');
         await page.goto(path);
@@ -787,7 +787,8 @@ for (const javaScriptEnabled of [false, true]) {
           await down.tap();
           await page.getByRole('alert').waitFor();
         }
-        const ids = page.locator('textarea[name=entries]');
+        const ids = page.getByLabel(new RegExp(share));
+        assert.equal(await ids.count(), 1);
         const next = [initial[1], initial[0]];
         assert.equal(await ids.inputValue(), next.join('\n'));
         assert.ok(await fits());
