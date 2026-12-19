@@ -1,13 +1,9 @@
 import { ownerReferencesSql, trustedOwners, type ImportedOwnership } from './legacy-owners.js';
 import { transaction } from './transaction.js';
 import { createHash } from 'node:crypto';
-import { errors, jwtVerify } from 'jose';
 import type { Pool, PoolClient } from 'pg';
 import { collectionPolicySql, digest, sourceKey } from './legacy-report.js';
-import { isUuid } from './collections.js';
-import { httpsOrigin } from './login.js';
 
-type Registration = { issuer: string; audience: string; key: CryptoKey };
 type Binding = { id: string; principal_id: string; username: string };
 type Collection = { id: string; legacy_sgn: number; current: object };
 
@@ -121,64 +117,37 @@ async function recordGrant(db: PoolClient, { id, legacy_sgn, current }: Collecti
   [id, binding.id, prior ? policy(prior) : null, policy(level), result]);
 }
 
-async function verify(token: string, { key, issuer, audience }: Registration) {
-  if (token.length > 8192) return;
-  try {
-    const { payload } = await jwtVerify(token, key, {
-      algorithms: ['RS256'], typ: 'sp20-claim+jwt', issuer, audience,
-      requiredClaims: ['iat', 'exp'], maxTokenAge: '2 minutes',
-    });
-    const { sub, username, evidence } = payload;
-    if (payload.aud !== audience || payload.source !== 'sp20' || payload.verified !== true ||
-        typeof sub !== 'string' || !isUuid(sub) || typeof username !== 'string' || !username.trim() ||
-        username.length > 256 || /[\0\ud800-\udfff]/u.test(username) ||
-        typeof evidence !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(evidence)) return;
-    return { sub, username, evidence };
-  } catch (error) {
-    if (!(error instanceof errors.JOSEError)) throw error;
-  }
+export async function backfill(pool: Pool, issuer: string) {
+  const { rows } = await pool.query<Binding>(`SELECT b.* FROM claim_bindings b WHERE issuer=$1 AND EXISTS (
+    SELECT FROM (${pendingRights}) r WHERE r.source=b.source AND r.username=b.username
+  ) ORDER BY b.id`, [issuer]);
+  for (const binding of rows) await transaction(pool, db => resolve(db, binding));
 }
 
-async function review(db: Pool | PoolClient, token: unknown, reason: 'invalid' | 'conflict', binding?: string) {
-  const fingerprint = typeof token === 'string'
-    ? createHash('sha256').update(token).digest()
-    : digest([typeof token, token]);
-  await db.query(`INSERT INTO claim_reviews(delivery_digest,reason,binding_id)
-    VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [fingerprint, reason, binding]);
-  return 'review';
-}
+type AccountClaim = { issuer: string; sub: string; username: string; claimId: string };
 
-// Called only by the synthetic provider. No HTTP route, CLI or runtime registration.
-export function legacyClaims(pool: Pool, { issuer, audience, key }: Registration) {
-  if (!httpsOrigin(issuer) || !audience.trim()) throw Error('Invalid claim registration');
-  return {
-    async backfill() {
-      const { rows } = await pool.query<Binding>(`SELECT b.* FROM claim_bindings b WHERE issuer=$1 AND EXISTS (
-        SELECT FROM (${pendingRights}) r WHERE r.source=b.source AND r.username=b.username
-      ) ORDER BY b.id`, [issuer]);
-      for (const binding of rows) await transaction(pool, db => resolve(db, binding));
-    },
-    async deliver(token: unknown) {
-      if (typeof token !== 'string') return review(pool, token, 'invalid');
-      const claim = await verify(token, { issuer, audience, key });
-      if (!claim) return review(pool, token, 'invalid');
-      const { sub, username, evidence } = claim;
-      return transaction(pool, async db => {
-        await db.query(`INSERT INTO principals(issuer,subject) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [issuer, sub]);
-        const inserted = await db.query(`INSERT INTO claim_bindings(issuer,source,username,principal_id,evidence)
-          SELECT issuer,'sp20',$3,id,$4 FROM principals WHERE issuer=$1 AND subject=$2 ON CONFLICT DO NOTHING`,
-        [issuer, sub, username, evidence]);
-        // Read again after waiting on either unique constraint, including concurrent delivery.
-        const { rows: [binding] } = await db.query<Binding & { subject: string; evidence: string }>(`SELECT b.*, p.subject
-          FROM claim_bindings b JOIN principals p ON p.id=b.principal_id
-          WHERE b.issuer=$1 AND b.source='sp20' AND (b.username=$2 OR b.evidence=$3)
-          ORDER BY (b.username=$2) DESC LIMIT 1`, [issuer, username, evidence]);
-        if (binding.username !== username || binding.subject !== sub || binding.evidence !== evidence) {
-          return review(db, token, 'conflict', binding.id);
-        }
-        if (inserted.rowCount) await resolve(db, binding);
-        return 'accepted';
-      });
-    },
-  };
+export function bindClaim(pool: Pool, { issuer, sub, username, claimId }: AccountClaim, token: string) {
+  return transaction(pool, async db => {
+    await db.query('SAVEPOINT candidate');
+    await db.query(`INSERT INTO principals(issuer,subject) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [issuer, sub]);
+    const inserted = await db.query<Binding>(`INSERT INTO claim_bindings(issuer,source,username,principal_id,evidence)
+      SELECT issuer,'sp20',$3,id,$4 FROM principals WHERE issuer=$1 AND subject=$2 ON CONFLICT DO NOTHING
+      RETURNING id,principal_id,username`, [issuer, sub, username, claimId]);
+    if (inserted.rowCount) {
+      await resolve(db, inserted.rows[0]);
+      return true;
+    }
+
+    // Both unique constraints arbitrate races. Read the winner in a fresh
+    // snapshot, discarding any principal created only for a losing claim.
+    await db.query('ROLLBACK TO candidate');
+    const { rows: [binding] } = await db.query<Binding & { subject: string; evidence: string }>(`SELECT b.*,p.subject
+      FROM claim_bindings b JOIN principals p ON p.id=b.principal_id
+      WHERE b.issuer=$1 AND b.source='sp20' AND (b.username=$2 OR b.evidence=$3)
+      ORDER BY (b.username=$2) DESC LIMIT 1`, [issuer, username, claimId]);
+    if (binding.username === username && binding.subject === sub && binding.evidence === claimId) return true;
+    await db.query(`INSERT INTO claim_reviews(delivery_digest,reason,binding_id)
+      VALUES ($1,'conflict',$2) ON CONFLICT DO NOTHING`, [createHash('sha256').update(token).digest(), binding.id]);
+    return false;
+  });
 }

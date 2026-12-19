@@ -68,11 +68,22 @@ GRANT UPDATE (exports_enabled) ON media_installation TO :"worker";
 GRANT SELECT ON activity_events TO :"activity";
 GRANT SELECT, INSERT, UPDATE ON activity_reports TO :"activity";
 
+-- The isolated listener is optional. Existing unpaired deployments need no role.
+SELECT current_database() || '_claims' AS claims,
+  to_regrole(current_database() || '_claims') IS NOT NULL AS has_claims \gset
+\if :has_claims
+GRANT CONNECT ON DATABASE :"db" TO :"claims";
+GRANT USAGE ON SCHEMA public TO :"claims";
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM :"claims";
+\ir ../db/claim-grants.sql
+\endif
+
 DO $$
 DECLARE r text;
 BEGIN
   FOREACH r IN ARRAY ARRAY[current_database() || '_web', current_database() || '_worker',
-                            current_database() || '_activity'] LOOP
+                            current_database() || '_activity', current_database() || '_claims'] LOOP
+    CONTINUE WHEN to_regrole(r) IS NULL;
     IF has_schema_privilege(r, 'public', 'CREATE') OR has_database_privilege(r, current_database(), 'CREATE,TEMP')
       OR has_table_privilege(r, 'schema_migrations', 'UPDATE')
       OR EXISTS (SELECT FROM pg_roles WHERE rolname=r AND

@@ -1,11 +1,13 @@
 # Sourced by the release commands. Keep database and HTTP bindings together.
 case "${1-}" in
   staging)
+    claims_port="${SIGNPUDDLE_CLAIMS_PORT:-3211}"
     db=signpuddle_test account=svc-signpuddle-test
     host=test.signpuddle.org port="${SIGNPUDDLE_PORT:-3201}" origin="${SIGNPUDDLE_ORIGIN_PORT:-3281}"
     release_root="${SIGNPUDDLE_RELEASE_ROOT:-/srv/signpuddle-test}"
     ;;
   production)
+    claims_port="${SIGNPUDDLE_CLAIMS_PORT:-3210}"
     db=signpuddle account=svc-signpuddle
     host=signpuddle.org port="${SIGNPUDDLE_PORT:-3200}" origin="${SIGNPUDDLE_ORIGIN_PORT:-3280}"
     if [ "${SIGNPUDDLE_ORIGIN-}" = https://www.signpuddle.org ]; then host=www.signpuddle.org; fi
@@ -19,3 +21,10 @@ if [ "${SIGNPUDDLE_ORIGIN-https://$host}" != "https://$host" ] || [ "${AUTH_MODE
 fi
 pgport="${PGPORT:-5432}"
 media_root="${MEDIA_ROOT:-/var/lib/$account}"
+
+require_claim_pair() {
+  if [ "$host" = signpuddle.org ] || [ "$claims_port" = "$port" ] || [ "$claims_port" = "$origin" ]; then
+    echo 'Account Claims require a paired origin and dedicated port' >&2
+    exit 2
+  fi
+}

@@ -171,7 +171,7 @@ export async function login(listen, host, client = 'synthetic') {
     if (!sub) return res.sendStatus(401);
     res.json({ sub, locale: 'pt-BR', site_grants: [], ...response.profile });
   });
-  return { issuer, metadata, pushes, interactions, logoutToken, response, renewals, exchanges, revocations, rotate, get lastIssued() { return lastIssued; }, get signer() { return key.privateKey; } };
+  return { jwt, issuer, metadata, pushes, interactions, logoutToken, response, renewals, exchanges, revocations, rotate, get lastIssued() { return lastIssued; }, get signer() { return key.privateKey; } };
 }
 
 export async function grantCollectionAccess(owner) {

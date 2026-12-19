@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { partnerKey } from './credentials.js';
 import { isUuid } from './collections.js';
+import { createRemoteJWKSet, customFetch, errors } from 'jose';
 import * as oidc from 'openid-client';
 
 const nexus = new Map([
@@ -117,6 +118,24 @@ export function configureLogin(env: NodeJS.ProcessEnv) {
 }
 
 export type Login = NonNullable<ReturnType<typeof configureLogin>>;
+
+// Use the issuer-checked discovery document and the same Access transport
+// for signed service requests. Each listener keeps its own rotating cache.
+export function signingKeys(login: Login) {
+  let keys: ReturnType<typeof createRemoteJWKSet> | undefined;
+  return async () => {
+    const config = await login.configuration();
+    const request = config[oidc.customFetch];
+    return keys ??= createRemoteJWKSet(new URL(config.serverMetadata().jwks_uri!), request && {
+      [customFetch]: (url, init) => request(url, { ...init, headers: Object.fromEntries(init.headers), body: undefined }),
+    });
+  };
+}
+
+export function invalidProof(error: unknown) {
+  return error instanceof errors.JOSEError && error.code !== 'ERR_JOSE_GENERIC' &&
+    !(error instanceof errors.JWKSTimeout || error instanceof errors.JWKSInvalid || error instanceof errors.JWKInvalid);
+}
 
 // For RS256 OIDC bindings the claim is the base64url-encoded left half of SHA-256.
 function bound(claim: unknown, value: string) {

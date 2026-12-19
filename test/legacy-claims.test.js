@@ -1,45 +1,32 @@
 import { transaction } from '../dist/transaction.js';
 import { changeGrant } from '../dist/administration.js';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { before, beforeEach, test } from 'node:test';
-import { generateKeyPair, SignJWT } from 'jose';
+import { claimDatabase, pairedServices, staging } from '../support/claims.js';
 import express from 'express';
 import { Pool } from 'pg';
 import { chromium } from 'playwright';
 import { createApp } from '../dist/app.js';
-import { grantWebAccess, httpsFixture, login } from '../support/login.js';
-import { startDatabase } from '../support/service.js';
+import { grantWebAccess } from '../support/login.js';
 import { legacySnapshot, ownerExport } from '../support/legacy.js';
-import { legacyClaims } from '../dist/legacy-claims.js';
+import { backfill } from '../dist/legacy-claims.js';
 
-const issuer = 'https://login.synthetic.test';
+const issuer = staging.issuer;
 const other = 'https://other.synthetic.test';
-const audience = 'signpuddle-test';
+const claimId = 'aaaaaaaa-0000-4000-8000-000000000018';
+const secondId = 'aaaaaaaa-0000-4000-8000-000000000019';
+const thirdId = 'aaaaaaaa-0000-4000-8000-000000000020';
 const sub = '00000000-0000-4000-8000-000000000018';
-const keys = await generateKeyPair('RS256');
+let listen, live;
 let owner, importer, claims, pool, webUrl;
 
 before(async t => {
-  t.after(() => Promise.all([owner?.end(), pool?.end()]));
-  const database = await startDatabase(t);
-  const { ownerUrl } = database;
-  webUrl = database.webUrl;
-  execFileSync(process.execPath, ['dist/migrate.js'], { env: { DATABASE_URL: ownerUrl } });
-  owner = new Pool({ connectionString: ownerUrl });
+  ({ owner, pool, webUrl, importer } = await claimDatabase(t));
   await owner.query(`CREATE ROLE signpuddle_import LOGIN PASSWORD 'synthetic';
-    CREATE ROLE signpuddle_claims LOGIN PASSWORD 'synthetic';
-    GRANT CONNECT ON DATABASE health_test TO signpuddle_import,signpuddle_claims`);
+    GRANT CONNECT ON DATABASE health_test TO signpuddle_import`);
   await owner.query(await readFile('db/import-grants.sql', 'utf8'));
-  await owner.query(await readFile('db/claim-grants.sql', 'utf8'));
-  const url = new URL(ownerUrl);
-  url.password = 'synthetic';
-  url.username = 'signpuddle_import';
-  importer = url.href;
-  url.username = 'signpuddle_claims';
-  pool = new Pool({ connectionString: url.href });
-  claims = legacyClaims(pool, { issuer, audience, key: keys.publicKey });
+  ({ listen, stage: claims, live } = await pairedServices(t, pool));
 });
 
 beforeEach(async () => {
@@ -48,10 +35,7 @@ beforeEach(async () => {
 });
 
 function sign(fields = {}) {
-  return new SignJWT({ iss: issuer, aud: audience, sub, source: 'sp20', verified: true,
-    username: 'Secret', evidence: 'proof-18', iat: Math.floor(Date.now() / 1000),
-    exp: Math.floor(Date.now() / 1000) + 120, ...fields })
-    .setProtectedHeader({ alg: 'RS256', typ: 'sp20-claim+jwt' }).sign(keys.privateKey);
+  return claims.sign({ sub, legacy_username: 'Secret', claim_id: claimId, ...fields });
 }
 
 async function snapshot(t) {
@@ -72,20 +56,19 @@ test('a signed delivery binds only the exact imported name and issuer, with an e
   const { run } = await snapshot(t);
   await run('--apply');
   assert.deepEqual(await access(), [0, 0]);
-  await claims.deliver(await sign());
+  assert.equal(await claims.deliver(sign()), 204);
   assert.deepEqual(await access(), [3, 0]);
   assert.deepEqual(await access(other), [0, 0]);
   const { rows } = await owner.query(`SELECT evidence,revision,new_policy->'grant'->'level' AS level
     FROM audit_events a JOIN claim_bindings b ON b.id=a.binding_id WHERE action='legacy-claim'`);
-  assert.deepEqual(rows, [{ evidence: 'proof-18', revision: 2, level: 3 }]);
+  assert.deepEqual(rows, [{ evidence: claimId, revision: 2, level: 3 }]);
 });
 
 async function signedInContributor(t) {
   await grantWebAccess(owner);
   const web = new Pool({ connectionString: webUrl });
   t.after(() => web.end());
-  const listen = await httpsFixture(t);
-  const provider = await login(listen, '127.0.0.2');
+  const { provider } = live;
   provider.response.claims = { sub };
   const siteGrants = [{ site: 'synthetic.test', scope: 'country', country: 'BR', role: 'edit' }];
   provider.response.profile = { sub, site_grants: siteGrants };
@@ -95,23 +78,22 @@ async function signedInContributor(t) {
     SIGNPUDDLE_ORIGIN: origin, OIDC_ISSUER: provider.issuer, OIDC_SITE: 'synthetic.test',
     OIDC_CLIENT_ID: 'synthetic', OIDC_CLIENT_SECRET: 'synthetic-secret',
   }));
-  const consumer = legacyClaims(pool, { issuer: provider.issuer, audience, key: keys.publicKey });
   const request = (url, cookie = '') => fetch(url, { headers: { cookie }, redirect: 'manual' });
   const start = await request(origin + '/auth/sign-in');
   const redirect = await request(start.headers.get('location'));
   const done = await request(redirect.headers.get('location'), start.headers.get('set-cookie').split(';')[0]);
   assert.equal(done.status, 303);
   const cookie = done.headers.getSetCookie().find(value => value.startsWith('__Host-signpuddle=')).split(';')[0];
-  return { provider, consumer, origin, request, cookie, siteGrants };
+  return { provider, origin, request, cookie, siteGrants };
 }
 
 test('an existing session gains private Edit then Admin only for its own issuer and Collection', async t => {
   const { run, source } = await snapshot(t);
   source.exec("INSERT INTO puddleuser VALUES ('sgn18','Foreign',5)");
   await run('--apply');
-  await claims.deliver(await sign({ username: 'Foreign' }));
+  assert.equal(await claims.deliver(sign({ legacy_username: 'Foreign' })), 204);
 
-  const { provider, consumer, origin, request, cookie, siteGrants } = await signedInContributor(t);
+  const { provider, origin, request, cookie, siteGrants } = await signedInContributor(t);
   const { rows: [first, second] } = await owner.query('SELECT id FROM collections ORDER BY legacy_sgn');
   const path = origin + '/en/collections/' + first.id;
   assert.equal((await request(origin + '/en/', cookie)).status, 200);
@@ -131,12 +113,12 @@ test('an existing session gains private Edit then Admin only for its own issuer 
     assert.deepEqual(await policies(), before);
   }
   await denied(path, cookie, 404);
-  assert.equal(await consumer.deliver(await sign({ iss: provider.issuer })), 'accepted');
+  assert.equal(await live.deliver(live.sign({ sub, legacy_username: 'Secret', claim_id: claimId })), 204);
   assert.deepEqual(await access(provider.issuer), [3, 0]);
   assert.match(await (await request(path, cookie)).text(), /Flower/);
   await denied(path + '/admin', cookie, 403);
-  const admin = await sign({ iss: provider.issuer, username: 'secret', evidence: 'admin' });
-  assert.equal(await consumer.deliver(admin), 'accepted');
+  const admin = live.sign({ sub, legacy_username: 'secret', claim_id: secondId });
+  assert.equal(await live.deliver(admin), 204);
   assert.deepEqual(await access(provider.issuer), [5, 0]);
   assert.equal((await request(path + '/admin', cookie)).status, 200);
   await denied(origin + '/en/collections/' + second.id, cookie, 404);
@@ -144,31 +126,15 @@ test('an existing session gains private Edit then Admin only for its own issuer 
   assert.deepEqual(await cached(), siteGrants);
 });
 
-test('invalid proof is quarantined without storing the delivery or granting access', async t => {
-  const { run } = await snapshot(t);
-  await run('--apply');
-  const token = await sign();
-  const [header, , signature] = token.split('.');
-  const altered = (await sign({ username: 'secret' })).split('.')[1];
-  const invalid = [null, undefined, { verified: true }, `${header}.${altered}.${signature}`, 'untrusted',
-    ...await Promise.all([{ verified: false }, { verified: undefined }, { iss: other },
-      { aud: 'other' }, { aud: [audience, 'other'] }, { source: 'sp21' }, { exp: 1 },
-      { sub: 'bad' }, { evidence: '' }, { username: 'Secret\0' }, { username: '\ud800' }].map(sign))];
-  for (const delivery of invalid) assert.equal(await claims.deliver(delivery), 'review');
-  assert.deepEqual(await access(), [0, 0]);
-  assert.equal((await owner.query('SELECT * FROM claim_bindings')).rowCount, 0);
-  assert.equal((await owner.query("SELECT * FROM claim_reviews WHERE reason='invalid'")).rowCount, invalid.length);
-});
-
 test('duplicate deliveries serialize and a different owner or reused proof stays inactive for review', async t => {
   const { run } = await snapshot(t);
   await run('--apply');
-  const token = await sign();
-  await Promise.all([claims.deliver(token), claims.deliver(token)]);
+  const token = sign();
+  assert.deepEqual(await Promise.all([claims.deliver(token), claims.deliver(token)]), [204, 204]);
   const rival = '00000000-0000-4000-8000-000000000019';
-  assert.equal(await claims.deliver(await sign({ sub: rival, evidence: 'proof-19' })), 'review');
-  assert.equal(await claims.deliver(await sign({ username: 'secret' })), 'review');
-  assert.equal(await claims.deliver(await sign({ evidence: 'changed' })), 'review');
+  assert.equal(await claims.deliver(sign({ sub: rival, claim_id: secondId })), 409);
+  assert.equal(await claims.deliver(sign({ legacy_username: 'secret' })), 409);
+  assert.equal(await claims.deliver(sign({ claim_id: thirdId })), 409);
   assert.deepEqual(await access(), [3, 0]);
   assert.deepEqual(await access(issuer, rival), [0, 0]);
   assert.equal((await owner.query("SELECT * FROM audit_events WHERE action='legacy-claim'")).rowCount, 1);
@@ -178,17 +144,17 @@ test('duplicate deliveries serialize and a different owner or reused proof stays
 test('backfill after import resolves earlier claims, combining multiple names only within the intended Collection', async t => {
   const { run } = await snapshot(t);
   await owner.query('DELETE FROM principals WHERE issuer=$1', [issuer]);
-  await claims.deliver(await sign());
-  await claims.deliver(await sign({ username: 'secret', evidence: 'proof-19' }));
-  await claims.deliver(await sign({ username: ' Secret ', evidence: 'proof-20' }));
+  assert.equal(await claims.deliver(sign()), 204);
+  assert.equal(await claims.deliver(sign({ legacy_username: 'secret', claim_id: secondId })), 204);
+  assert.equal(await claims.deliver(sign({ legacy_username: ' Secret ', claim_id: thirdId })), 204);
   await run('--apply', 18);
-  assert.equal(await claims.deliver(await sign()), 'accepted');
+  assert.equal(await claims.deliver(sign()), 204);
   assert.deepEqual(await access(), [0]);
-  await claims.backfill();
+  await backfill(pool, issuer);
   assert.deepEqual(await access(), [5]);
   await run('--apply', 19);
-  await claims.backfill();
-  await claims.backfill();
+  await backfill(pool, issuer);
+  await backfill(pool, issuer);
   assert.deepEqual(await access(), [5, 4]);
   assert.deepEqual(await access(other), [0, 0]);
   assert.equal((await owner.query("SELECT * FROM audit_events WHERE action='legacy-claim'")).rowCount, 3);
@@ -217,36 +183,36 @@ test('only a new qualifying name restores revoked Admin, even when the new name 
   const { run } = await snapshot(t);
   await run('--apply');
   const change = await setupGrantAdministrator();
-  const admin = await sign({ username: 'secret', evidence: 'second' });
-  await claims.deliver(admin);
+  const admin = sign({ legacy_username: 'secret', claim_id: secondId });
+  assert.equal(await claims.deliver(admin), 204);
   assert.deepEqual(await access(), [5, 0]);
   await change(18, 0);
-  await claims.deliver(admin);
-  await claims.deliver(await sign({ username: ' Secret ', evidence: 'third' }));
-  await claims.backfill();
+  assert.equal(await claims.deliver(admin), 204);
+  assert.equal(await claims.deliver(sign({ legacy_username: ' Secret ', claim_id: thirdId })), 204);
+  await backfill(pool, issuer);
   assert.deepEqual(await access(), [0, 4]);
-  await claims.deliver(await sign());
+  assert.equal(await claims.deliver(sign()), 204);
   assert.deepEqual(await access(), [5, 4]);
 });
 
 test('a claim consumes pending Admin evidence from before import so backfill respects a later revocation', async t => {
   const { run } = await snapshot(t);
-  const admin = await sign({ username: 'secret', evidence: 'admin' });
-  await claims.deliver(admin);
+  const admin = sign({ legacy_username: 'secret', claim_id: secondId });
+  assert.equal(await claims.deliver(admin), 204);
   await run('--apply');
   const change = await setupGrantAdministrator();
-  await claims.deliver(await sign());
+  assert.equal(await claims.deliver(sign()), 204);
   assert.deepEqual(await access(), [5, 0]);
   await change(18, 0);
-  await claims.backfill();
-  await claims.deliver(admin);
+  await backfill(pool, issuer);
+  assert.equal(await claims.deliver(admin), 204);
   assert.deepEqual(await access(), [0, 0]);
   const { rows } = await owner.query(`SELECT evidence,disposition,a.revision FROM audit_events a
     JOIN claim_bindings b ON b.id=a.binding_id JOIN pending_grants g ON g.collection_id=a.collection_id
       AND g.source=b.source AND g.username=b.username ORDER BY a.revision`);
   assert.deepEqual(rows, [
-    { evidence: 'proof-18', disposition: 'bound', revision: 2 },
-    { evidence: 'admin', disposition: 'bound', revision: 3 },
+    { evidence: claimId, disposition: 'bound', revision: 2 },
+    { evidence: secondId, disposition: 'bound', revision: 3 },
   ]);
 });
 
@@ -258,12 +224,12 @@ test('a higher local grant stays intact and a new Admin claim replaces a downgra
   const grant = async () => (await owner.query(`SELECT level,origin,grantor_id,changed_at FROM collection_grants
     JOIN principals ON principal_id=id WHERE issuer=$1 AND subject=$2`, [issuer, sub])).rows[0];
   const manager = await grant();
-  await claims.deliver(await sign());
+  assert.equal(await claims.deliver(sign()), 204);
   assert.deepEqual(await grant(), manager);
   await change(18, 1);
-  await claims.backfill();
+  await backfill(pool, issuer);
   assert.deepEqual(await access(), [1, 0]);
-  await claims.deliver(await sign({ username: 'secret', evidence: 'second' }));
+  assert.equal(await claims.deliver(sign({ legacy_username: 'secret', claim_id: secondId })), 204);
   assert.deepEqual(await access(), [5, 0]);
   const restored = await grant();
   assert.equal(restored.origin, 'legacy-claim');
@@ -286,20 +252,20 @@ test('competing claims wait for an administrator and consume each name once afte
   source.exec("INSERT INTO puddleuser VALUES ('sgn18','Alias',2)");
   await run('--apply');
   const change = await setupGrantAdministrator();
-  await claims.deliver(await sign({ username: 'secret', evidence: 'admin' }));
-  const edit = await sign();
-  const add = await sign({ username: 'Alias', evidence: 'add' });
+  assert.equal(await claims.deliver(sign({ legacy_username: 'secret', claim_id: secondId })), 204);
+  const edit = sign();
+  const add = sign({ legacy_username: 'Alias', claim_id: thirdId });
   let deliveries;
   await change(18, 0, async () => {
     deliveries = Promise.all([claims.deliver(edit), claims.deliver(add)]);
     await waitForBlocked('signpuddle_claims', 2);
   });
-  assert.deepEqual(await deliveries, ['accepted', 'accepted']);
+  assert.deepEqual(await deliveries, [204, 204]);
   assert.deepEqual(await access(), [5, 0]);
   await change(18, 0);
-  await claims.deliver(edit);
-  await claims.deliver(add);
-  await claims.backfill();
+  assert.equal(await claims.deliver(edit), 204);
+  assert.equal(await claims.deliver(add), 204);
+  await backfill(pool, issuer);
   assert.deepEqual(await access(), [0, 0]);
   assert.deepEqual(await claimHistory(), [
     { revision: 2, before: null, after: 5 },
@@ -314,7 +280,7 @@ test('competing claims wait for an administrator and consume each name once afte
 test('an identical CLI replay reconciles a binding and changed source levels require review', async t => {
   const { run, source } = await snapshot(t);
   await run('--apply');
-  await claims.deliver(await sign());
+  assert.equal(await claims.deliver(sign()), 204);
   assert.equal((await run('--resume')).grants.skipped, 3);
   assert.equal((await run('--reconcile')).pending, 2);
   source.exec("UPDATE puddleuser SET security=5 WHERE user='Secret'");
@@ -330,8 +296,8 @@ test('a claim advances only the matching accepted Collection checkpoint', async 
     JOIN migration_items ON collection_id=id WHERE legacy_sgn=18 AND entity='collections';
     UPDATE migration_items SET digest=sha256('drift') WHERE entity='collections' AND
       collection_id=(SELECT id FROM collections WHERE legacy_sgn=19)`);
-  await claims.deliver(await sign());
-  await claims.deliver(await sign({ username: ' Secret ', evidence: 'other' }));
+  assert.equal(await claims.deliver(sign()), 204);
+  assert.equal(await claims.deliver(sign({ legacy_username: ' Secret ', claim_id: thirdId })), 204);
   assert.deepEqual(await access(), [3, 4]);
   const { rows } = await owner.query(`SELECT legacy_sgn,policy_revision,revision,
     source_key=sha256('wrong key') AS unrelated FROM collections
@@ -349,8 +315,8 @@ test('unpublished and archived Collections stay inactive on delivery and backfil
   await run('--apply');
   await owner.query(`UPDATE collections SET published=false WHERE legacy_sgn=18;
     UPDATE collections SET archived_at=now() WHERE legacy_sgn=19`);
-  assert.equal(await claims.deliver(await sign()), 'accepted');
-  await claims.backfill();
+  assert.equal(await claims.deliver(sign()), 204);
+  await backfill(pool, issuer);
   assert.deepEqual(await access(), []);
   assert.deepEqual(await claimHistory(), []);
   assert.equal((await owner.query('SELECT FROM collection_grants')).rowCount, 0);
@@ -361,7 +327,7 @@ test('a pending level that no longer matches its imported checkpoint stays inact
   const { run } = await snapshot(t);
   await run('--apply');
   await owner.query("UPDATE pending_grants SET level=5 WHERE username='Secret'");
-  await claims.deliver(await sign());
+  assert.equal(await claims.deliver(sign()), 204);
   assert.deepEqual(await access(), [0, 0]);
   assert.equal((await owner.query("SELECT * FROM audit_events WHERE result='mismatch'")).rowCount, 1);
 });
@@ -371,14 +337,14 @@ test('a mismatched new name cannot trigger restoration and a drifted bound Admin
   source.exec("INSERT INTO puddleuser VALUES ('sgn18','Alias',4)");
   await run('--apply');
   const change = await setupGrantAdministrator();
-  await claims.deliver(await sign({ username: 'secret', evidence: 'admin' }));
+  assert.equal(await claims.deliver(sign({ legacy_username: 'secret', claim_id: secondId })), 204);
   await change(18, 0);
   await owner.query("UPDATE pending_grants SET revision=revision+1 WHERE username='Alias'");
-  await claims.deliver(await sign({ username: 'Alias', evidence: 'alias' }));
+  assert.equal(await claims.deliver(sign({ legacy_username: 'Alias', claim_id: thirdId })), 204);
   assert.deepEqual(await access(), [0, 0]);
   await owner.query("UPDATE pending_grants SET level=4 WHERE username='secret'");
-  await claims.deliver(await sign());
-  await claims.backfill();
+  assert.equal(await claims.deliver(sign()), 204);
+  await backfill(pool, issuer);
   assert.deepEqual(await access(), [3, 0]);
   const { rows } = await owner.query(`SELECT username,disposition FROM pending_grants JOIN collections ON collection_id=id
     WHERE legacy_sgn=18 ORDER BY username`);
@@ -393,12 +359,12 @@ test('audit failure rolls back the binding and all matching Collections so a ret
   const { run, source } = await snapshot(t);
   source.exec("INSERT INTO puddleuser VALUES ('sgn19','Secret',2)");
   await run('--apply');
-  const token = await sign();
+  const token = sign();
   const { rows: [last] } = await owner.query('SELECT id FROM collections ORDER BY id DESC LIMIT 1');
   await owner.query(`ALTER TABLE audit_events ADD CONSTRAINT fail_last_claim
     CHECK (action <> 'legacy-claim' OR collection_id <> '${last.id}')`);
   try {
-    await assert.rejects(claims.deliver(token), { code: '23514', constraint: 'fail_last_claim' });
+    assert.equal(await claims.deliver(token), 503);
   } finally {
     await owner.query('ALTER TABLE audit_events DROP CONSTRAINT fail_last_claim');
   }
@@ -408,27 +374,9 @@ test('audit failure rolls back the binding and all matching Collections so a ret
   assert.equal((await owner.query("SELECT FROM pending_grants WHERE disposition='pending'")).rowCount, 4);
   assert.equal((await owner.query(`SELECT FROM collections JOIN migration_items ON collection_id=id
     WHERE entity='collections' AND policy_revision=1 AND revision=1`)).rowCount, 2);
-  await claims.deliver(token);
+  assert.equal(await claims.deliver(token), 204);
   assert.deepEqual(await access(), [3, 2]);
   assert.equal((await owner.query("SELECT FROM audit_events WHERE action='legacy-claim'")).rowCount, 2);
-});
-
-test('the claim consumer refuses a standalone local account namespace', async () => {
-  const { rows: [installation] } = await owner.query('SELECT issuer FROM local_installation');
-  assert.throws(() => legacyClaims(pool, { issuer: installation.issuer, audience, key: keys.publicKey }));
-});
-
-test('a fresh signature is required for backdated evidence even before JWT expiry', async t => {
-  const { run } = await snapshot(t);
-  await run('--apply');
-  const now = Math.floor(Date.now() / 1000);
-  t.mock.timers.enable({ apis: ['Date'], now: now * 1000 });
-  const token = await sign({ exp: now + 600 });
-  t.mock.timers.tick(121_000);
-  assert.equal(await claims.deliver(token), 'review');
-  assert.deepEqual(await access(), [0, 0]);
-  assert.equal(await claims.deliver(await sign({ iat: now + 1 })), 'accepted');
-  assert.deepEqual(await access(), [3, 0]);
 });
 
 test('a claim without a grant transfers only exact historical ownership and preserves credit', async t => {
@@ -438,7 +386,7 @@ test('a claim without a grant transfers only exact historical ownership and pres
   add(19, 'secret');
   source.exec("UPDATE entries SET attribution='Secret' WHERE sgn=20");
   await run('--apply');
-  await claims.deliver(await sign());
+  assert.equal(await claims.deliver(sign()), 204);
   const { rows } = await owner.query(`SELECT legacy_sgn, issuer, subject, original_credit, attribution, revision
     FROM entries e JOIN collections c ON e.collection_id=c.id LEFT JOIN principals p ON e.owner_id=p.id
     ORDER BY legacy_sgn`);
@@ -470,17 +418,17 @@ test('overlapping names and import replay cannot claim a transferred Entry again
   add(18, 'Alias');
   add(19, 'Alias');
   await run('--apply');
-  const first = await sign();
-  await claims.deliver(first);
-  const applied = { legacy_sgn: 18, subject: sub, evidence: 'proof-18', revision: 1, legacy_sid: 9 };
+  const first = sign();
+  assert.equal(await claims.deliver(first), 204);
+  const applied = { legacy_sgn: 18, subject: sub, evidence: claimId, revision: 1, legacy_sid: 9 };
   await assertTransfers([applied]);
   assert.equal((await run('--resume')).owners.transferred, 1);
   // Even clearing the current owner must not make a consumed alias eligible again.
   await owner.query('UPDATE entries SET owner_id=NULL');
-  await claims.deliver(first);
-  await claims.deliver(await sign({ username: 'Alias', evidence: 'second' }));
-  await claims.backfill();
-  await assertTransfers([applied, { ...applied, legacy_sgn: 19, evidence: 'second' }]);
+  assert.equal(await claims.deliver(first), 204);
+  assert.equal(await claims.deliver(sign({ legacy_username: 'Alias', claim_id: secondId })), 204);
+  await backfill(pool, issuer);
+  await assertTransfers([applied, { ...applied, legacy_sgn: 19, evidence: secondId }]);
   assert.deepEqual((await owner.query(`SELECT legacy_sgn FROM entries JOIN collections ON collection_id=collections.id
     WHERE owner_id IS NOT NULL`)).rows, [{ legacy_sgn: 19 }]);
 });
@@ -490,8 +438,8 @@ test('backfill finds ownership imported after proof and skips inactive or untrus
   const add = ownerExport(source);
   for (let sgn = 18; sgn <= 25; sgn++) add(sgn, 'Secret');
   add(23, 'Another');
-  const token = await sign();
-  await claims.deliver(token);
+  const token = sign();
+  assert.equal(await claims.deliver(token), 204);
   await run('--apply');
   await owner.query(`UPDATE collections SET published=false WHERE legacy_sgn=19;
     UPDATE collections SET archived_at=now() WHERE legacy_sgn=20;
@@ -502,11 +450,11 @@ test('backfill finds ownership imported after proof and skips inactive or untrus
     UPDATE legacy_entry_owners SET sgn=18 WHERE sgn=24;
     UPDATE entries SET owner_id=(SELECT id FROM principals WHERE issuer='https://other.synthetic.test')
       WHERE collection_id=(SELECT id FROM collections WHERE legacy_sgn=25)`);
-  await claims.deliver(token);
+  assert.equal(await claims.deliver(token), 204);
   await assertTransfers([]);
-  await claims.backfill();
-  await claims.backfill();
-  await assertTransfers([{ legacy_sgn: 18, subject: sub, evidence: 'proof-18', revision: 1, legacy_sid: 9 }]);
+  await backfill(pool, issuer);
+  await backfill(pool, issuer);
+  await assertTransfers([{ legacy_sgn: 18, subject: sub, evidence: claimId, revision: 1, legacy_sid: 9 }]);
   const { rows } = await owner.query(`SELECT legacy_sgn,issuer FROM entries e JOIN collections c ON c.id=e.collection_id
     JOIN principals p ON p.id=e.owner_id ORDER BY legacy_sgn`);
   assert.deepEqual(rows, [{ legacy_sgn: 18, issuer }, { legacy_sgn: 25, issuer: other }]);
@@ -521,7 +469,7 @@ test('two owners racing for overlapping references transfer once and respect a w
   }
   await run('--apply');
   const rival = '00000000-0000-4000-8000-000000000019';
-  const tokens = [await sign(), await sign({ sub: rival, username: 'Alias', evidence: 'rival' })];
+  const tokens = [sign(), sign({ sub: rival, legacy_username: 'Alias', claim_id: secondId })];
   let deliveries;
   await transaction(owner, async db => {
     await db.query(`UPDATE entries SET owner_id=(SELECT id FROM principals WHERE issuer=$1)
@@ -529,14 +477,14 @@ test('two owners racing for overlapping references transfer once and respect a w
     deliveries = Promise.all(tokens.map(token => claims.deliver(token)));
     await waitForBlocked('signpuddle_claims', 2);
   });
-  assert.deepEqual(await deliveries, ['accepted', 'accepted']);
+  assert.deepEqual(await deliveries, [204, 204]);
   const { rows: [winner, assigned] } = await owner.query(`SELECT p.issuer,p.subject FROM entries e
     JOIN collections c ON c.id=e.collection_id JOIN principals p ON p.id=e.owner_id ORDER BY c.legacy_sgn`);
   assert.equal(winner.issuer, issuer);
   assert.ok([sub, rival].includes(winner.subject));
   assert.deepEqual(assigned, { issuer: other, subject: sub });
   await assertTransfers([{ legacy_sgn: 18, subject: winner.subject,
-    evidence: winner.subject === sub ? 'proof-18' : 'rival', revision: 1, legacy_sid: 9 }]);
+    evidence: winner.subject === sub ? claimId : secondId, revision: 1, legacy_sid: 9 }]);
 });
 
 test('a claim waits for an in-flight CLI import and audits the committed Entry revision', async t => {
@@ -549,12 +497,12 @@ test('a claim waits for an in-flight CLI import and audits the committed Entry r
     await db.query('SELECT id FROM entries FOR UPDATE');
     importing = run('--resume');
     await waitForBlocked('signpuddle_import', 1);
-    delivery = claims.deliver(await sign());
+    delivery = claims.deliver(sign());
     await waitForBlocked('signpuddle_claims', 1);
   });
   assert.equal((await importing).entries.accepted, 1);
-  assert.equal(await delivery, 'accepted');
-  await assertTransfers([{ legacy_sgn: 18, subject: sub, evidence: 'proof-18', revision: 2, legacy_sid: 9 }]);
+  assert.equal(await delivery, 204);
+  await assertTransfers([{ legacy_sgn: 18, subject: sub, evidence: claimId, revision: 2, legacy_sid: 9 }]);
   assert.deepEqual((await owner.query('SELECT detail,revision,original_credit FROM entries')).rows,
     [{ detail: 'Revised', revision: 2, original_credit: 'Imaginary author' }]);
 });
@@ -568,11 +516,11 @@ test('an Entry audit failure rolls back ownership, the effect, grant and binding
   add(18, 'Secret', 'reviewed', 10);
   add(19, 'Secret');
   await run('--apply');
-  const token = await sign();
+  const token = sign();
   await owner.query(`ALTER TABLE audit_events ADD CONSTRAINT fail_transfer
     CHECK (action <> 'legacy-claim' OR NOT new_policy ? 'entry_id')`);
   try {
-    await assert.rejects(claims.deliver(token), { code: '23514', constraint: 'fail_transfer' });
+    assert.equal(await claims.deliver(token), 503);
   } finally {
     await owner.query('ALTER TABLE audit_events DROP CONSTRAINT fail_transfer');
   }
@@ -583,9 +531,9 @@ test('an Entry audit failure rolls back ownership, the effect, grant and binding
   assert.equal((await owner.query("SELECT FROM audit_events WHERE action='legacy-claim'")).rowCount, 0);
   assert.equal((await owner.query("SELECT FROM pending_grants WHERE disposition='pending'")).rowCount, 3);
   assert.deepEqual(await access(), [0, 0]);
-  await claims.deliver(token);
+  assert.equal(await claims.deliver(token), 204);
   assert.deepEqual(await access(), [3, 0]);
-  const first = { legacy_sgn: 18, legacy_sid: 9, subject: sub, evidence: 'proof-18', revision: 1 };
+  const first = { legacy_sgn: 18, legacy_sid: 9, subject: sub, evidence: claimId, revision: 1 };
   await assertTransfers([first, { ...first, legacy_sid: 10 }, { ...first, legacy_sgn: 19 }]);
   assert.equal((await owner.query(`SELECT FROM entries e JOIN principals p ON p.id=e.owner_id
     WHERE p.issuer=$1 AND p.subject=$2`, [issuer, sub])).rowCount, 3);
@@ -606,7 +554,7 @@ for (const javaScriptEnabled of [false, true]) {
     // Close Chromium before the HTTPS servers wait for idle browser connections.
     const browser = await chromium.launch();
     t.after(() => browser.close());
-    const { provider, consumer, origin, cookie, siteGrants, request } = await signedInContributor(t);
+    const { provider, origin, cookie, siteGrants, request } = await signedInContributor(t);
     const { rows: [work, hidden, credit] } = await owner.query(`SELECT collection_id,e.id FROM entries e
       JOIN collections c ON c.id=e.collection_id ORDER BY c.legacy_sgn`);
     const collection = item => origin + '/en/collections/' + item.collection_id;
@@ -615,7 +563,7 @@ for (const javaScriptEnabled of [false, true]) {
     const before = await split(work);
     assert.match(before, /Imaginary author/);
     assert.doesNotMatch(before, /Secret|Edit Entry|connect-signpuddle|Linked identities|claim|link your/i);
-    await consumer.deliver(await sign({ iss: provider.issuer }));
+    assert.equal(await live.deliver(live.sign({ sub, legacy_username: 'Secret', claim_id: claimId })), 204);
     assert.deepEqual(await access(provider.issuer), [1, 0, 1]);
     assert.match(await split(credit), /Original credit.*Secret/s);
     assert.doesNotMatch(await split(credit), /Edit Entry/);

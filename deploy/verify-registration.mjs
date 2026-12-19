@@ -11,7 +11,7 @@ try {
     redirectUri: login.callback, postLogoutUri: login.signedOut,
     backchannelLogoutUri: `http://127.0.0.1:${login.logoutPort}/oidc/backchannel-logout`,
   };
-  // This release has no Account Claim receiver, even on a paired origin.
+  // Verify the pre-activation registration before opening delivery in Login.
   if (!login.isNexus || issuer !== login.issuer || expected.secret.length < 32 ||
       Object.entries(expected).some(([key, value]) => client[key] !== value) ||
       (client.receiveClaims !== undefined && client.receiveClaims !== false)) throw Error();

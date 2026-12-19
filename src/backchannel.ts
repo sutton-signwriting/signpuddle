@@ -1,7 +1,6 @@
 import { Router, urlencoded } from 'express';
-import { createRemoteJWKSet, customFetch, errors, jwtVerify } from 'jose';
-import * as oidc from 'openid-client';
-import type { Login } from './login.js';
+import { jwtVerify } from 'jose';
+import { invalidProof, signingKeys, type Login } from './login.js';
 import type { Sessions } from './sessions.js';
 
 const path = '/oidc/backchannel-logout';
@@ -14,7 +13,7 @@ function nonempty(value: unknown): value is string {
 export function backchannelLogout(login: Login, sessions: Sessions) {
   const routes = Router({ strict: true, caseSensitive: true });
   const form = urlencoded({ extended: false, limit: '16kb', inflate: false });
-  let keys: ReturnType<typeof createRemoteJWKSet> | undefined;
+  const keys = signingKeys(login);
   routes.post(path, (req, res, next) => {
     res.set('Cache-Control', 'private, no-store');
     const { localAddress, localPort, remoteAddress } = req.socket;
@@ -31,22 +30,14 @@ export function backchannelLogout(login: Login, sessions: Sessions) {
   }, async (req, res) => {
     const token = req.body?.logout_token;
     if (!nonempty(token)) return res.status(400).end();
-    const config = await login.configuration();
-    const request = config[oidc.customFetch];
-    keys ??= createRemoteJWKSet(new URL(config.serverMetadata().jwks_uri!), request && {
-      [customFetch]: (url, init) => request(url, { ...init, headers: Object.fromEntries(init.headers), body: undefined }),
-    });
     let claims;
     try {
-      ({ payload: claims } = await jwtVerify(token, keys, {
+      ({ payload: claims } = await jwtVerify(token, await keys(), {
         issuer: login.issuer, audience: login.clientId, algorithms: ['RS256'], typ: 'logout+jwt',
         maxTokenAge: '2 minutes', requiredClaims: ['exp', 'iat', 'jti', 'events', 'sid', 'sub'],
       }));
     } catch (error) {
-      if (!(error instanceof errors.JOSEError) || error.code === 'ERR_JOSE_GENERIC' ||
-          error instanceof errors.JWKSTimeout || error instanceof errors.JWKSInvalid || error instanceof errors.JWKInvalid) {
-        throw error;
-      }
+      if (!invalidProof(error)) throw error;
       return res.status(400).end();
     }
     const { events, sid, sub, jti } = claims;

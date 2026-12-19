@@ -15,16 +15,16 @@ import { httpsFixture, login } from '../support/login.js';
 import { docker } from '../support/service.js';
 
 test('owner migrations and runtime grants can be replayed without granting DDL or access to other queues', async t => {
-  const { owner, web, worker, activity, sql, url } = await release(t);
-  for (const role of ['owner', 'web', 'worker', 'activity']) {
+  const { owner, web, worker, activity, claims, sql, url } = await release(t);
+  for (const role of ['owner', 'web', 'worker', 'activity', 'claims']) {
     await sql('-c', `CREATE ROLE signpuddle_${role} LOGIN PASSWORD 'synthetic'`);
   }
   await sql('-c', 'CREATE DATABASE signpuddle OWNER signpuddle_owner');
   const production = url('owner').replaceAll('signpuddle_test', 'signpuddle');
   execFileSync(process.execPath, ['dist/migrate.js'], { env: { DATABASE_URL: production } });
-  await sql('-d', 'signpuddle', '-c', 'SET ROLE signpuddle_owner', '-f', '/tmp/runtime.sql');
+  await sql('-d', 'signpuddle', '-c', 'SET ROLE signpuddle_owner', '-f', '/tmp/deploy/runtime.sql');
   for (const [prefix, other] of [['signpuddle', 'signpuddle_test'], ['signpuddle_test', 'signpuddle']]) {
-    for (const role of ['owner', 'web', 'worker', 'activity']) {
+    for (const role of ['owner', 'web', 'worker', 'activity', 'claims']) {
       assert.equal(await sql('-Atc', `SELECT has_database_privilege('${prefix}_${role}', '${other}', 'CONNECT')`), 'f');
     }
   }
@@ -34,12 +34,21 @@ test('owner migrations and runtime grants can be replayed without granting DDL o
     await denied(db.query('CREATE TABLE extra (id int)'));
     await denied(db.query('DELETE FROM schema_migrations'));
     await denied(db.query('SELECT * FROM local_accounts'));
+    await denied(db.query('SELECT * FROM claim_bindings'));
+    await denied(db.query('INSERT INTO claim_bindings DEFAULT VALUES'));
     await denied(db.query('SELECT * FROM legacy_entry_owners'));
     await denied(db.query('INSERT INTO legacy_entry_owners DEFAULT VALUES'));
     await denied(db.query('SELECT * FROM legacy_entry_transfers'));
     await denied(db.query('INSERT INTO legacy_entry_transfers DEFAULT VALUES'));
     await denied(db.query('SELECT owner_digest FROM migration_items'));
   }
+  await claims.query('SELECT * FROM claim_bindings');
+  await denied(claims.query('UPDATE claim_bindings SET evidence=username'));
+  await denied(claims.query('DELETE FROM claim_bindings'));
+  await denied(claims.query('SELECT * FROM partner_sessions'));
+  await denied(claims.query('SELECT * FROM local_accounts'));
+  await denied(claims.query('UPDATE entries SET attribution=NULL'));
+  await denied(claims.query('DELETE FROM collection_grants'));
   await web.query('SELECT * FROM public_entries');
   await worker.query('SELECT * FROM exports FOR UPDATE');
   await activity.query('SELECT * FROM activity_reports FOR UPDATE');
@@ -55,7 +64,7 @@ test('owner migrations and runtime grants can be replayed without granting DDL o
   await denied(web.query('SELECT * FROM activity_reports'));
   await denied(worker.query('SELECT * FROM drafts'));
   await denied(worker.query('INSERT INTO activity_events DEFAULT VALUES'));
-  await assert.rejects(sql('-d', 'health_test', '-f', '/tmp/runtime.sql'));
+  await assert.rejects(sql('-d', 'health_test', '-f', '/tmp/deploy/runtime.sql'));
 });
 
 test('Chromium rehearsal survives restart and key overlap, exchanges Entries and delivers only interactive activity', async t => {

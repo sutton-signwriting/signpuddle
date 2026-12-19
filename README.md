@@ -736,59 +736,49 @@ Keep the original snapshot immutable and correct a separate export.
 Before cutover run full reconciliation and check missing, conflicts,
 rejections, pending totals, verified checksums and policy reviews.
 
-## Legacy claims (synthetic verification only)
+## Account Claim receiver
 
-On Nexus, **My session** links signed-in writers to the matching
-Login issuer's localized `/connect-signpuddle` page. Login owns password proof,
-recovery and conflict review. Connecting there does not yet activate rights
-here. Keep Login delivery disabled until receiver readiness. UserInfo, browser
-input and Site Grants cannot establish ownership of a legacy username.
+Login owns proof, recovery, and dispute handling. Only a signed delivery
+can establish a Legacy Identity. A browser session, UserInfo, Site Grant or
+public credit cannot establish one. Keep delivery disabled until the paired
+receiver, ingress and reconciliation have been rehearsed together.
 
-Migration 014 adds the binding and review records. The only caller of
-`legacyClaims` is the synthetic test provider. There is no runtime switch,
-browser callback, local-mode integration or live worker. Keep
-`db/claim-grants.sql` in the disposable test database. Neither the web role
-nor the importer needs access to the binding tables.
+- Provision a separate login role named after the database with suffix
+  `_claims`, following the [runtime role restrictions](deploy/runtime.sql).
+  Run the migration step again to apply [receiver grants](db/claim-grants.sql).
+  Keep the web, import and local roles separate. Disable logging of bind
+  parameters, including on error, at PostgreSQL. Exclude bodies, usernames,
+  tokens, receipts and secrets from proxy, application and diagnostic logs.
+- For the optional `signpuddle-claims@staging.service` or
+  `signpuddle-claims@production.service`, use a root-owned 0600
+  `claims.env` with the instance prefix described below. Supply that role's
+  `PGPASSWORD`, the registered `OIDC_CLIENT_SECRET` and the paired
+  `SIGNPUDDLE_ORIGIN`. Include staging Login Access settings when required.
+  The unit runs `deploy/start <instance> claims` on loopback port 3211
+  for staging or 3210 for www. Set `SIGNPUDDLE_CLAIMS_PORT` consistently
+  for the unit and nginx if overriding it. Apex and local mode are ineligible.
+- Render with `--claims` only when ready. By default nginx closes this
+  path. Admit only HTTPS `POST /account-claims` at the paired host through
+  the outer staging gate. Preserve the browser gate, block plaintext and
+  redirects, and disable caching. The generated include strips browser
+  credentials, limits the body to 16 KiB and respects `--freeze`.
+- Login sends a raw `application/jwt` body. The receiver checks the paired
+  issuer's discovered RS256 key, the `account-claim+jwt` type, exact endpoint
+  audience, client and 60-second lifetime on every request. The UUID
+  `claim_id` is the binding's evidence reference. The exact historical name
+  and issuer identify one owner. A conflict returns 409 and records a digest
+  for review. Invalid proofs never enter the database.
+- Binding, historical grant restoration, transfers of still-owned Entries and
+  audits commit together. Only then does HTTP 204 carry the token-specific
+  `SignPuddle-Claim-Receipt`. Matching retries acknowledge without restoring
+  revoked rights or moving reassigned work. A new qualifying name may restore
+  the highest verified historical level for its Collections. Preserve
+  stronger access and review mismatched import checkpoints separately.
+  A binding can predate import. Automatic catch-up remains pending.
 
-### Proposed Login handoff
-
-This contract awaits agreement and testing with Login.
-
-- Login would expose a private HTTPS feed using a dedicated, environment-bound
-  service credential. SignPuddle would pull ordered pages with an opaque cursor.
-  Start at the beginning for backfill. Acknowledge a page only after every
-  record commits or enters review. Retry failures from the last committed
-  cursor. Login must re-sign historical claims on delivery with fresh times
-  and the same evidence reference.
-- The synthetic provider signs one RS256 JWT per verified link with a dedicated
-  key. Pin the public key, exact HTTPS issuer and single client audience per
-  instance. Require type `sp20-claim+jwt`, `iss`, `aud`, UUID `sub`, `iat`,
-  `exp`, maximum age two minutes, `verified: true`, `source: "sp20"`, exact
-  nonblank `username` (up to 256 UTF-16 units, no NUL or unpaired surrogates)
-  and stable issuer-unique `evidence` (1–128 ASCII letters, digits, hyphens or
-  underscores). Send only this opaque reference to Login's proof. Keep proof
-  details, credentials and email at Login.
-- Call `deliver` for each envelope and `backfill` after import or resume and
-  periodically to catch overlapping commits. Backfill uses previously verified
-  local bindings. Each name resolves in one transaction across eligible
-  Collections. Incomplete or archived Collections stay inactive. A new
-  verified name restores access only where it has a pending grant matching
-  its import checkpoint. In those Collections, use the highest verified
-  level across that principal's names, including previously bound grants.
-  This can restore revoked or downgraded access. Stronger grants stay intact.
-  Matching deliveries only acknowledge the binding. Backfill consumes
-  newly eligible rows once and leaves later administrator changes intact.
-- Invalid deliveries and conflicts leave a digest in `claim_reviews` for
-  correlation with Login. The first binding is immutable. A pending grant
-  with a missing or mismatched checkpoint goes to `disposition='review'`.
-  Audit records reference the binding. Investigate
-  with Login and the Collection administrator before making any corrections.
-  Keep raw tokens, identities and evidence out of logs.
-
-Run `npm run build && node --test test/legacy-claims.test.js` for the synthetic
-contract. Before activation, agree on transport, key rotation, retries and
-backfill with Login, verify against a Login-owned test source, and record
-end-to-end staging proof for all three claim paths under ticket 24.
+Rehearse with `npm run build` and
+`node --test --test-concurrency=1 test/account-claims.test.js test/legacy-claims.test.js test/nexus*.test.js`.
+Keep Login's `receiveClaims` unset during pre-activation verification.
 
 ## Legacy bookmarks on signbank.org
 
@@ -994,7 +984,7 @@ is unavailable on all three hosts.
    at least 32 random bytes and use fresh renewal
    secrets. Review and appoint Site Grants explicitly for `www.signpuddle.org`.
    Preserve the apex registration for rollback. Keep `receiveClaims` unset.
-   Apex is never eligible. This release has no receiver. Only after separate
+   Apex is never eligible. Only after separate
    receiver verification may Login enable delivery on one paired registration
    per issuer, with the staging service path admitted separately from browsers.
 2. Register a fresh site-bound `new_signs` token. Drain the old reporting
@@ -1283,7 +1273,7 @@ node --test --test-concurrency=1 test/cutover.test.js test/bookmarks.test.js \
 
 1. Complete [Nexus staging](#synthetic-staging-smoke), including ingress checks,
    restart, signer overlap, logout, telemetry correction, isolated outage
-   recovery and restore. With Login, close [the claim handoff](#proposed-login-handoff).
+   recovery and restore. With Login, close [the claim handoff](#account-claim-receiver).
    Use different synthetic pending grants for password, email and reviewed
    conflict. Observe denial before proof, the intended Collection and level
    after delivery, the audit, denial to the other account and safe backfill

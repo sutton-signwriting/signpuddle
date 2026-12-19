@@ -6,12 +6,13 @@ cd "$(dirname "$0")"
 instance=$1
 shift
 access=${CF_ACCESS_REQUIRED:-0}
-freeze=''
+freeze='' claims=''
 for option do
   case "$option" in
+    --claims) require_claim_pair; claims=1 ;;
     --freeze) freeze=1 ;;
     --cf-access) access=1 ;;
-    *) echo 'Expected --freeze or --cf-access' >&2; exit 2 ;;
+    *) echo 'Expected --freeze, --claims or --cf-access' >&2; exit 2 ;;
   esac
 done
 robots='' gate=''
@@ -20,6 +21,12 @@ if [ "$instance" = staging ]; then
   if [ "$access" = 1 ]; then
     # The upstream proxy must validate the signature and audience.
     gate='if ($http_cf_access_jwt_assertion = "") { return 403; }'
+    if [ "$claims" ]; then
+      gate='set $admission $http_cf_access_jwt_assertion;
+    set $operation "$request_method:$request_uri";
+    if ($operation = "POST:/account-claims") { set $admission service; }
+    if ($admission = "") { return 403; }'
+    fi
   fi
 fi
 if [ "$freeze" ]; then
@@ -97,6 +104,26 @@ server {
         proxy_set_header X-Moz \$http_x_moz;
     }
 CONFIG
+if [ "$claims" ]; then
+  cat <<CONFIG
+    location = /account-claims {
+        if (\$request_method != POST) { return 405; }
+        if (\$request_uri != /account-claims) { return 404; }
+        $freeze
+        client_max_body_size 16k;
+        proxy_pass http://127.0.0.1:$claims_port;
+        proxy_pass_request_headers off;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Content-Type \$http_content_type;
+        proxy_set_header Content-Encoding \$http_content_encoding;
+        proxy_cache off;
+        proxy_redirect off;
+    }
+CONFIG
+else
+  echo "    location = /account-claims { return 404; }"
+fi
 cat deny-backchannel.conf
 # Static locations define their own add_header directives, so repeat noindex.
 sed -e "s|/var/lib/signpuddle/media/public/|$media_root/media/public/|" \

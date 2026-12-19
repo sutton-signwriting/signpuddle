@@ -1,5 +1,7 @@
 import http from 'node:http';
 import { once } from 'node:events';
+import { pairedServices, production } from '../support/claims.js';
+import { createClaimReceiver } from '../dist/account-claims.js';
 import { createApp } from '../dist/app.js';
 import { release } from '../support/release.js';
 import assert from 'node:assert/strict';
@@ -21,6 +23,7 @@ async function exerciseOrigin(t, frozen, access) {
   let config = '';
   for (const instance of ['production', 'staging']) {
     const options = frozen ? ['--freeze'] : [];
+    if (instance === 'staging' && access !== 'off') options.push('--claims');
     if (access === 'flag') options.push('--cf-access');
     const env = access === 'env' ? { CF_ACCESS_REQUIRED: '1' } : {};
     const server = execFileSync('deploy/nginx/render', [instance, ...options], { encoding: 'utf8', env });
@@ -33,6 +36,7 @@ async function exerciseOrigin(t, frozen, access) {
     }
   }
   config += `server {
+    listen 127.0.0.1:3211;
     listen 127.0.0.1:3200;
     listen 127.0.0.1:3201;
     return 200 "$server_port|$host|$http_x_forwarded_host|$http_x_forwarded_for|$http_x_forwarded_proto|$http_forwarded|$http_x_real_ip|$http_cf_access_client_id|$http_cf_access_client_secret|$http_cf_access_jwt_assertion|$http_cookie|$http_x_login_window|$http_origin";
@@ -64,6 +68,21 @@ async function exerciseOrigin(t, frozen, access) {
       if (frozen) assert.equal(response.headers.get('cache-control'), 'no-store');
       if (stage) assert.equal(response.headers.get('x-robots-tag'), 'noindex, nofollow');
     }
+    if (stage && access !== 'off') {
+      const delivery = await send('/account-claims', { method: 'POST', headers: { ...headers, 'content-type': 'application/jwt' } });
+      assert.equal(delivery.status, frozen ? 503 : 200);
+      assert.equal(delivery.headers.get('x-robots-tag'), 'noindex, nofollow');
+      if (!frozen) assert.equal(delivery.body, '3211|test.signpuddle.org|||https||||||||');
+      for (const [path, method] of [['/account-claims', 'GET'], ['/account-claims?x', 'POST'],
+        ['/account-claims/', 'POST'], ['/en/account-claims', 'POST'], ['/ACCOUNT-CLAIMS', 'POST']]) {
+        assert.equal((await send(path, { method })).status, 403);
+      }
+    } else {
+      const disabled = await send('/account-claims', {
+        method: 'POST', headers: { ...headers, 'cf-access-jwt-assertion': 'synthetic' },
+      });
+      assert.equal(disabled.status, 404);
+    }
     const logout = await send('/auth/sign-out', {
       method: 'POST', headers: { ...headers, 'cf-access-jwt-assertion': 'synthetic' },
     });
@@ -85,9 +104,9 @@ async function exerciseOrigin(t, frozen, access) {
   }
 }
 
-async function request(base, host, path, method = 'GET', headers = {}) {
+async function request(base, host, path, method = 'GET', headers = {}, body) {
   const req = http.request(base + path, { method, headers: { ...headers, host } });
-  req.end();
+  req.end(body);
   const [response] = await once(req, 'response');
   const chunks = [];
   for await (const chunk of response) chunks.push(chunk);
@@ -95,7 +114,11 @@ async function request(base, host, path, method = 'GET', headers = {}) {
 }
 
 test('paired nginx keeps apex reading links anonymous and isolates the www service', async t => {
-  const { web, owner, root } = await release(t);
+  const { web, owner, claims, root } = await release(t);
+  const { live } = await pairedServices(t, claims);
+  const receiver = createClaimReceiver(claims, live.env).listen(0, '127.0.0.1');
+  await once(receiver, 'listening');
+  t.after(() => receiver.close());
   await owner.query(await readFile('db/demo.sql', 'utf8'));
   const origin = 'https://www.signpuddle.org';
   const env = { SIGNPUDDLE_ORIGIN: origin, OIDC_CLIENT_SECRET: 'synthetic' };
@@ -112,8 +135,9 @@ test('paired nginx keeps apex reading links anonymous and isolates the www servi
   const port = reservation.address().port;
   await reservation[Symbol.asyncDispose]();
   const conf = root + '/server.conf';
-  await writeFile(conf, execFileSync('deploy/nginx/render', ['production'], {
-    env: { SIGNPUDDLE_ORIGIN: origin, SIGNPUDDLE_PORT: server.address().port, SIGNPUDDLE_ORIGIN_PORT: port },
+  await writeFile(conf, execFileSync('deploy/nginx/render', ['production', '--claims'], {
+    env: { SIGNPUDDLE_ORIGIN: origin, SIGNPUDDLE_PORT: server.address().port,
+      SIGNPUDDLE_CLAIMS_PORT: receiver.address().port, SIGNPUDDLE_ORIGIN_PORT: port },
   }));
   const id = await docker('run', '-d', '--network=host', '-v', conf + ':/etc/nginx/conf.d/default.conf:ro', 'nginx:1.28-alpine');
   t.after(() => docker('rm', '-f', id));
@@ -164,6 +188,20 @@ test('paired nginx keeps apex reading links anonymous and isolates the www servi
     assert.equal((await request(base, host, '/healthz')).status, 421);
   }
   assert.equal((await request(base, 'www.signpuddle.org', '/oidc/backchannel-logout', 'POST')).status, 404);
+  assert.equal(seen.length, before);
+  const token = live.sign({
+    sub: 'aaaaaaaa-0000-4000-8000-000000000018', claim_id: 'bbbbbbbb-0000-4000-8000-000000000018',
+    legacy_username: 'Claim through nginx',
+  });
+  const post = url => request(url, production.host, '/account-claims', 'POST', { 'content-type': 'application/jwt' }, token);
+  const plaintext = await post('http://127.0.0.1:' + receiver.address().port);
+  assert.equal(plaintext.status, 404);
+  assert.equal(plaintext.headers.get('signpuddle-claim-receipt'), null);
+  assert.equal((await owner.query('SELECT FROM claim_bindings')).rowCount, 0);
+  const delivery = await post(base);
+  assert.equal(delivery.status, 204);
+  assert.match(delivery.headers.get('signpuddle-claim-receipt'), /^[A-Za-z0-9_-]{43}$/);
+  assert.equal((await owner.query('SELECT FROM claim_bindings')).rowCount, 1);
   assert.equal(seen.length, before);
   const first = await request(base, 'www.signpuddle.org', entry);
   assert.equal(first.status, 200);
