@@ -187,8 +187,10 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           const copies = await recoveries(db, target);
           const stale = draft && draft.base_revision !== (entry?.revision ?? null);
           const changed = stale || copies.some(copy => copy.base_revision !== (entry?.revision ?? null));
+          const saved = draft && !transfer && Object.entries(payload).every(
+            ([key, value]) => value === (draft.payload[key as keyof Fields] ?? ''));
           const meaning = terms && displayTerms(await entryTerms(db, eid, terms), locale);
-          return { item, draft, binding, payload, meaning, base: entry?.revision, copies, stale, changed };
+          return { item, draft, binding, payload, saved, meaning, base: entry?.revision, copies, stale, changed };
         },
       });
       const images = [];
@@ -201,7 +203,7 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
       const switches = locales.map(tag => ({ tag, name: languages[tag], href: switchLocale({ locale, path }, tag) }));
       res.status(invalid ? 422 : 200).send(templates.render('writer.njk', {
         ...context, ...editor, switches, searchForm, root: collection, path, limits, topicLimit, csrf, cancel, eid,
-        images, redisplay, transfer, invalid, feedback, attempt,
+        images, invalid, feedback, attempt,
       }));
     } catch (error) {
       if (actor && error instanceof ConfirmationRequired) return start(res, path, 'step-up', actor.sessionId);

@@ -106,7 +106,7 @@
   {% endfor %}
   <div class="full writer-actions">
     <p role="status" data-saved="{{ t.saved }}" data-unsaved="{{ t.unsaved }}"
-      data-invalid-topic="{{ t.invalidTopic }}" data-saving="{{ t.saving }}" data-failed="{{ t.autosaveFailed }}">{{ t.saved if draft and not redisplay and not transfer else t.unsaved }}</p>
+      data-invalid-topic="{{ t.invalidTopic }}" data-saving="{{ t.saving }}" data-failed="{{ t.autosaveFailed }}">{{ t.saved if saved else t.unsaved }}</p>
     <a id="resume" hidden target="_blank" rel="noopener" href="{{ path }}">{{ t.resume }}</a>
     {% if stale %}
     {{ submit('reconcile', t.reconcile) }}

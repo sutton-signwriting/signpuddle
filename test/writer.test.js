@@ -1079,3 +1079,22 @@ test('changing language keeps unsaved corrections and never repeats publication 
   assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
   assert.deepEqual((await owner.query("SELECT payload->>'sign' AS sign FROM drafts")).rows, [{ sign: 'L520' }]);
 });
+
+test('language and preview report whether the displayed work still matches the saved draft', async t => {
+  const page = await browserPage(t);
+  await page.goto(origin + create);
+  const submit = name => page.getByRole('button', { name, exact: true }).click();
+  await page.getByLabel('Sign (FSW)').fill(sign);
+  await page.getByLabel('Notes').fill('Saved notes');
+  await submit('Save draft');
+  await submit('Português (Brasil)');
+  assert.equal(await page.getByRole('status').innerText(), 'Rascunho salvo');
+  await submit('Pré-visualizar');
+  assert.equal(await page.getByRole('status').innerText(), 'Rascunho salvo');
+  await page.getByRole('textbox', { name: 'Notas' }).fill('New notes');
+  await submit('English');
+  assert.equal(await page.getByRole('status').innerText(), 'Unsaved changes');
+  assert.equal(await page.getByRole('textbox', { name: 'Notes' }).inputValue(), 'New notes');
+  await page.goto(origin + create);
+  assert.equal(await page.getByRole('textbox', { name: 'Notes' }).inputValue(), 'Saved notes');
+});
