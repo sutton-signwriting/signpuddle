@@ -60,7 +60,7 @@
   <input type="hidden" name="draftBase" value="{{ draft.base_revision }}">
   {% for field in editorFields %}
   {% set direction = 'ltr' if field in ['sign', 'signtext'] else 'auto' %}
-  {% if published[field] != draft.payload[field] %}
+  {% if field in differences %}
   <fieldset>
     <legend>{{ fieldNames[field] or t[field] }}</legend>
     <div>
@@ -71,6 +71,9 @@
           {% if choices['keep-' + field] == choice %}checked{% endif %}>
         {{ t.keepPublished if choice == 'published' else t.keepDraft }}
         <span dir="{{ direction }}">{{ value or t.emptyField }}</span>
+        {% if field == 'terms' and languages[choice].length %}
+        <small>{{ t.spoken }} · {% for tag in languages[choice] %}<bdi>{{ tag or '—' }}</bdi>{% if not loop.last %} · {% endif %}{% endfor %}</small>
+        {% endif %}
       </label>
       {% endfor %}
     </div>

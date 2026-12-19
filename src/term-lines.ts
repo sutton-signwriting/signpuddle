@@ -10,6 +10,17 @@ export function parseTerms(lines: string) {
     .filter(term => /[^\p{White_Space}\uFEFF]/u.test(term));
 }
 
+export type TaggedTerm = { term: string; language: string | null };
+
+// Match repeated spellings in order, once per occurrence.
+export function matchTermLanguages(terms: string[], context: TaggedTerm[]) {
+  const rows = [...context];
+  return terms.map(term => {
+    const index = rows.findIndex(row => row.term === term);
+    return { term, language: index < 0 ? null : rows.splice(index, 1)[0].language };
+  });
+}
+
 // Every published list must fit when the writer reopens it in escaped form.
 export function validTerms(terms: unknown, limit: number): terms is string[] {
   return Array.isArray(terms) && terms.length <= 100 &&

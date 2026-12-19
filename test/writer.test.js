@@ -405,7 +405,8 @@ test('a changed Entry needs reconciliation before a saved edit can publish', asy
   await page.goto(origin + edit);
   await page.locator('[name=text]').fill('my version');
   await page.getByRole('button', { name: 'Save draft' }).click();
-  await owner.query("UPDATE entries SET text='concurrent edit', revision=revision+1");
+  await owner.query(`UPDATE entries SET text='concurrent edit', revision=revision+1;
+    UPDATE terms SET term='Pine', language=NULL`);
   await page.getByRole('button', { name: 'Publish' }).click();
   assert.match(await page.content(), /draft or Entry changed/);
   assert.match(await (await get(entry)).text(), /concurrent edit/);
@@ -414,11 +415,14 @@ test('a changed Entry needs reconciliation before a saved edit can publish', asy
   await page.getByRole('button', { name: 'Use this version' }).click();
   assert.equal(await page.getByRole('button', { name: 'Publish' }).count(), 0);
   await page.getByRole('radio', { name: 'Keep draft my version' }).check();
+  await page.getByRole('radio', { name: /Keep draft Flor Flower/ }).check();
   await page.getByRole('button', { name: 'Save and review draft' }).click();
   assert.match(await (await get(entry)).text(), /concurrent edit/);
   assert.equal(await page.getByLabel('Description').inputValue(), 'my version');
   await page.getByRole('button', { name: 'Publish' }).click();
   assert.match(await (await get(entry)).text(), /my version/);
+  assert.deepEqual((await owner.query('SELECT term, language FROM terms ORDER BY ordinal')).rows,
+    [{ term: 'Flor', language: 'pt' }, { term: 'Flower', language: 'en' }]);
 });
 
 async function waitForBlockedWriter() {
@@ -1721,4 +1725,37 @@ test('published terms selected for review retain their tags if another publicati
   assert.equal((await post(edit, first, { ...await form(edit, first), ...selected, action: 'publish' })).status, 303);
   assert.deepEqual((await owner.query('SELECT term, language FROM terms ORDER BY ordinal')).rows,
     [{ term: 'Flor', language: 'pt' }, { term: 'Flower', language: 'en' }]);
+});
+
+test('the same spellings with lost language tags require an explicit choice', async t => {
+  await owner.query('UPDATE collections SET registered_level=3 WHERE legacy_sgn=42');
+  const page = await browserPage(t);
+  const first = (await page.context().cookies(origin)).map(c => c.name + '=' + c.value).join('; ');
+  const second = await signIn();
+  const original = { ...privateEdit, terms: 'Flor\nFlower' };
+  await saveBeforePublication(first, second, original);
+  assert.equal((await post(edit, second, { ...await form(edit, second), ...original, action: 'publish' })).status, 303);
+  await page.goto(origin + edit);
+  assert.equal(await page.getByRole('radio').count(), 2);
+  await page.getByRole('radio', { name: /Keep draft Flor Flower.*pt.*en/ }).check();
+  assert.ok(await page.getByRole('radio', { name: /Keep published Flor Flower.*—.*—/ }).isVisible());
+  await page.getByRole('button', { name: 'Save and review draft' }).click();
+  await page.getByRole('button', { name: 'Publish', exact: true }).click();
+  assert.deepEqual((await owner.query('SELECT term, language FROM terms ORDER BY ordinal')).rows,
+    [{ term: 'Flor', language: 'pt' }, { term: 'Flower', language: 'en' }]);
+});
+
+test('choosing a known untagged draft cannot inherit newly imported tags', async () => {
+  await owner.query("UPDATE collections SET registered_level=3 WHERE legacy_sgn=42; UPDATE terms SET language=NULL");
+  const first = await signIn();
+  const original = { ...privateEdit, terms: 'Flor\nFlower' };
+  assert.equal((await post(edit, first, { ...await form(edit, first), ...original, action: 'save' })).status, 303);
+  await owner.query("UPDATE terms SET language='pt'; UPDATE entries SET revision=2");
+  const formData = await comparisonForm(first);
+  const selection = { ...formData, 'keep-text': 'draft', 'keep-signtext': 'draft',
+    'keep-detail': 'draft', 'keep-source': 'draft', 'keep-attribution': 'draft' };
+  assert.equal((await post(edit, first, selection)).status, 303);
+  assert.equal((await post(edit, first, { ...await form(edit, first), ...original, action: 'publish' })).status, 303);
+  assert.deepEqual((await owner.query('SELECT term, language FROM terms ORDER BY ordinal')).rows,
+    [{ term: 'Flor', language: null }, { term: 'Flower', language: null }]);
 });

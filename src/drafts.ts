@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { AdminError } from './administration.js';
-import { termLines } from './term-lines.js';
+import { matchTermLanguages, parseTerms, termLines, type TaggedTerm } from './term-lines.js';
 import { writeCollection } from './write-auth.js';
 import { digest, type Actor, type SessionStore } from './session-store.js';
 
@@ -9,7 +9,7 @@ export type Target = { owner: string; cid: string; eid: string | null };
 export const limits = { sign: 4096, signtext: 4096, terms: 4096, text: 8000, source: 2000, detail: 4000, attribution: 200 };
 export type Fields = Record<keyof typeof limits, string> & { topic?: string };
 export const editorFields = ['terms', 'topic', 'sign', 'signtext', 'text', 'detail', 'source', 'attribution'] as const;
-export type TermContext = { term: string; language: string | null }[] | null;
+type TermContext = TaggedTerm[] | null;
 type StoredFields = { payload: Fields; term_context: TermContext };
 export type Draft = StoredFields & { id: string; revision: number; base_revision: number | null };
 export type Binding = {
@@ -51,7 +51,7 @@ export function writerRole({ eid }: Target) {
 
 export async function prepareTarget(db: PoolClient, target: Target, binding?: Binding) {
   const { cid, eid, owner } = target;
-  type StoredEntry = Omit<Fields, 'terms'> & { created_by: string | null; revision: number; terms: NonNullable<TermContext> };
+  type StoredEntry = Omit<Fields, 'terms'> & { created_by: string | null; revision: number; terms: TaggedTerm[] };
   const { rows: [row] } = await db.query<StoredEntry>(`
     SELECT e.created_by, e.revision, e.topic, e.sign, e.signtext, e.text, e.source, e.detail, e.attribution,
       ARRAY(SELECT json_build_object('term', term, 'language', language)
@@ -60,7 +60,8 @@ export async function prepareTarget(db: PoolClient, target: Target, binding?: Bi
   `, [cid, eid]);
   const entry = row && {
     ...row, terms: termLines(row.terms.map(item => item.term)),
-    term_context: row.terms.some(item => item.language) ? row.terms : null,
+    // An empty array records known untagged terms. Only older edits lack a snapshot.
+    term_context: row.terms.some(item => item.language) ? row.terms : [],
   };
   if (eid && !entry) throw new AdminError(404);
   const { rows: [draft] } = await db.query<Draft>(`
@@ -168,21 +169,35 @@ export function checkComparison(form: Record<string, string>, draft?: Draft, ent
   return { draft, base: entry.revision };
 }
 
-function reconcile(form: Record<string, string>, draft: Draft, entry: Fields & { term_context: TermContext }) {
+type Publication = Fields & { term_context: TaggedTerm[] };
+
+export function compareDraft(draft: Draft, entry: Publication) {
   const published = publishedFields(entry);
+  const tags = (lines: string, context: TaggedTerm[]) =>
+    matchTermLanguages(parseTerms(lines), context).map(item => item.language);
+  const languages = {
+    published: tags(published.terms, entry.term_context),
+    draft: tags(draft.payload.terms, draft.term_context ?? entry.term_context),
+  };
+  const differences = editorFields.filter(field =>
+    (draft.payload[field] ?? published[field]) !== published[field] ||
+    (field === 'terms' && languages.draft.some((tag, i) => tag !== languages.published[i])));
+  return { published, differences, languages };
+}
+
+function reconcile(form: Record<string, string>, draft: Draft, entry: Publication) {
+  const { published, differences } = compareDraft(draft, entry);
   const allowed = new Set(['action', 'csrf', 'draft', 'revision', 'base', 'draftBase']);
   const payload = { ...published };
-  for (const field of editorFields) {
-    const value = draft.payload[field] ?? published[field];
-    if (value === published[field]) continue;
+  for (const field of differences) {
     const key = 'keep-' + field;
     allowed.add(key);
     const choice = form[key];
-    if (choice === 'draft') payload[field] = value;
+    if (choice === 'draft') payload[field] = draft.payload[field] ?? published[field];
     else if (choice !== 'published') throw new AdminError(422);
   }
   if (Object.keys(form).some(key => !allowed.has(key))) throw new AdminError(422);
-  return { payload, term_context: form['keep-terms'] === 'draft' ? draft.term_context : entry.term_context };
+  return { payload, term_context: form['keep-terms'] === 'draft' ? draft.term_context ?? entry.term_context : entry.term_context };
 }
 
 export function selectVersion(sessions: SessionStore, actor: Actor, target: Target, form: Record<string, string>) {

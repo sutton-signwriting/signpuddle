@@ -13,7 +13,7 @@ import { displayTerms } from './entries.js';
 import { InvalidField, deleteEntry, entryTerms, publish, validateEntry } from './publication.js';
 import { render } from './render.js';
 import {
-  type Binding, type Fields, checkComparison, deposit, editorFields, fields, issueForm, limits, publishedFields,
+  type Binding, type Fields, checkComparison, compareDraft, deposit, editorFields, fields, issueForm, limits, publishedFields,
   listDrafts, prepareTarget, recoveries, selectVersion, saveDraft, writerRole,
 } from './drafts.js';
 import { AuthorizationRequired, ConfirmationRequired, SessionEnded, type SessionStore } from './session-store.js';
@@ -218,8 +218,9 @@ export function writing(db: Pool, login: { origin: string; issuer?: string }, se
           const saved = draft && !transfer && Object.entries(payload).every(
             ([key, value]) => value === (draft.payload[key as keyof Fields] ?? ''));
           const meaning = terms && displayTerms(await entryTerms(db, eid, terms, copy?.term_context ?? draft?.term_context), locale);
-          const published = changed && entry && publishedFields(entry);
-          return { item, draft, binding, payload, saved, meaning, base: entry?.revision, copies, stale, changed, published };
+          const comparisonFields = stale ? compareDraft(draft, entry)
+            : { published: changed && entry && publishedFields(entry) };
+          return { item, draft, binding, payload, saved, meaning, base: entry?.revision, copies, stale, changed, ...comparisonFields };
         },
       });
       const images = [];
