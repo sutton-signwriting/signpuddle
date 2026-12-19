@@ -6,6 +6,7 @@ import { digest } from './session-store.js';
 import { canonical } from './signwriting.js';
 
 type Form = Record<string, string>;
+const choiceField = /^choice(\d{1,2})(_\d{1,2})?$/;
 type Source = { id: string; name: string; kind: string; alphabet: boolean };
 type TranslationForm = {
   text: string; dictionaries: Source[]; alphabets: Source[]; dictionary: string; alphabet: string; tool: string; spell: boolean;
@@ -20,7 +21,9 @@ export class TranslationCorrection extends AdminError {
     this.messageKey = status === 409 ? 'changedTranslation' : 'invalidTranslation';
     // Carry choices through a correction only as input to the next lookup.
     this.retained = Object.fromEntries(Object.entries(form).filter(([key, value]) =>
-      /^choice-(term|letter)-[\w-]+-\d+$/.test(key) && isUuid(value)).slice(0, 64));
+      choiceField.test(key) && isUuid(value)).slice(0, 64));
+    const previous = form.previous?.replace(/\r\n?/g, '\n');
+    if (previous && previous.length <= 512) this.retained.previous = previous;
   }
 }
 
@@ -48,36 +51,65 @@ function match(words: string[], spaces: string[], rows: Match[], spell: boolean,
     index.get(row.token)!.push(row);
   }
   const slots: Slot[] = [];
-  // Keep a repeated word's choices independent even when a correction moves it.
-  const occurrences = new Map<string, number>();
-  function choice(text: string, spelling: boolean) {
-    const key = (spelling ? 'letter-' : 'term-') + Buffer.from(normalizedLookupKey(text)).toString('base64url');
-    const index = occurrences.get(key) ?? 0;
-    occurrences.set(key, index + 1);
-    return 'choice-' + key + '-' + index;
-  }
   for (let start = 0; start < words.length;) {
     let end = spell ? start + 1 : words.length;
     while (end > start + 1 && !terms.has(normalizedLookupKey(words.slice(start, end).join(' ')))) end--;
     const text = words.slice(start, end).join(' ');
     const space = spaces[start];
+    const field = 'choice' + start;
     const options = terms.get(normalizedLookupKey(text));
     if (!options && (spell || alphabet)) {
       for (const [i, letter] of characters(text).entries()) {
-        slots.push({ field: choice(letter, true), space: i ? '' : space,
+        slots.push({ field: field + '_' + i, space: i ? '' : space,
           text: letter, spelling: true, options: letters.get(normalizedLookupKey(letter)) ?? [] });
       }
-    } else slots.push({ field: choice(text, false), space, text, spelling: false, options: options ?? [] });
+    } else slots.push({ field, space, text, spelling: false, options: options ?? [] });
     start = end;
   }
   return slots;
+}
+
+function wordsIn(text: string): string[] {
+  return text.match(/[^\s\u0085]+/gu) ?? [];
+}
+
+// Align unchanged source words before phrase grouping, including repeated words.
+// The previous text only helps redisplay a review. Handoffs always use the
+// current fields and current matches. Both sequences are bounded to 64 words.
+function correctedChoices(form: Form, words: string[]) {
+  const before = wordsIn(form.previous ?? '').map(normalizedLookupKey);
+  if (!before.length || before.length > 64) return form;
+  const after = words.map(normalizedLookupKey);
+  // Longest common subsequence of the two inputs.
+  const lengths = Array.from({ length: before.length + 1 }, () => new Uint8Array(after.length + 1));
+  for (let i = before.length - 1; i >= 0; i--) {
+    for (let j = after.length - 1; j >= 0; j--) {
+      lengths[i][j] = before[i] === after[j] ? lengths[i + 1][j + 1] + 1
+        : Math.max(lengths[i + 1][j], lengths[i][j + 1]);
+    }
+  }
+  const positions = new Map<number, number>();
+  for (let i = 0, j = 0; i < before.length && j < after.length;) {
+    if (before[i] === after[j]) positions.set(i++, j++);
+    else if (lengths[i + 1][j] >= lengths[i][j + 1]) i++;
+    else j++;
+  }
+  const choices: Form = {};
+  for (const [field, id] of Object.entries(form)) {
+    const parts = choiceField.exec(field);
+    if (!parts) continue;
+    const position = positions.get(Number(parts[1]));
+    if (position !== undefined) choices['choice' + position + (parts[2] ?? '')] = id;
+    else if (parts[2] && before.length === after.length) choices[field] ??= id;
+  }
+  return choices;
 }
 
 export async function translation(db: PoolClient, cid: string, tool: string, form?: Form, actor?: string) {
   const spell = tool === 'fingerspell';
   if (form && Object.values(form).some(v => typeof v !== 'string' || v.includes('\0'))) throw new AdminError(422);
   const text = form?.text?.replace(/\r\n?/g, '\n') ?? '';
-  const words = text.match(/[^\s\u0085]+/gu) ?? [];
+  const words = wordsIn(text);
   const mappings = actor ? 'alphabet_mappings' : 'public_alphabet';
   const { rows: sources } = await db.query<Source>(`
     ${readScope(actor)}
@@ -119,14 +151,15 @@ export async function translation(db: PoolClient, cid: string, tool: string, for
   }
   // A stable Entry ID alone cannot tell us whether the reader saw this sign.
   // Detect changes to the offered matches, then validate each choice against live data.
-  const matches = slots.map(slot => [slot.field, slot.options.map(o => [o.id, o.sign])]);
+  const matches = slots.map(slot => [slot.field, normalizedLookupKey(slot.text), slot.options.map(o => [o.id, o.sign])]);
   const reviewed = digest(JSON.stringify([dictionary, alphabet, matches])).toString('base64url');
   const handoff = form.action === 'transfer' || form.action === 'signtext';
   if (handoff && (form.reviewed !== reviewed || Object.keys(form).filter(k => k.startsWith('choice')).length !== slots.length)) {
     throw new TranslationCorrection(409, state, form);
   }
+  const choices = handoff ? form : correctedChoices(form, words);
   for (const slot of slots) {
-    slot.selected = slot.options.find(o => o.id === form[slot.field]);
+    slot.selected = slot.options.find(o => o.id === choices[slot.field]);
     if (!slot.selected && handoff) throw new TranslationCorrection(409, state, form);
     slot.selected ??= slot.options[0];
   }

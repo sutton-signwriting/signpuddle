@@ -1,5 +1,12 @@
 {% extends "layout.njk" %}
 {% block title %}{{ t[tool] }}{% endblock %}
+{% macro sourceLink(slot, option, image=false) -%}
+  {% set path = entryUrl(option.id, alphabet if slot.spelling else dictionary) -%}
+  <a dir="ltr" href="{{ path }}" target="_blank" rel="noopener">
+    {%- if image -%}<img loading="lazy" src="{{ path }}/sign.svg" alt="{{ slot.text }} · {{ option.sign }}">
+    {%- else -%}{{ option.sign }}{%- endif -%}
+  </a>
+{%- endmacro %}
 {% block content %}
 <form method="post" action="{{ destination }}" class="display-tool composition translator">
   <div class="display-controls">
@@ -39,14 +46,14 @@
     {% endif %}
   </div>
   {% if slots %}
+  <input type="hidden" name="previous" value="{{ text }}">
   <div class="matches">
     <h2 tabindex="-1" autofocus aria-describedby="translation-help">{{ t.preview }}</h2>
     <p id="translation-help">{{ t.correctTranslation }}</p>
     <div class="translation" dir="ltr">
       {%- for slot in slots -%}
         {{ slot.space }}{% if slot.selected -%}
-          {% set path = entryUrl(slot.selected.id, alphabet if slot.spelling else dictionary) -%}
-          <a href="{{ path }}" target="_blank" rel="noopener"><img loading="lazy" src="{{ path }}/sign.svg" alt="{{ slot.text }} · {{ slot.selected.sign }}"></a>
+          {{ sourceLink(slot, slot.selected, true) }}
         {%- else -%}
           <mark dir="auto">{{ slot.text }}</mark>
         {%- endif -%}
@@ -63,7 +70,13 @@
             {% endfor %}
           </select>
         </label>
-        <span>{{ t.entry }} · <a dir="ltr" href="{{ entryUrl(slot.selected.id, alphabet if slot.spelling else dictionary) }}" target="_blank" rel="noopener">{{ slot.selected.sign }}</a></span>
+        {% if slot.options.length > 1 %}
+        <ol aria-label="{{ t.entries }}">
+          {% for option in slot.options %}<li>{{ sourceLink(slot, option) }}</li>{% endfor %}
+        </ol>
+        {% else %}
+        <span>{{ t.entry }} · {{ sourceLink(slot, slot.selected) }}</span>
+        {% endif %}
       </section>
       {% else %}
       <p role="alert"><bdi>{{ slot.text }}</bdi> · {{ t.unmapped if slot.spelling else t.unresolved }}</p>

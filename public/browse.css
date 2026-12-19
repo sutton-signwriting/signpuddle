@@ -163,7 +163,8 @@ button[data-editor="signtext"] { background: #f3f2fd; color: var(--accent); }
 .translator :is(h1, h2) { margin: 0; }
 .translator .matches { padding: 1rem; border: 1px solid #dcd9ee; border-radius: 1rem; }
 .translator section { margin: 1rem 0; }
-.translator section span { font-size: .875rem; color: #575570; }
+.translator section ol { margin: 0; padding-inline-start: 2rem; }
+.translator section :is(ol, span) { font-size: .875rem; color: #575570; }
 .translator section a { display: inline-block; max-width: 100%; font-family: monospace; padding-block: .75rem; }
 .translation { white-space: pre-wrap; word-spacing: 1rem; padding-block: .75rem; border-bottom: 1px solid #dcd9ee; }
 .translation a {

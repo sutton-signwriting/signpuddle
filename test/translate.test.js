@@ -100,11 +100,11 @@ async function assertUnpublished() {
   assert.equal((await owner.query('SELECT id FROM entries WHERE collection_id=$1', [destination])).rowCount, 0);
 }
 
-async function saveOriginal(page) {
+async function saveOriginal(page, passage = signs[flower]) {
   await page.goto(origin + create);
   await page.locator('[name=terms]').fill('Original terms');
   await page.locator('[name=text]').fill('Private notes');
-  await page.locator('[name=signtext]').fill(signs[flower]);
+  await page.locator('[name=signtext]').fill(passage);
   await button(page, 'Save draft').click();
   await page.goto(origin + collection);
   const saved = await drafts();
@@ -171,6 +171,44 @@ test('correcting a gap before a homonym keeps the chosen Entry when the word pos
   assert.deepEqual(await preview(page), ['flower · ' + signs[other]]);
 });
 
+test('a new phrase absorbs the first homonym without replacing the choice for the last one', async t => {
+  const page = await browserPage(t, false, false);
+  await review(page, 'Translate', 'flower missing flower');
+  await page.getByRole('combobox', { name: 'flower', exact: true }).last().selectOption(other);
+  await page.locator('[name=text]').fill('flower café flower');
+  await button(page, 'Translate').click();
+  await button(page, 'Open in SignText').click();
+  assert.equal(await page.locator('textarea[name=value]').inputValue(), signs[phrase] + ' ' + signs[other]);
+});
+
+test('correcting a word to a phrase keeps fallback choices even when the phrase contains the same letter', async t => {
+  const page = await browserPage(t, false, false);
+  await review(page, 'Translate', 'flower ? Ab');
+  await page.locator('[name=alphabet]').selectOption(source);
+  await button(page, 'Translate').click();
+  await page.getByRole('combobox', { name: 'A', exact: true }).selectOption(flower);
+  await page.locator('[name=text]').fill('flower café Ab');
+  await button(page, 'Translate').click();
+  assert.deepEqual(await preview(page), [
+    'flower café · ' + signs[phrase], 'A · ' + signs[flower], 'b · ' + signs[phrase],
+  ]);
+});
+
+test('identical terms expose the ordered signs and their source Entries before a choice is made', async t => {
+  const page = await browserPage(t, false, false);
+  await owner.query('DELETE FROM terms WHERE entry_id=$1 AND ordinal=1', [flower]);
+  await review(page, 'Translate', 'flower');
+  const sources = page.getByRole('list', { name: 'Entries' }).getByRole('link');
+  assert.deepEqual(await sources.allTextContents(), [signs[flower], signs[other]]);
+  for (const [index, id] of [flower, other].entries()) {
+    const path = '/en/collections/' + source + '/entries/' + id;
+    assert.equal(await sources.nth(index).getAttribute('href'), path);
+    const entry = await page.request.get(origin + path);
+    assert.equal(entry.status(), 200);
+    assert.ok((await entry.text()).includes(signs[id]));
+  }
+});
+
 test('an overlong translation can be shortened without losing the text, alphabet or selected alternative', async t => {
   const page = await browserPage(t, false, false);
   await review(page, 'Translate', 'flower');
@@ -188,6 +226,35 @@ test('an overlong translation can be shortened without losing the text, alphabet
   await button(page, 'Translate').click();
   assert.equal(await choice.inputValue(), other);
 });
+
+for (const limit of ['combined draft length', 'passage symbol count']) {
+  test('Translate recovers privately after exceeding the ' + limit, async t => {
+    const page = await browserPage(t, false);
+    const fullDraft = limit === 'combined draft length';
+    const saved = await saveOriginal(page, fullDraft ? 'unfinished'.padEnd(4096, 'x') : signs[flower]);
+    if (!fullDraft) {
+      // Each sign is valid alone. Two copies need 130 symbols, above the passage limit of 128.
+      const dense = 'M520x520' + 'S10000490x490'.repeat(65);
+      await owner.query('UPDATE entries SET sign=$2 WHERE id=$1', [other, dense]);
+    }
+    await review(page, 'Translate', 'flower flower');
+    const choices = page.getByRole('combobox', { name: 'flower', exact: true });
+    await choices.first().selectOption(other);
+    await choices.last().selectOption(other);
+    assert.equal(await submitStatus(page, append(page)), 422);
+    assert.doesNotMatch(await page.content(), /Private notes|Original terms|unfinished|S10000/);
+    assert.equal(await page.locator('[name=text]').inputValue(), 'flower flower');
+    assert.ok(await page.getByRole('alert').evaluate(el => el === document.activeElement));
+    assert.deepEqual(await drafts(), saved);
+    await assertUnpublished();
+    await page.locator('[name=text]').fill('flower');
+    await button(page, 'Translate').click();
+    assert.equal(await choices.first().inputValue(), other);
+    await button(page, 'Open in SignText').click();
+    assert.ok(await page.locator('textarea[name=value]').inputValue());
+    assert.deepEqual(await drafts(), saved);
+  });
+}
 
 for (const action of ['Open in SignText', 'Append to new Entry in SignText']) {
   test(action + ' requires fresh review when a selected Entry changes its sign', async t => {
