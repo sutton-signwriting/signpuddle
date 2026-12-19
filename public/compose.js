@@ -31,6 +31,7 @@ function openEditor(dialog, field, value, accept) {
   const error = dialog.querySelector('[role=alert]');
   const button = dialog.querySelector('[data-accept]');
   error.textContent = '';
+  error.tabIndex = -1;
   dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
   button.disabled = false;
   button.onclick = async function submit() {
@@ -45,7 +46,10 @@ function openEditor(dialog, field, value, accept) {
         dialog.close();
       }
     } catch (err) {
-      if (button.onclick === submit) error.textContent = message(err);
+      if (dialog.open && button.onclick === submit) {
+        error.textContent = message(err);
+        error.focus();
+      }
     } finally {
       if (button.onclick === submit) button.disabled = false;
     }
@@ -170,6 +174,8 @@ for (const input of document.querySelectorAll('[data-compose]')) {
   button.textContent = label;
   const error = document.createElement('span');
   error.role = 'alert';
+  error.tabIndex = -1;
+  input.addEventListener('input', () => { error.textContent = ''; });
   input.closest('label').after(button, error);
   button.onclick = async () => {
     if (button.ariaDisabled === 'true') return;
@@ -177,12 +183,13 @@ for (const input of document.querySelectorAll('[data-compose]')) {
     button.ariaDisabled = 'true';
     const original = input.value;
     const encoding = inputEncoding(input);
+    const initialEncoding = encoding?.value;
     try {
       sizes ??= await (await fetch('/assets/symbols.json')).json();
       await Promise.all(['Line', 'Fill'].map(name => document.fonts.load('30px SuttonSignWriting' + name)));
       await import('./signmaker.js');
-      const value = original ? await validate(field, original, encoding?.value) : '';
-      if (input.value !== original) return;
+      const value = original ? await validate(field, original, initialEncoding) : '';
+      if (input.value !== original || encoding?.value !== initialEncoding) return;
       edit(value, result => {
         if (encoding) encoding.value = 'FSW';
         input.value = result;
@@ -190,6 +197,7 @@ for (const input of document.querySelectorAll('[data-compose]')) {
       });
     } catch (err) {
       error.textContent = message(err);
+      error.focus();
     } finally {
       button.ariaDisabled = null;
     }
@@ -251,6 +259,17 @@ function editPassage(value, accept) {
   };
   render();
   openEditor(dialog, 'signtext', () => items.join(' '), accept);
+}
+
+const tool = document.querySelector('.composition');
+if (tool) {
+  const input = tool.querySelector('[data-compose]');
+  input.addEventListener('input', () => {
+    input.removeAttribute('aria-invalid');
+    input.removeAttribute('aria-describedby');
+    tool.querySelector('#invalid-fsw')?.remove();
+    tool.querySelector('figure')?.remove();
+  }, { once: true });
 }
 
 const feeds = document.querySelector('#signmaker-feeds');

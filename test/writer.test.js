@@ -1759,3 +1759,143 @@ test('choosing a known untagged draft cannot inherit newly imported tags', async
   assert.deepEqual((await owner.query('SELECT term, language FROM terms ORDER BY ordinal')).rows,
     [{ term: 'Flor', language: null }, { term: 'Flower', language: null }]);
 });
+
+test('SignMaker keeps invalid FSW focused for correction before preview', async t => {
+  const page = await browserPage(t);
+  await page.goto(origin + collection + '/tools/signmaker');
+  const input = page.locator('textarea[name=value]');
+  await input.fill('unfinished');
+  await editorButton(page)('Preview');
+  assert.equal(await input.inputValue(), 'unfinished');
+  assert.ok(await input.evaluate(el => el === document.activeElement && el.ariaInvalid === 'true'));
+});
+
+test('Entry SignMaker keeps SWU on cancel and returns only the accepted sign without submitting', async t => {
+  const page = await browserPage(t, true, { width: 390, height: 844 });
+  await page.goto(origin + entry);
+  const field = page.locator('[name=sign]');
+  const encoding = page.locator('[name=signEncoding]');
+  const passage = page.locator('[name=signtext]');
+  const swu = '𝠀񀀒𝠂𝤚𝤚񀀁𝣼𝣼';
+  await encoding.selectOption('SWU');
+  await field.fill(swu);
+  await passage.fill('unsent notes');
+  const launch = page.getByRole('button', { name: 'SignMaker' });
+  await launch.tap();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('#lane').selectOption('R');
+  await page.keyboard.press('Escape');
+  assert.equal(await field.inputValue(), swu);
+  assert.equal(await encoding.inputValue(), 'SWU');
+  assert.ok(await launch.evaluate(el => el === document.activeElement));
+  await launch.press('Enter');
+  await dialog.locator('#lane').selectOption('R');
+  await dialog.getByRole('spinbutton', { name: 'X' }).fill('749');
+  await page.keyboard.press('Tab');
+  await editorButton(page)('Accept');
+  const error = dialog.getByRole('alert');
+  await error.waitFor();
+  assert.ok(await error.evaluate(el => el === document.activeElement && el.textContent.includes('Invalid')));
+  await dialog.getByRole('spinbutton', { name: 'X' }).fill('490');
+  await page.keyboard.press('Tab');
+  await editorButton(page)('Accept');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.ok(await launch.evaluate(el => el === document.activeElement));
+  assert.equal(await field.inputValue(), 'AS10011R520x520S10000490x490');
+  assert.equal(await encoding.inputValue(), 'FSW');
+  assert.equal(await passage.inputValue(), 'unsent notes');
+  assert.equal(page.url(), origin + entry);
+  await page.reload();
+  assert.equal(await field.inputValue(), 'AS10011L520x520S10000490x490');
+});
+
+test('localized SignMaker previews an edited Entry seed and hands it to Customize privately', async t => {
+  const edited = 'AS10011R520x520S10000490x490';
+  for (const javaScriptEnabled of [false, true]) {
+    for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
+      const page = await browserPage(t, javaScriptEnabled, { width, height });
+      for (const [locale, preview, customize, accept, cancel] of [
+        ['en', 'Preview', 'Customize', 'Accept', 'Cancel'],
+        ['pt-BR', 'Pré-visualizar', 'Personalizar', 'Aceitar', 'Cancelar'],
+        ['ar', 'معاينة', 'تخصيص', 'قبول', 'إلغاء'],
+      ]) {
+        const root = origin + collection.replace('/en/', '/' + locale + '/') + '/tools/';
+        const path = root + 'signmaker?entry=' + entry.split('/').pop();
+        await page.goto(path);
+        const field = page.locator('textarea[name=value]');
+        assert.equal(await field.inputValue(), 'AS10011L520x520S10000490x490');
+        assert.equal(await field.evaluate(el => getComputedStyle(el).direction), 'ltr');
+        if (javaScriptEnabled) {
+          const launch = page.getByRole('button', { name: 'SignMaker' });
+          await launch.press('Enter');
+          const dialog = page.getByRole('dialog');
+          await dialog.locator('#lane').selectOption('R');
+          assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+          for (const name of [cancel, accept]) {
+            const box = await dialog.getByRole('button', { name, exact: true }).boundingBox();
+            assert.ok(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= height);
+          }
+          await editorButton(page)(accept);
+          await dialog.waitFor({ state: 'hidden' });
+          assert.ok(await launch.evaluate(el => el === document.activeElement));
+        } else {
+          await field.fill(edited);
+        }
+        assert.equal(page.url(), path);
+        assert.equal(await field.inputValue(), edited);
+        await editorButton(page)(preview);
+        assert.equal(await page.locator('output').innerText(), edited);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await page.goBack();
+        assert.equal(page.url(), path);
+        assert.equal(await field.inputValue(), edited);
+        await editorButton(page)(preview);
+        await editorButton(page)(customize);
+        assert.equal(page.url(), root + 'customize');
+        assert.equal(await page.locator('textarea').inputValue(), edited);
+      }
+      await page.context().close();
+    }
+  }
+});
+
+test('when SignMaker cannot load the writer keeps the sign and unrelated unsent text', async t => {
+  const page = await browserPage(t, true);
+  await page.route('**/assets/signmaker.js', route => route.abort());
+  await page.goto(origin + create);
+  await page.locator('[name=text]').fill('unsent');
+  const field = page.locator('[name=sign]');
+  await field.fill(sign);
+  await editorButton(page)('SignMaker');
+  const error = page.getByText('Service unavailable', { exact: true });
+  await error.waitFor();
+  assert.ok(await error.evaluate(el => el === document.activeElement));
+  assert.equal(await field.inputValue(), sign);
+  assert.equal(await page.locator('[name=text]').inputValue(), 'unsent');
+  await field.fill('unfinished');
+  assert.ok(await error.isHidden());
+  assert.equal(page.url(), origin + create);
+});
+
+test('correcting standalone FSW clears the error and retires outdated preview actions', async t => {
+  const page = await browserPage(t, true);
+  await page.goto(origin + collection + '/tools/signmaker');
+  const field = page.locator('textarea[name=value]');
+  await field.fill('unfinished');
+  await editorButton(page)('Preview');
+  const error = page.getByText(/Invalid SignWriting/);
+  await error.waitFor();
+  await field.fill(sign);
+  assert.ok(await error.isHidden());
+  await editorButton(page)('Preview');
+  const customize = page.getByRole('button', { name: 'Customize' });
+  await customize.waitFor();
+  await editorButton(page)('SignMaker');
+  await page.locator('#lane').selectOption('R');
+  await editorButton(page)('Accept');
+  await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  assert.ok(await customize.isHidden());
+  assert.ok(await page.getByRole('button', { name: 'Search by sign' }).isHidden());
+  await editorButton(page)('Preview');
+  assert.equal(await page.locator('output').innerText(), 'R520x520S10000490x490');
+});

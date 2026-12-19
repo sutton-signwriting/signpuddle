@@ -416,3 +416,23 @@ main:has(> .access-title) { max-width: 34rem; margin: clamp(1rem, 6vh, 4rem) aut
 #saved-copy { background: #f3f2fd; border-color: var(--accent); }
 .discard label { display: flex; gap: .75rem; align-items: center; min-height: 44px; }
 .discard input[type=checkbox] { margin: 0; width: 1.4rem; height: 1.4rem; }
+
+.composition { overflow-wrap: anywhere; }
+.composition .display-controls > a { display: inline-flex; align-items: center; min-height: 44px; margin-inline-end: 1rem; }
+.composition textarea { min-height: 8rem; }
+.composition textarea[aria-invalid] { border: 2px solid #912f20; }
+.composition figure img { display: block; margin: 1rem auto; max-width: 100%; max-height: 26rem; background: white; }
+.composition output { font: 1rem/1.5 monospace; }
+.composition button, #maker button { max-width: 100%; overflow-wrap: anywhere; }
+#signmaker-feeds:not([hidden]) { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; margin-bottom: 1rem; }
+#signmaker-feeds label { flex-basis: 100%; }
+#maker[open] { display: flex; flex-direction: column; max-height: 92dvh; padding: .75rem; }
+.maker-controls { overflow: auto; padding: .4rem; }
+#maker > .actions { border-top: 1px solid #dcd9ee; padding-top: .75rem; margin-bottom: 0; }
+#maker [data-cancel], #maker form button { background: white; color: var(--accent); }
+#maker .actions label { max-width: 100%; }
+#maker [role=alert]:not(:empty) { padding: .5rem; background: #fff1ec; }
+#spatials > div { border-top: 1px solid #dcd9ee; padding-top: .75rem; }
+@media (max-width: 46rem) {
+  .workbench { grid-template-columns: minmax(0, 1fr); grid-template-rows: 24rem 21rem; height: auto; }
+}

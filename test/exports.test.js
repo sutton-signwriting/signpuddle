@@ -368,6 +368,7 @@ test('slow private exports require a protected request and recheck policy, acces
 });
 
 test('Collection downloads and SignMaker load the same public files without exposing generation URLs', async t => {
+  await owner.query("INSERT INTO alphabet_mappings VALUES($1,'é',1,$2)", [cid, eid]);
   await work();
   const generation = await readlink(join(root, 'exports/live', cid));
   const old = new URL('/exports/' + generation.slice(3) + '/entries.json', base);
@@ -379,7 +380,7 @@ test('Collection downloads and SignMaker load the same public files without expo
   await page.route('**/exports/**', async route => {
     const file = new URL(route.request().url()).pathname;
     const result = await fetch(new URL(file, base));
-    await route.fulfill({ body: Buffer.from(await result.arrayBuffer()), contentType: result.headers.get('content-type') });
+    await route.fulfill({ status: result.status, body: Buffer.from(await result.arrayBuffer()), contentType: result.headers.get('content-type') });
   });
   await page.goto(origin + collection);
   assert.equal(await page.getByRole('link', { name: 'CSV' }).getAttribute('href'), '/exports/' + cid + '/entries.csv');
@@ -391,6 +392,18 @@ test('Collection downloads and SignMaker load the same public files without expo
   assert.equal((await post(collection + '/admin', { action: 'archive' })).status, 303);
   assert.equal((await fetch(old)).status, 404);
   assert.equal((await fetch(base + 'entries.json')).status, 404);
+  const input = page.locator('textarea[name=value]');
+  await input.fill('unfinished');
+  for (const name of ['Dictionary', 'Alphabet']) {
+    await page.getByRole('button', { name }).click();
+    await page.getByText('Service unavailable', { exact: true }).waitFor();
+    assert.ok(await page.getByRole('button', { name: 'Use current sign' }).isDisabled());
+    assert.equal(await input.inputValue(), 'unfinished');
+  }
+  await input.fill(sign);
+  const response = page.waitForResponse(page.url());
+  await page.getByRole('button', { name: 'Preview' }).click();
+  assert.equal((await response).status(), 404);
 });
 
 test('a missing installation marker blocks a restriction even without media attachments', async () => {

@@ -370,7 +370,7 @@ test('Entry editors retain their source across languages and send the edited pre
     assert.equal(await page.locator('a[href="' + entry.replace('/en/', '/ar/') + '"]').count(), 1);
     const edited = 'M520x520S10000490x490';
     await page.locator('textarea').fill(edited);
-    await page.locator('article button').first().click();
+    await page.getByRole('button', { name: 'معاينة', exact: true }).click();
     assert.equal(await page.locator('output').innerText(), edited);
     await page.locator('form[action$="/tools/' + display + '"] button').click();
     assert.equal(page.url(), origin + collection.replace('/en/', '/ar/') + '/tools/' + display);

@@ -2,34 +2,41 @@
 {% set title = "SignMaker" if field == "sign" else "SignText" %}
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
-<a href="{{ root }}">{{ item.name }}</a>
-<h1>{{ title }}</h1>
-{% if source %}<a href="{{ entryUrl(source.id) }}">{{ t.entry }}</a>{% endif %}
-{% if downloads.dictionary or downloads.alphabet %}
-<article id="signmaker-feeds" data-collection="{{ item.id }}" hidden>
-  {% for feed in ['dictionary','alphabet'] %}{% if downloads[feed] %}
-  <button type="button" data-feed="{{ feed }}">{{ t[feed] }}</button>
-  {% endif %}{% endfor %}
-  <label>{{ t.importFields.terms }} / {{ t.character }}<select></select></label>
-  <label>{{ t.sign }}<select dir="ltr"></select></label>
-  <button type="button" data-use>{{ t.useSign }}</button>
-  <p role="alert" hidden>{{ t.unavailable }}</p>
-</article>
-{% endif %}
-<article>
+<div class="display-tool composition">
+<div class="display-controls">
+  <a href="{{ root }}">{{ item.name }}</a>
+  {% if source %}<a href="{{ entryUrl(source.id) }}">{{ t.entry }}</a>{% endif %}
+  <h1>{{ title }}</h1>
+  {% if downloads.dictionary or downloads.alphabet %}
+  <div class="filters" id="signmaker-feeds" data-collection="{{ item.id }}" hidden>
+    {% for feed in ['dictionary','alphabet'] %}{% if downloads[feed] %}
+    <button type="button" data-feed="{{ feed }}">{{ t[feed] }}</button>
+    {% endif %}{% endfor %}
+    <label>{{ t.importFields.terms }} / {{ t.character }}<select></select></label>
+    <label>{{ t.sign }}<select dir="ltr"></select></label>
+    <button type="button" data-use>{{ t.useSign }}</button>
+    <p role="alert" hidden>{{ t.unavailable }}</p>
+  </div>
+  {% endif %}
+
   <form method="post" action="{{ destination }}">
     <input type="hidden" name="encoding" value="FSW">
     <label class="full">{{ t[field] }} (FSW)
-      <textarea data-compose="{{ field }}" name="value" dir="ltr" maxlength="4096" required>{% if result %}{{ result.fsw or result.value }}{% elif source %}{{ source[field] or "" }}{% endif %}</textarea>
+      <textarea data-compose="{{ field }}" name="value" dir="ltr" maxlength="4096" required
+        {% if result.invalid %}autofocus aria-invalid="true" aria-describedby="invalid-fsw"{% endif %}>
+{% if result %}{{ result.fsw or result.value }}{% elif source %}{{ source[field] or "" }}{% endif %}</textarea>
     </label>
+    {% if result.invalid %}<p class="full" role="alert" id="invalid-fsw">{{ t.invalidSign }}</p>{% endif %}
     <button>{{ t.preview }}</button>
   </form>
-  {% if result %}
-    {% if result.invalid %}<p role="alert">{{ t.invalidSign }}</p>
-    {% else %}
-      {% if image %}<img src="data:image/svg+xml;base64,{{ image }}" alt="{{ t.preview }}">
-      {% else %}<p>{{ t.noImage }}</p>{% endif %}
-      <p><output dir="ltr">{{ result.fsw }}</output></p>
+</div>
+{% if result and not result.invalid %}
+  <figure>
+    <figcaption>{{ t.preview }}</figcaption>
+    {% if image %}<img src="data:image/svg+xml;base64,{{ image }}" alt="{{ t.preview }}">
+    {% else %}<p role="status">{{ t.noImage }}</p>{% endif %}
+    <p dir="ltr"><output>{{ result.fsw }}</output></p>
+    <div class="actions">
       {% for tool in tools %}{% if tool.kind == 'display' and tool.field == field %}
       <form method="post" action="{{ toolLink(root, tool).path }}">
         <input type="hidden" name="value" value="{{ result.fsw }}">
@@ -42,8 +49,9 @@
         <button>{{ t.signSearch }}</button>
       </form>
       {% endif %}
-    {% endif %}
-  {% endif %}
-</article>
+    </div>
+  </figure>
+{% endif %}
+</div>
 {% include "compose.njk" %}
 {% endblock %}
