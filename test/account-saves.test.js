@@ -277,6 +277,8 @@ test('localized account feedback and focus follow keyboard and touch from Reader
         await button(remove, preview).waitFor();
         assert.ok(await preview.evaluate(el => el === document.activeElement));
         assert.equal(await preview.getByRole('status').innerText(), savedMessage);
+        // Lazy images can move the touch target after Playwright measures it.
+        await preview.locator('img').evaluateAll(images => Promise.all(images.map(image => image.decode())));
         await fits();
         await button(remove, preview).tap();
         await button(save, preview).waitFor();
@@ -313,7 +315,7 @@ test('localized account feedback and focus follow keyboard and touch from Reader
       await button(save).click();
       const error = page.getByRole('heading', { level: 1 });
       assert.ok((await error.innerText()).includes(expired));
-      assert.ok(await error.evaluate(el => el === document.activeElement));
+      await error.and(page.locator(':focus')).waitFor();
       await fits();
       await page.context().close();
     }

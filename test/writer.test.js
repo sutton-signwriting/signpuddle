@@ -1087,7 +1087,8 @@ test('SignMaker keeps edits private until accepted and ignores window messages',
   await button('Add symbol');
   await button('Cancel');
   assert.equal(await field.inputValue(), accepted);
-  await button('Save draft');
+  // An in-flight autosave can defer the form submission until after click returns.
+  await Promise.all([page.waitForEvent('load'), button('Save draft')]);
   await page.reload();
   assert.equal(await field.inputValue(), accepted);
 });
