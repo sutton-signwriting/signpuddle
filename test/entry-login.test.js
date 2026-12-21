@@ -681,6 +681,8 @@ test('localized returned saves keep visit bookmarks and focus through both cance
       await page.goto(url);
       await button(visit).tap();
       await button(bookmarked).waitFor();
+      // The Entry images above the save link can shift the scroll position as they load.
+      await page.waitForLoadState('load');
       const [bookmark] = (await page.context().cookies(site)).filter(c => c.name === '__Host-signpuddle-visit');
       for (const [width, height, outcome] of [[390, 844, 'cancel'], [768, 1024, 'decline'], [1440, 900, 'allow']]) {
         await page.setViewportSize({ width, height });

@@ -1,4 +1,4 @@
-import { revisionForm } from '../support/media.js';
+import { decodedWidth, revisionForm } from '../support/media.js';
 import { assignmentConfirmation, assignmentFields } from '../support/reassignment.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -543,7 +543,7 @@ test('deletion requires manage, recent sign-in, confirmation, current revision a
   assert.match(await review.innerText(), /A sample passage/);
   assert.match(await review.innerText(), /Left and right lanes/);
   for (const name of ['Sign', 'Passage']) {
-    assert.ok(await review.getByRole('img', { name, exact: true }).evaluate(img => img.naturalWidth > 0));
+    assert.ok(await decodedWidth(review.getByRole('img', { name, exact: true })) > 0);
   }
   assert.equal(await review.getByRole('checkbox').count(), 0);
   await page.getByRole('button', { name: 'Confirm recent sign-in' }).click();
@@ -2633,8 +2633,13 @@ test('adding punctuation reveals the new token at the end of a long passage', as
   const field = page.locator('textarea[name=value]');
   const long = Array(18).fill(sign).join(' ');
   await field.fill(long);
+  // Append as soon as the dialog opens, before the sign images finish rendering.
+  const passage = page.locator('#passage');
+  await passage.evaluate(dialog => dialog.addEventListener('focusin', () => {
+    dialog.querySelector('#punctuate').click();
+  }, { once: true }));
   await editorButton(page)('SignText');
-  await editorButton(page)('Punctuation');
+  await passage.getByRole('img').nth(18).waitFor();
   const added = page.getByRole('combobox', { name: 'Punctuation' });
   assert.ok(await added.evaluate(el => {
     const { x, y } = el.getBoundingClientRect();

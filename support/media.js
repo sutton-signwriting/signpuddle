@@ -1,5 +1,12 @@
 import { execFileSync } from 'node:child_process';
 
+export function decodedWidth(image) {
+  return image.evaluate(async img => {
+    await img.decode();
+    return img.naturalWidth;
+  });
+}
+
 export function sample(format) {
   const args = format === 'mp4'
     ? ['-c:v', 'mpeg4', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4']

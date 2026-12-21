@@ -15,7 +15,7 @@ import { Client, Pool } from 'pg';
 import { createApp } from '../dist/app.js';
 import { submitWithReview, grantWebAccess, httpsFixture, login } from '../support/login.js';
 import { docker, startDatabase } from '../support/service.js';
-import { revisionForm, sample } from '../support/media.js';
+import { decodedWidth, revisionForm, sample } from '../support/media.js';
 
 const cid = '00000000-0000-4000-8000-000000000001';
 const collection = '/en/collections/' + cid;
@@ -413,7 +413,7 @@ for (const javaScriptEnabled of [false, true]) test('localized attachment recove
       await submit(initial, attach, name, png);
       await success(added);
       const image = page.getByRole('img', { name, exact: true });
-      assert.equal(await image.evaluate(img => img.naturalWidth), 16);
+      assert.equal(await decodedWidth(image), 16);
       const original = await page.getByRole('link', { name, exact: true }).getAttribute('href');
       assert.equal(original, await link(path));
       await submit(replacement, replace, 'broken.png', png.subarray(0, 18));
@@ -426,7 +426,7 @@ for (const javaScriptEnabled of [false, true]) test('localized attachment recove
       await submit(replacement, replace, 'second.png', png);
       await success(changed);
       assert.equal((await get(original)).status, 404);
-      assert.equal(await page.getByRole('img', { name: 'second.png' }).evaluate(img => img.naturalWidth), 16);
+      assert.equal(await decodedWidth(page.getByRole('img', { name: 'second.png' })), 16);
       const check = page.getByRole('checkbox', { name: confirm });
       await button(remove).tap();
       await focused(check);

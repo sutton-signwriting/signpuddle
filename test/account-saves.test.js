@@ -371,7 +371,7 @@ test('switching a personal Inline search to Word preserves the reading choices',
   assert.equal(await page.getByRole('heading', { level: 2 }).innerText(), 'Entries (14)');
   assert.equal(await page.locator('.lists [aria-current]').innerText(), 'Mine');
   assert.equal(await page.locator('.layouts [aria-current]').innerText(), 'Columns');
-  assert.equal(await page.locator('li a.open').first().innerText(), 'Rosa 029 · Rose 029');
+  assert.equal((await page.locator('li a.open').first().innerText()).trim(), 'Rosa 029 · Rose 029');
 });
 
 async function personalRoses(t) {
@@ -447,7 +447,7 @@ test('personal frequency keeps both pages and positions through term and interfa
         assert.equal(params.get('hit'), 'signtext-2');
         assert.equal(params.get('list'), list);
         assert.equal(params.get('layout') ?? 'cards', layout);
-        assert.match(await page.locator('li a.open').first().innerText(), /^Rosa 001/);
+        assert.equal((await page.locator('li a.open').first().innerText()).trim(), 'Rosa 001 · Rose 001');
         assert.equal(await page.locator('html').getAttribute('dir'), locale === 'ar' ? 'rtl' : 'ltr');
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         await hit.click();

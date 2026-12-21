@@ -149,6 +149,8 @@ dialog [role=alert] { color: #912f20; }
 .actions [hidden] { display: none; }
 .actions span { display: flex; gap: .4rem; align-items: center; }
 #passage li { border-bottom: 1px solid #dcd9ee; padding-block: .6rem; align-items: center; }
+/* Keep the appended token anchored while earlier signs acquire their rendered sizes. */
+#passage li:not(:last-child) { overflow-anchor: none; }
 #passage ol { overflow: auto; margin: 0; padding: .4rem; }
 #passage fsw-sign { max-width: 100%; overflow: auto; }
 #passage select { direction: ltr; }
