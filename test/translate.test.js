@@ -100,12 +100,22 @@ async function assertUnpublished() {
   assert.equal((await owner.query('SELECT id FROM entries WHERE collection_id=$1', [destination])).rowCount, 0);
 }
 
+async function saveDraft(page) {
+  // Save redirects back to the same URL. The editor we submit may still be loading.
+  await Promise.all([
+    page.waitForEvent('framenavigated', frame => frame === page.mainFrame()),
+    button(page, 'Save draft').click(),
+  ]);
+  await page.waitForLoadState();
+  assert.equal(await page.getByRole('status').innerText(), 'Draft saved');
+}
+
 async function saveOriginal(page, passage = signs[flower]) {
   await page.goto(origin + create);
   await page.locator('[name=terms]').fill('Original terms');
   await page.locator('[name=text]').fill('Private notes');
   await page.locator('[name=signtext]').fill(passage);
-  await button(page, 'Save draft').click();
+  await saveDraft(page);
   await page.goto(origin + collection);
   const saved = await drafts();
   assert.equal(saved.length, 1);
@@ -572,7 +582,7 @@ for (const javaScriptEnabled of [false, true]) {
     assert.equal(await page.locator('[name=text]').inputValue(), 'Private notes');
     assert.equal(await page.locator('[name=terms]').inputValue(), 'Original terms');
     await assertUnsaved(page, saved, javaScriptEnabled);
-    await button(page, 'Save draft').click();
+    await saveDraft(page);
     await page.goto(origin + create);
     assert.equal(await page.locator('[name=signtext]').inputValue(), expected);
     await assertUnpublished();
@@ -612,7 +622,7 @@ for (const javaScriptEnabled of [false, true]) {
     await assertUnpublished();
     const edited = expected + ' S38700463x496';
     await passage.fill(edited);
-    await button(page, 'Save draft').click();
+    await saveDraft(page);
     await page.goto(origin + create);
     assert.equal(await passage.inputValue(), edited);
     await assertUnpublished();
@@ -653,7 +663,7 @@ for (const javaScriptEnabled of [false, true]) {
     const page = await browserPage(t, javaScriptEnabled);
     await page.goto(origin + create);
     await page.locator('[name=signtext]').fill(signs[phrase]);
-    await button(page, 'Save draft').click();
+    await saveDraft(page);
     const saved = await drafts();
     assert.equal(saved.length, 1);
     await page.goto(origin + collection + '/tools/signtext');
@@ -699,7 +709,7 @@ for (const javaScriptEnabled of [false, true]) {
     assert.deepEqual((await owner.query("SELECT revision, payload->>'signtext' AS passage FROM drafts")).rows,
       [{ revision: 1, passage: signs[phrase] }]);
     await appendVariant();
-    await button(page, 'Save draft').click();
+    await saveDraft(page);
     await page.reload();
     assert.equal(await passage.inputValue(), expected);
     await assertUnpublished();

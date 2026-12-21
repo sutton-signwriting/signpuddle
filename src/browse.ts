@@ -2,7 +2,7 @@ import { accountForms, changeSaved } from './saved.js';
 import { changeVisit, readVisit } from './visit.js';
 import { legacyLocale } from './bookmarks.js';
 import { attachments, mediaNotice } from './media.js';
-import { columnControls, columnOptions, fitsImage, styleOptions } from './display.js';
+import { columnControls, columnOptions, fitsImage, passageHeight, styleOptions } from './display.js';
 import { AdminError } from './administration.js';
 import { searchSnapshot } from './search-db.js';
 import { translation, TranslationCorrection } from './translation.js';
@@ -229,7 +229,7 @@ export function browse(db: Pool, sessions?: SessionStore, challenge?: Challenge,
         return path + (selected ? layout === 'reader' ? '#preview' : '#' + anchor + '-' + selected : '#results');
       }
       return {
-        preview, layout: browse.layout, selection: browse.selection,
+        preview, layout: browse.layout, selection: browse.selection, passageHeight,
         layouts: layouts.map(name => ({ name, href: resultLink(name, browse.selection ?? preview?.id) })),
         select: (id: string) => resultLink(browse.layout, id),
         openEntry: (id: string, hit?: string) => splitPath(context.links.entry(cid!, id), results?.path() ?? destination, hit)

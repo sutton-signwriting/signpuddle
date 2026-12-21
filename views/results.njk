@@ -6,7 +6,11 @@
 {%- endmacro %}
 {% macro picture(row) %}
   {% for field in ['sign', 'signtext'] %}
-    {% if row[field] %}<img class="{{ field }}" loading="lazy" src="{{ entryUrl(row.id) }}/{{ field }}.svg" alt="{{ t[field] }} · {{ row[field] }}">{% endif %}
+    {% if row[field] %}
+    <img class="{{ field }}" loading="lazy" src="{{ entryUrl(row.id) }}/{{ field }}.svg"
+      {% if layout == 'columns' and field == 'signtext' %}height="{{ passageHeight }}"{% endif %}
+      alt="{{ t[field] }} · {{ row[field] }}">
+    {% endif %}
   {% endfor %}
 {% endmacro %}
 {% if activeSaved %}<p id="{{ 'account-removed' if signedIn else 'visit-removed' }}" tabindex="-1" role="status">{{ t.accountRemoved if signedIn else t.visitRemoved }}</p>{% endif %}

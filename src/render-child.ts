@@ -1,11 +1,11 @@
 import { columnPages, dimensions } from './columns.js';
-import { imageSize, type Style } from './display.js';
+import { imageSize, passageHeight, type Style } from './display.js';
 import font from '@sutton-signwriting/font-db';
 import { Resvg } from '@resvg/resvg-js';
 import { text } from 'node:stream/consumers';
 
 async function passageSvg(value: string) {
-  const height = 600;
+  const height = passageHeight;
   const columns = await font.fsw.columnsSvg(value, { dynamic: true, height });
   let width = 0;
   const body = columns.map(column => {

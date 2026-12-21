@@ -238,6 +238,34 @@ test('withdrawal hides saved Entries from lists, search, previews and stale form
   }
 });
 
+test('Columns keeps the Saved link in place as a passage loads after bookmarking', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({
+    ignoreHTTPSErrors: true, javaScriptEnabled: false, viewport: { width: 1440, height: 900 },
+  });
+  page.setDefaultTimeout(4000);
+  await page.setExtraHTTPHeaders({ 'x-forwarded-for': '192.0.2.20' });
+  const root = origin + collection.replace('/en/', '/ar/');
+  const path = root + '/search?q=Flo&mode=prefix&spoken=pt&sort=desc&layout=columns';
+  await page.goto(path);
+  const passage = Promise.withResolvers();
+  await page.route('**/signtext.svg', async route => {
+    await passage.promise;
+    await route.continue();
+  });
+  await page.getByRole('button', { name: 'حفظ لهذه الزيارة' }).press('Enter');
+  await page.getByRole('button', { name: 'إزالة من هذه الزيارة' }).and(page.locator(':focus')).waitFor();
+  const savedLink = page.getByRole('link', { name: 'المحفوظة', exact: true });
+  await page.evaluate(() => document.fonts.ready);
+  await savedLink.scrollIntoViewIfNeeded();
+  const { y } = await savedLink.boundingBox();
+  passage.resolve();
+  await page.locator('img.signtext').evaluate(image => image.decode());
+  await page.waitForURL(path + '#bookmark-' + id);
+  assert.equal((await savedLink.boundingBox()).y, y);
+});
+
 test('keyboard and touch keep Saved private through localized search, Split, Back and removal', async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());

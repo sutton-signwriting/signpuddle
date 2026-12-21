@@ -1,5 +1,7 @@
 import { fsw } from '@sutton-signwriting/core/core.js';
 
+export const passageHeight = 600;
+
 export type Style = {
   scale: number;
   padding: number;
