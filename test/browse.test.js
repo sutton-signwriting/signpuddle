@@ -901,19 +901,6 @@ test('page two keeps its selection through Cards, Reader, Columns, Split and Bac
         assert.match(page.url(), /spoken=pt&selected=.*page=2/);
         await assertPageFits(page);
       }
-      if (javaScriptEnabled && width === 1440) {
-        await page.goto(origin + '/en/collections/' + book.id + '?layout=reader');
-        const list = page.locator('.cards');
-        const last = rows.last().locator('a.open');
-        await last.focus();
-        const offset = await list.evaluate(el => el.scrollTop);
-        assert.ok(offset > 0);
-        await last.press('Enter');
-        await page.waitForURL(/entries\//);
-        await page.goBack();
-        await page.waitForFunction(() => document.activeElement.matches('li:last-child a.open'));
-        assert.equal(await list.evaluate(el => el.scrollTop), offset);
-      }
       await page.goto(origin + '/ar/collections/' + book.id + '?layout=reader&selected=' + entry.split('/').pop());
       assert.equal(await page.locator(':focus').evaluate(el => el.tagName), 'H1');
       await page.close();
@@ -926,6 +913,40 @@ async function publicDictionary(name) {
     VALUES ($1,'dictionary','📘','ASL','US',1,true) RETURNING id`, [name]);
   return book;
 }
+
+test('Reader keeps the exact list position when a passage loads above the focused Entry after Back', async t => {
+  const book = await publicDictionary('Reading');
+  // Delay a passage above the visible rows so its height affects the restored position.
+  await owner.query(`INSERT INTO entries(collection_id, sign, signtext, updated_at)
+    SELECT $1, CASE WHEN n <> 4 THEN $2 END, CASE WHEN n = 4 THEN $2 END, now() + n * interval '1 day'
+    FROM generate_series(1, 6) n`, [book.id, 'M520x520S10000490x490']);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(4000);
+  const passage = Promise.withResolvers();
+  await page.route('**/signtext.svg', async route => {
+    await passage.promise;
+    await route.continue();
+  });
+  await page.goto(origin + '/en/collections/' + book.id + '?layout=reader');
+  const list = page.locator('.cards');
+  const last = list.locator('li').last().locator('a.open');
+  await last.focus();
+  const offset = await list.evaluate(el => el.scrollTop);
+  assert.ok(offset > 0);
+  await last.press('Enter');
+  await page.waitForURL(/entries\//);
+  await page.goBack();
+  await last.and(page.locator(':focus')).waitFor();
+  assert.equal(await list.evaluate(el => el.scrollTop), offset);
+
+  const { y } = await last.boundingBox();
+  passage.resolve();
+  await list.locator('img.signtext').evaluate(image => image.decode());
+  assert.equal(await list.evaluate(el => el.scrollTop), offset);
+  assert.equal((await last.boundingBox()).y, y);
+});
 
 test('topic choices, counts, previews and pages cover only readable Entries of this Collection', async () => {
   const book = await publicDictionary('Birds');

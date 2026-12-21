@@ -286,8 +286,8 @@ nav:is(.layouts, .lists) { gap: .25rem; margin-top: 1rem; padding: .25rem; borde
 .results li > div a { padding-inline: .5rem; }
 .reader { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 1rem; margin-block: 1rem; }
 .reader .cards { grid-template-columns: minmax(0, 1fr); margin: 0; padding: .5rem; max-height: 75vh; overflow: auto; }
-.reader .picture { min-height: 4rem; }
-.reader .picture img { max-height: 5rem; }
+.reader .picture { --thumbnail-height: 5rem; min-height: var(--thumbnail-height); }
+.reader .picture img { max-height: var(--thumbnail-height); }
 .reader aside { padding: 1rem; border: 1px solid #dcd9ee; border-radius: 1rem; text-align: center; }
 .reader h3 { margin-block: .5rem; }
 .reader .surface { max-height: 50vh; margin-block: .75rem; }
