@@ -1066,3 +1066,39 @@ test('readers filter, sort and clear a topic across layouts and languages with o
     }
   }
 });
+
+test('Orbit favicons are served at the site root with static asset caching', async () => {
+  const svg = await fetch(origin + '/favicon.svg');
+  assert.equal(svg.status, 200);
+  assert.match(svg.headers.get('content-type'), /^image\/svg\+xml(?:;|$)/);
+  assert.equal(svg.headers.get('cache-control'), 'public, max-age=0');
+  const artwork = await svg.text();
+  assert.match(artwork, /^<svg xmlns="http:\/\/www.w3.org\/2000\/svg"/);
+  assert.match(artwork, /<rect .*fill="#513ccc"/);
+  assert.equal(artwork.match(/<g fill="#ffffff"/g)?.length, 2);
+
+  const ico = await fetch(origin + '/favicon.ico');
+  assert.equal(ico.status, 200);
+  assert.equal(ico.headers.get('content-type'), 'image/x-icon');
+  assert.equal(ico.headers.get('cache-control'), 'public, max-age=0');
+  const bytes = Buffer.from(await ico.arrayBuffer());
+  assert.deepEqual([...bytes.subarray(0, 6)], [0, 0, 1, 0, 2, 0]);
+  for (const [offset, size] of [[6, 32], [22, 16]]) {
+    assert.equal(bytes[offset], size);
+    assert.equal(bytes[offset + 1], size);
+    const start = bytes.readUInt32LE(offset + 12);
+    assert.equal(bytes.toString('hex', start, start + 8), '89504e470d0a1a0a');
+    assert.equal(bytes.readUInt32BE(start + 16), size);
+    assert.equal(bytes.readUInt32BE(start + 20), size);
+  }
+});
+
+test('localized pages advertise both Orbit favicons in the head', async () => {
+  for (const path of ['/en/', '/ar/']) {
+    const page = await fetch(origin + path);
+    assert.equal(page.status, 200);
+    const head = (await page.text()).split('</head>')[0];
+    assert.ok(head.includes('<link rel="icon" type="image/svg+xml" href="/favicon.svg">'));
+    assert.ok(head.includes('<link rel="icon" href="/favicon.ico" sizes="32x32">'));
+  }
+});

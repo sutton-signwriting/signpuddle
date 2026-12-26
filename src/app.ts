@@ -34,6 +34,8 @@ export function createApp(db: Pool, env: NodeJS.ProcessEnv, additional: Withdraw
     response.status(200).json({ status: 'ok' });
   });
 
+  app.get('/favicon.svg', (_req, res) => res.sendFile('favicon.svg', { root: 'public' }));
+  app.get('/favicon.ico', (_req, res) => res.type('image/x-icon').sendFile('favicon.ico', { root: 'public' }));
   app.use('/assets', express.static('public', {
     setHeaders(res, path) {
       if (path.endsWith('/' + bookmarkFont)) res.setHeader('Access-Control-Allow-Origin', '*');
