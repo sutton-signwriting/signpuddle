@@ -7,6 +7,7 @@ import { Client, Pool } from 'pg';
 import { destination } from '../dist/browse-paths.js';
 import { createApp } from '../dist/app.js';
 import { httpsFixture } from '../support/login.js';
+import { clickAndNavigate, enterAndNavigate, tapAndNavigate } from '../support/navigation.js';
 import { grantVisits, startDatabase } from '../support/service.js';
 
 const cid = '00000000-0000-4000-8000-000000000001';
@@ -168,13 +169,13 @@ test('Collection and Entry tools print in Chromium with and without JavaScript',
     const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true });
     page.setDefaultTimeout(3000);
     assert.equal((await page.goto(root)).status(), 200);
-    await page.getByRole('link', { name: 'Customize' }).click();
+    await clickAndNavigate(page.getByRole('link', { name: 'Customize' }));
     await page.locator('textarea').fill(sign);
     await page.locator('[name=scale]').fill('2');
-    await page.locator('button[value=print]').click();
+    await clickAndNavigate(page.locator('button[value=print]'));
     assert.equal(await page.locator('.print-page').evaluate(img => img.naturalWidth), 60);
     await page.goto(root + '/entries/' + eid);
-    await page.getByRole('link', { name: 'ColumnMaker' }).click();
+    await clickAndNavigate(page.getByRole('link', { name: 'ColumnMaker' }));
     const columns = root + '/tools/columnmaker?entry=' + eid;
     assert.equal(page.url(), columns);
     assert.equal(await page.locator('textarea').evaluate(el => el.readOnly), true);
@@ -182,10 +183,10 @@ test('Collection and Entry tools print in Chromium with and without JavaScript',
     assert.equal(await page.locator('textarea').inputValue(), 'L520x520S10000490x490 R520x520S10011490x490 S38700463x496');
     await page.locator('[name=height]').fill('64');
     await page.locator('[name=width]').fill('400');
-    await page.getByRole('button', { name: 'Preview' }).click();
+    await clickAndNavigate(page.getByRole('button', { name: 'Preview' }));
     await page.getByRole('img').nth(1).waitFor();
     assert.equal(await pdfPageCount(page), 2);
-    await page.locator('button[value=print]').click();
+    await clickAndNavigate(page.locator('button[value=print]'));
     assert.equal(page.url(), columns);
     assert.equal(await page.locator('.print-page').count(), 2);
     assert.equal(await pdfPageCount(page), 2);
@@ -235,12 +236,12 @@ test('Customize keeps safe settings and the requested action through corrections
   await live.goto(root + '/tools/customize');
   await live.locator('textarea').fill(sign);
   await live.locator('[name=scale]').fill('1e0');
-  await live.getByRole('button', { name: 'Preview' }).click();
+  await clickAndNavigate(live.getByRole('button', { name: 'Preview' }));
   assert.equal(await live.locator('[name=scale]').inputValue(), '1');
   assert.equal(await live.getByRole('img').count(), 1);
   await live.goto(root + '/tools/columnmaker');
   await live.locator('textarea').fill('invalid');
-  await live.locator('button[value=print]').click();
+  await clickAndNavigate(live.locator('button[value=print]'));
   assert.equal(await live.locator('form button').first().getAttribute('value'), 'print');
   for (const [scale, width] of [['0.25', 40], ['.5', 79], ['4', 632]]) {
     const valid = await submit('customize', { ...params, scale });
@@ -279,7 +280,7 @@ test('Localized Customize works by touch and keyboard with a preview-only checke
         await page.getByLabel(fill).fill('#11ab22');
         await page.getByLabel(match).tap();
         await page.getByLabel(transparent).press('Space');
-        await button.press('Enter');
+        await enterAndNavigate(button);
         await page.getByRole('figure', { name: preview }).waitFor();
         assert.ok(await page.getByRole('figure').evaluate(el => document.activeElement === el));
         assert.match(await checker(), /gradient/);
@@ -294,13 +295,13 @@ test('Localized Customize works by touch and keyboard with a preview-only checke
         assert.equal(page.url(), path);
         await page.locator('textarea').fill('M749x749S10000250x250');
         await page.locator('[name=scale]').fill('4');
-        await button.tap();
+        await tapAndNavigate(button);
         const alert = page.getByRole('alert');
         assert.ok((await alert.innerText()).includes(feedback));
         assert.ok(await alert.evaluate(el => document.activeElement === el));
         assert.equal(await page.locator('[name=scale]').inputValue(), '4');
         await page.locator('[name=scale]').fill('1');
-        await page.locator('button[value=print]').tap();
+        await tapAndNavigate(page.locator('button[value=print]'));
         assert.equal(await checker(), 'none');
         assert.equal(await page.getByRole('img').evaluate(img => img.naturalWidth), 499);
       }
@@ -365,7 +366,7 @@ test('ColumnMaker focuses localized corrections and numbered pages across screen
         await page.goto(path);
         await page.locator('textarea').fill('S38700463x496');
         await input.fill('64');
-        await button.tap();
+        await tapAndNavigate(button);
         assert.ok((await alert.innerText()).includes(warning));
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         await page.goBack();
@@ -376,13 +377,13 @@ test('ColumnMaker focuses localized corrections and numbered pages across screen
         await input.fill('641');
         await page.locator('[name=height]').fill('64');
         await page.locator('[name=spacing]').fill('64');
-        await button.tap();
+        await tapAndNavigate(button);
         assert.ok((await alert.innerText()).includes(feedback));
         assert.ok(await alert.evaluate(el => document.activeElement === el));
         assert.equal(await input.inputValue(), '641');
         assert.equal(await page.locator('textarea').inputValue(), value);
         await input.fill('640');
-        await button.press('Enter');
+        await enterAndNavigate(button);
         await figure.waitFor();
         assert.ok(await figure.evaluate(el => document.activeElement === el));
         assert.ok((await figure.innerText()).includes(sheet + ' 3 / 3'));
@@ -393,10 +394,10 @@ test('ColumnMaker focuses localized corrections and numbered pages across screen
         assert.ok(await button.isHidden());
         assert.equal(await figure.innerText(), '');
         await page.emulateMedia({ media: 'screen' });
-        await page.locator('button[value=print]').tap();
+        await tapAndNavigate(page.locator('button[value=print]'));
         await figure.waitFor({ state: 'detached' });
         assert.equal(await page.getByRole('img').count(), 3);
-        await button.press('Enter');
+        await enterAndNavigate(button);
         assert.equal(await page.locator('textarea').inputValue(), value);
         assert.equal(await input.inputValue(), '640');
         assert.equal(await page.getByRole('img').count(), 3);

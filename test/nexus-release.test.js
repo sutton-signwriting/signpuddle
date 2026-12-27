@@ -4,6 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { test } from 'node:test';
+import { clickAndNavigate } from '../support/navigation.js';
 import { release, releaseRoles } from '../support/release.js';
 import { chromium } from 'playwright';
 import express from 'express';
@@ -126,7 +127,7 @@ test('Chromium rehearsal survives restart and key overlap, exchanges Entries and
   const run = importWorker(worker, env);
   const publish = exportWorker(worker, root);
   await page.goto(origin + '/en/collections/' + cid);
-  await page.getByRole('button', { name: 'Save for this visit' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Save for this visit' }));
   await page.getByRole('button', { name: 'Remove from this visit' }).waitFor();
   await browserSmoke(page, origin, cid, async phase => {
     if (phase === 'restart') {

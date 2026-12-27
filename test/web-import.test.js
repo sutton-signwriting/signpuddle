@@ -9,6 +9,7 @@ import { chromium } from 'playwright';
 import { Client, Pool } from 'pg';
 import { createApp } from '../dist/app.js';
 import { grantWebAccess, httpsFixture, login } from '../support/login.js';
+import { clickAndNavigate, enterAndNavigate, navigate, tapAndNavigate } from '../support/navigation.js';
 import { startDatabase } from '../support/service.js';
 
 const cid = '00000000-0000-4000-8000-000000000001';
@@ -1061,16 +1062,16 @@ for (const javaScriptEnabled of [false, true]) {
         const alert = screen.getByRole('alert');
         if (width === 768) {
           await selectFile(Buffer.from(bytes.toString().replace(id, 'private-id')));
-          await button.press('Enter');
+          await enterAndNavigate(button);
           await link.waitFor();
           await work();
-          await link.press('Enter');
+          await enterAndNavigate(link);
           assert.ok((await alert.innerText()).includes(labels.row));
           assert.doesNotMatch(await screen.getByRole('main').innerText(), /private-id|Orquídea/);
         } else {
           await selectFile(Buffer.alloc(0));
-          if (width === 390) await button.tap();
-          else await button.press('Enter');
+          if (width === 390) await tapAndNavigate(button);
+          else await enterAndNavigate(button);
         }
         assert.ok((await alert.innerText()).includes(labels.invalid));
         assert.ok(await focused(alert));
@@ -1079,13 +1080,13 @@ for (const javaScriptEnabled of [false, true]) {
         await file.focus();
         await screen.keyboard.press('Tab');
         assert.ok(await focused(button));
-        await screen.keyboard.press('Enter');
+        await navigate(screen, () => screen.keyboard.press('Enter'));
         const receipt = screen.getByRole('status');
         assert.ok((await receipt.innerText()).includes(labels.received));
         assert.ok(await fits());
         assert.ok(await focused(link));
         await work();
-        await link.press('Enter');
+        await enterAndNavigate(link);
         const heading = screen.getByRole('heading', { name: labels.review });
         assert.ok(await focused(heading));
         const sample = await screen.getByRole('main').innerText();
@@ -1094,7 +1095,7 @@ for (const javaScriptEnabled of [false, true]) {
         const job = screen.url();
         const language = locale === 'ar' ? 'English' : 'العربية';
         await screen.locator('header summary').click();
-        await screen.getByRole('link', { name: language, exact: true }).click();
+        await clickAndNavigate(screen.getByRole('link', { name: language, exact: true }));
         assert.ok(screen.url().endsWith(job.slice(job.indexOf('/collections/'))));
         assert.equal(await screen.getByText('Orquídea', { exact: true }).count(), 1);
         await screen.goBack();
@@ -1151,9 +1152,9 @@ for (const javaScriptEnabled of [false, true]) {
         assert.ok(await focused(approveButton));
         if (width === 1440) {
           await owner.query('UPDATE collections SET policy_revision=policy_revision+1 WHERE id=$1', [cid]);
-          await approveButton.press('Enter');
+          await enterAndNavigate(approveButton);
           assert.ok(await focused(main.getByRole('heading', { level: 1 })));
-          await status.press('Enter');
+          await enterAndNavigate(status);
           assert.ok((await heading.innerText()).includes(labels.stale));
           assert.ok(await focused(heading));
           assert.equal(await approveButton.count(), 0);
@@ -1168,13 +1169,13 @@ for (const javaScriptEnabled of [false, true]) {
         if (width === 390) {
           await owner.query('UPDATE partner_sessions SET recent_auth_time=NULL');
           const callback = screen.waitForResponse(response => response.url().startsWith(origin + '/auth/callback'));
-          await approveButton.press('Enter');
+          await enterAndNavigate(approveButton);
           assert.equal((await callback).status(), 303);
           assert.equal(screen.url(), url);
           assert.equal(await heading.innerText(), uploadLabels[locale].review);
           assert.ok(await focused(heading));
         }
-        await approveButton.press('Enter');
+        await enterAndNavigate(approveButton);
         await main.getByRole('heading', { name: labels.queued, exact: true }).waitFor();
         assert.ok(await focused(heading));
         if (width === 390) {
@@ -1183,22 +1184,22 @@ for (const javaScriptEnabled of [false, true]) {
           await owner.query("UPDATE jobs SET attempts=3 WHERE status='queued'");
         }
         await work();
-        await status.press('Enter');
+        await enterAndNavigate(status);
         await approveButton.or(main.getByRole('button', { name: labels.retry })).waitFor();
         assert.ok(await focused(heading));
         assert.ok(await fits());
         if (width === 390) {
           assert.ok((await heading.innerText()).includes(labels.paused));
-          await approveButton.tap();
+          await tapAndNavigate(approveButton);
         } else {
           const retry = main.getByRole('button', { name: labels.retry });
           await screen.keyboard.press('Tab');
           assert.ok(await focused(retry));
-          await retry.press('Enter');
+          await enterAndNavigate(retry);
         }
         await main.getByRole('heading', { name: labels.queued, exact: true }).waitFor();
         await work();
-        await status.press('Enter');
+        await enterAndNavigate(status);
         assert.equal(screen.url(), url);
         await main.getByRole('heading', { name: labels.complete, exact: true }).waitFor();
         assert.ok(await focused(heading));
@@ -1206,7 +1207,7 @@ for (const javaScriptEnabled of [false, true]) {
         assert.ok(receipt.includes(labels.applied) && receipt.includes(job.split('/').at(-1)));
         assert.ok(await fits());
         assert.equal(await main.getByRole('button').count(), 0);
-        await main.getByRole('link', { name: /Jardim/ }).click();
+        await clickAndNavigate(main.getByRole('link', { name: /Jardim/ }));
         await screen.goBack();
         assert.equal(screen.url(), url);
         assert.equal(await main.getByRole('status').innerText(), receipt);

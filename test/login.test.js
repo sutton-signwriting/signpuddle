@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { before, test } from 'node:test';
 import express from 'express';
 import { Client, Pool } from 'pg';
+import { clickAndNavigate } from '../support/navigation.js';
 import { startDatabase } from '../support/service.js';
 import { checkSessionLayout, httpsFixture, login, grantWebAccess } from '../support/login.js';
 import { createApp } from '../dist/app.js';
@@ -79,7 +80,7 @@ test('sign-in preserves a full-length Unicode word search and its page', async t
   const query = new URLSearchParams({ q: '木'.repeat(256), mode: 'contains', spoken: 'pt', topic: '花'.repeat(100), sort: 'desc', page: '2', layout: 'columns' });
   const url = origin + collection + '/search?' + query;
   await page.goto(url);
-  await page.getByRole('link', { name: 'تسجيل الدخول' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'تسجيل الدخول' }));
   assert.equal(page.url(), url);
   assert.equal(await page.locator('input[name=q]:visible').inputValue(), '木'.repeat(256));
 });
@@ -90,8 +91,7 @@ test('a browser without JavaScript returns to its Collection and Login locale ap
   const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false, locale: 'en' });
   page.setDefaultTimeout(3000);
   await page.goto(origin + collection);
-  await page.getByRole('link', { name: 'تسجيل الدخول' }).click();
-  await page.waitForLoadState();
+  await clickAndNavigate(page.getByRole('link', { name: 'تسجيل الدخول' }));
   assert.equal(page.url(), origin + collection);
   assert.equal(await page.locator('html').getAttribute('lang'), 'ar');
   assert.match(await page.locator('article').innerText(), /Jardim/);
@@ -105,20 +105,20 @@ test('a browser without JavaScript returns to its Collection and Login locale ap
   assert.match(session.value, /^[\w-]{43}$/);
   await page.goto(origin + '/');
   assert.equal(page.url(), origin + '/pt-BR/');
-  await page.getByRole('link', { name: 'Minha sessão' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Minha sessão' }));
   assert.equal(page.url(), origin + '/auth/session?locale=pt-BR');
   await page.locator('header summary').click();
-  await page.getByRole('link', { name: 'العربية' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'العربية' }));
   assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
   await page.locator('header summary').click();
-  await page.getByRole('link', { name: 'Português (Brasil)' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Português (Brasil)' }));
   const main = page.getByRole('main');
   assert.doesNotMatch(await main.innerText(), /[a-f0-9-]{36}/);
   assert.ok(await main.getByText('Sua sessão no SignPuddle está ativa.').isVisible());
   assert.ok(await main.getByRole('link', { name: 'Voltar às coleções' }).isVisible());
   await main.getByText('Detalhes técnicos').click();
   assert.match(await main.innerText(), /[a-f0-9-]{36}/);
-  await page.getByRole('button', { name: 'Confirmar início de sessão recente' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Confirmar início de sessão recente' }));
   await page.getByText('Início de sessão confirmado.').waitFor();
   const logout = page.waitForRequest(request => request.url().startsWith(primary.metadata.end_session_endpoint));
   await page.getByRole('button', { name: 'Sair' }).click();
@@ -1053,14 +1053,14 @@ test('OIDC restores symbol options and the page behind a frequency drilldown', a
   page.setDefaultTimeout(3000);
   const url = origin + collection + '/search?type=symbol&q=100&fill=1&rotation=1&part=sequence&page=2';
   await page.goto(url);
-  await page.locator('main a[href*="frequency=base"]').click();
-  await page.locator('tbody a[href*="focus=sequence.S100"]').click();
-  await page.locator('a[href^="/auth/sign-in"]').click();
+  await clickAndNavigate(page.locator('main a[href*="frequency=base"]'));
+  await clickAndNavigate(page.locator('tbody a[href*="focus=sequence.S100"]'));
+  await clickAndNavigate(page.locator('a[href^="/auth/sign-in"]'));
   assert.equal(page.url(), url.replace('&page=2', '&frequency=base&returnPage=2&focus=sequence.S100'));
   for (const [name, value] of Object.entries({ q: '100', fill: '1', rotation: '1', part: 'sequence' })) {
     assert.equal(await page.locator('[name=' + name + ']').inputValue(), value);
   }
-  await page.locator('main a[href$="page=2"]').click();
+  await clickAndNavigate(page.locator('main a[href$="page=2"]'));
   assert.equal(page.url(), url);
 });
 

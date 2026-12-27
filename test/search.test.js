@@ -8,6 +8,7 @@ import { Client, Pool } from 'pg';
 import { chromium } from 'playwright';
 import { createApp } from '../dist/app.js';
 import { httpsFixture } from '../support/login.js';
+import { clickAndNavigate, enterAndNavigate } from '../support/navigation.js';
 import { grantVisits, startDatabase } from '../support/service.js';
 
 const collection = '/en/collections/00000000-0000-4000-8000-000000000001';
@@ -39,14 +40,14 @@ test('a reader can search by exact term without JavaScript and share the localiz
   assert.equal(await page.getByLabel('Word', { exact: true }).count(), 1);
   await page.getByLabel('Word', { exact: true }).fill('  FLOWER ');
   await page.getByLabel('Match').selectOption('exact');
-  await page.getByRole('button', { name: 'Search' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Search' }));
   assert.equal(await page.locator('main li a.open').innerText(), 'Flower');
   await page.locator('header summary').click();
-  await page.locator('[hreflang="pt-BR"]').click();
+  await clickAndNavigate(page.locator('[hreflang="pt-BR"]'));
   await page.reload();
   assert.match(await page.locator('h1').innerText(), /Pesquisar por palavra/);
   assert.equal(await page.getByLabel('Palavra', { exact: true }).inputValue(), '  FLOWER ');
-  await page.locator('main li a.open').click();
+  await clickAndNavigate(page.locator('main li a.open'));
   assert.match(new URL(page.url()).pathname, /entries\/10000000-0000-4000-8000-000000000001$/);
 });
 
@@ -156,19 +157,19 @@ test('symbol controls locate variants in the sequence or passage without JavaScr
   const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
   page.setDefaultTimeout(2500);
   await page.goto(origin + collection);
-  await page.getByRole('link', { name: 'Search by symbol' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Search by symbol' }));
   await page.getByLabel('ISWA base').fill('100');
   await page.getByLabel('Fill').selectOption('1');
   await page.getByLabel('Rotation').selectOption('1');
   await page.getByLabel('Part').selectOption('spatial');
-  await page.getByRole('button', { name: 'Search' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Search' }));
   await page.reload();
   assert.equal(await page.getByLabel('Fill').inputValue(), '1');
   assert.equal(await page.getByLabel('Rotation').inputValue(), '1');
   assert.equal(await page.getByLabel('Part').inputValue(), 'spatial');
   assert.match(await page.locator('main li').innerText(), /Flower.*Passage 2/s);
   await page.getByLabel('Part').selectOption('sequence');
-  await page.getByRole('button', { name: 'Search' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Search' }));
   assert.match(await page.locator('main li').innerText(), /Flower.*Sign 1/s);
   assert.doesNotMatch(await page.locator('main li').innerText(), /Passage/);
 });
@@ -209,28 +210,28 @@ test('sign equality and derived queries keep selected options and position links
   const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
   page.setDefaultTimeout(2500);
   await page.goto(origin + collection);
-  await page.getByRole('link', { name: 'Search by sign', exact: true }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Search by sign', exact: true }));
   const sign = 'AS10011L520x520S10000490x490';
   await page.getByLabel('FSW sign').fill(sign);
   const submit = page.getByRole('button', { name: 'Search' });
-  await submit.click();
+  await clickAndNavigate(submit);
   assert.equal(await page.locator('a[href*="#sign-"]').count(), 1);
   assert.equal(await page.locator('a[href*="#signtext-"]').count(), 0);
   assert.equal(await page.getByLabel('Sequence').isVisible(), false);
   await page.getByLabel('Match').selectOption('structural');
-  await submit.click();
+  await clickAndNavigate(submit);
   assert.equal(await page.locator('a[href*="#signtext-"]').count(), 2);
   await page.getByLabel('Exact variants').check();
-  await submit.click();
+  await clickAndNavigate(submit);
   assert.equal(await page.locator('a[href*="#signtext-"]').count(), 1);
   await page.getByLabel('Sequence').check();
   await page.getByLabel('Locations').check();
-  await submit.click();
+  await clickAndNavigate(submit);
   await page.reload();
   assert.equal(await page.getByLabel('FSW sign').inputValue(), sign);
   for (const label of ['Sequence', 'Locations', 'Exact variants']) assert.ok(await page.getByLabel(label).isChecked());
   assert.equal(await page.locator('a[href*="#signtext-"]').count(), 0);
-  await page.getByRole('link', { name: 'Sign 1' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Sign 1' }));
   assert.equal(await page.locator(':target').innerText(), sign);
 });
 
@@ -307,7 +308,7 @@ test('structural search preserves sequence separators and options across pages',
   const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
   const path = origin + collection + '/search?type=sign&q=' + sign;
   await page.goto(path + '&mode=exact');
-  await page.locator('[rel=next]').click();
+  await clickAndNavigate(page.locator('[rel=next]'));
   assert.equal(page.url(), path + '&mode=exact&page=2');
   assert.equal(await page.getByLabel('Match').inputValue(), 'exact');
   assert.equal(await page.getByRole('link', { name: 'Sign 1' }).count(), 1);
@@ -315,35 +316,35 @@ test('structural search preserves sequence separators and options across pages',
   assert.equal(response.status(), 200);
   assert.equal(await page.locator('h2').innerText(), 'Entries (13)');
   assert.equal(await page.locator('main li').count(), 12);
-  await page.locator('[rel=next]').click();
+  await clickAndNavigate(page.locator('[rel=next]'));
   assert.equal(await page.locator('main li').count(), 1);
   assert.equal(await page.getByLabel('Match').inputValue(), 'structural');
   assert.ok(await page.getByLabel('Sequence').isChecked());
   assert.ok(await page.getByLabel('Locations').isChecked());
   const original = page.url();
   assert.equal(original, origin + collection + '/search?type=sign&q=' + sign + '&mode=structural&sequence=1&locations=1&page=2');
-  await page.getByRole('link', { name: 'Symbol frequency' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Symbol frequency' }));
   const counts = () => page.locator('tbody tr').allInnerTexts();
   assert.deepEqual(await counts(), ['Spatial\tS100\t13\t13', 'Sequence\tS100\t13\t13']);
   const report = page.url();
-  await page.locator('tbody tr').first().getByRole('link').click();
-  await page.locator('[rel=next]').click();
+  await clickAndNavigate(page.locator('tbody tr').first().getByRole('link'));
+  await clickAndNavigate(page.locator('[rel=next]'));
   assert.equal(await page.locator('main li').count(), 1);
   await page.locator('header summary').click();
-  await page.locator('[hreflang="pt-BR"]').click();
+  await clickAndNavigate(page.locator('[hreflang="pt-BR"]'));
   assert.equal(page.url(), original.replace('/en/', '/pt-BR/') + '&frequency=base&returnPage=2&focus=spatial.S100');
   assert.equal(await page.locator('[name=q]').inputValue(), sign);
   assert.equal(await page.locator('[name=mode]').inputValue(), 'structural');
   assert.ok(await page.locator('[name=sequence]').isChecked());
   await page.locator('header summary').click();
-  await page.locator('[hreflang="en"]').click();
+  await clickAndNavigate(page.locator('[hreflang="en"]'));
   const last = rows.map(row => row.id).sort().at(-1);
-  await page.getByRole('link', { name: 'Sign 1' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Sign 1' }));
   assert.equal(await page.locator(':target').innerText(), sign);
-  await page.getByRole('link', { name: 'Back to results' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Back to results' }));
   assert.equal(await page.locator(':target').innerText(), 'Sign 1');
   for (const name of ['Reader', 'Columns', 'Cards']) {
-    await page.getByRole('link', { name, exact: true }).click();
+    await clickAndNavigate(page.getByRole('link', { name, exact: true }));
     const options = new URL(page.url()).searchParams;
     assert.equal(options.get('selected'), last);
     assert.equal(options.get('hit'), 'sign-1');
@@ -352,7 +353,7 @@ test('structural search preserves sequence separators and options across pages',
     assert.equal(options.get('focus'), 'spatial.S100');
     assert.equal(options.get('q'), sign);
   }
-  await page.getByRole('link', { name: 'Back to search results' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Back to search results' }));
   assert.equal(page.url(), original);
   await owner.query("UPDATE entries SET sign='M550x550S10011490x490' WHERE id=$1", [rows[0].id]);
   await owner.query('UPDATE entries SET deleted_at=now() WHERE id=$1', [rows[1].id]);
@@ -386,7 +387,7 @@ async function frequencyBrowser(t) {
 async function openFrequency(t) {
   const page = await frequencyBrowser(t);
   await page.goto(origin + collection + '/search?q=Flo&mode=prefix');
-  await page.getByRole('link', { name: 'Symbol frequency' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Symbol frequency' }));
   return page;
 }
 
@@ -394,19 +395,19 @@ test('frequency counts all occurrences once per matching Entry across spellings 
   const page = await openFrequency(t);
   const counts = () => page.locator('tbody tr').allInnerTexts();
   assert.deepEqual(await counts(), ['Spatial\tS100\t3\t1', 'Sequence\tS100\t1\t1', 'Spatial\tS387\t1\t1']);
-  await page.getByRole('link', { name: 'Complete symbol' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Complete symbol' }));
   assert.deepEqual(await counts(), ['Spatial\tS10000\t2\t1', 'Spatial\tS10011\t1\t1',
     'Sequence\tS10011\t1\t1', 'Spatial\tS38700\t1\t1']);
 });
 
 test('drill from group to rotation and remove constraints without JavaScript', async t => {
   const page = await openFrequency(t);
-  const follow = name => page.getByRole('link', { name, exact: true }).click();
+  const follow = name => clickAndNavigate(page.getByRole('link', { name, exact: true }));
   await follow('ISWA group');
   const choose = async (code, occurrences) => {
     const row = page.locator('tbody tr').filter({ hasText: 'Spatial' }).filter({ hasText: code });
     assert.equal(await row.innerText(), 'Spatial\t' + code + '\t' + occurrences + '\t1');
-    await row.getByRole('link').click();
+    await clickAndNavigate(row.getByRole('link'));
   };
   await choose('G100', 3);
   assert.equal(await page.getByRole('link', { name: 'Complete symbol' }).count(), 0);
@@ -447,14 +448,14 @@ test('complete symbol pages preserve symbol options and narrow by part', async t
   const page = await frequencyBrowser(t);
   const original = origin + collection + '/search?type=symbol&q=100&fill=1&rotation=1&part=sequence';
   await page.goto(original);
-  await page.getByRole('link', { name: 'Symbol frequency' }).click();
-  await page.getByRole('link', { name: 'Complete symbol' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Symbol frequency' }));
+  await clickAndNavigate(page.getByRole('link', { name: 'Complete symbol' }));
   assert.equal(await page.locator('tbody tr').first().innerText(), 'Spatial\tS10000\t3\t2');
-  await page.locator('[rel=next]').click();
-  await page.getByRole('link', { name: 'Spatial Complete symbol S10011' }).click();
+  await clickAndNavigate(page.locator('[rel=next]'));
+  await clickAndNavigate(page.getByRole('link', { name: 'Spatial Complete symbol S10011' }));
   assert.equal(await page.locator('main li').count(), 1);
   assert.match(await page.locator('main li').innerText(), /Flower/);
-  await page.getByRole('link', { name: 'Back to search results' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Back to search results' }));
   assert.equal(page.url(), original);
 });
 
@@ -500,24 +501,24 @@ test('word search filters distinct Entries by topic and sorts by preferred term 
   await page.goto(origin + collection + '?topic=Garden&sort=asc&spoken=pt');
   await page.getByLabel('Word', { exact: true }).fill('red rose');
   await page.getByLabel('Match').selectOption('prefix');
-  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Search', exact: true }));
   assert.equal(await page.locator('h2').innerText(), 'Entries (14)');
   const hits = page.locator('li a.open');
   assert.equal(await hits.count(), 12);
   assert.equal(await hits.first().innerText(), 'Rosa B · Red rose N');
-  await page.locator('[rel=next]').click();
+  await clickAndNavigate(page.locator('[rel=next]'));
   assert.deepEqual(await hits.allInnerTexts(), ['Rosa N · Red rose B', 'Rosa O · Red rose A']);
   await page.locator('.result-filters summary').click();
   await page.getByLabel('Term language').selectOption('en');
-  await page.getByRole('button', { name: 'Show terms' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Show terms' }));
   assert.equal(await hits.first().innerText(), 'Red rose A');
 
   await page.goto(page.url() + '&page=3');
-  await page.getByRole('link', { name: 'First page' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'First page' }));
   assert.equal(await hits.first().innerText(), 'Red rose A');
   assert.equal(await page.locator('h2').innerText(), 'Entries (14)');
   await page.locator('.result-filters summary').click();
-  await page.getByRole('link', { name: 'Clear topic' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Clear topic' }));
   assert.equal(await page.locator('h2').innerText(), 'Entries (15)');
   assert.deepEqual(Object.fromEntries(new URL(page.url()).searchParams),
     { q: 'red rose', mode: 'prefix', spoken: 'en', sort: 'asc' });
@@ -527,10 +528,10 @@ test('word search filters distinct Entries by topic and sorts by preferred term 
 
   // Preserve the implicit English order even when Portuguese would reverse it.
   await page.goto(origin + collection + '/search?q=red+rose&mode=prefix&topic=Garden&sort=asc&page=2');
-  await hits.first().click();
+  await clickAndNavigate(hits.first());
   await page.locator('header summary').click();
-  await page.locator('[hreflang="pt-BR"]').click();
-  await page.locator('[rel=up]').click();
+  await clickAndNavigate(page.locator('[hreflang="pt-BR"]'));
+  await clickAndNavigate(page.locator('[rel=up]'));
   assert.equal(await page.locator('li:has([aria-current]) a.open').innerText(), 'Red rose M');
   assert.equal(new URL(page.url()).searchParams.get('page'), '2');
 });
@@ -566,12 +567,12 @@ test('localized prefix searches return to page two through Split and browser Bac
     const word = page.getByRole('textbox');
     await word.fill('Tea');
     await page.getByLabel('Match').selectOption('prefix');
-    await word.press('Enter');
-    await page.locator('[rel=next]').click();
+    await enterAndNavigate(word);
+    await clickAndNavigate(page.locator('[rel=next]'));
     const hits = page.locator('li a.open');
     for (const [index, locale, layout] of [[1, 'pt-BR', 'reader'], [2, 'ar', 'columns'], [0, 'en', 'cards']]) {
       await page.locator('header summary').click();
-      await page.locator('[hreflang="' + locale + '"]').click();
+      await clickAndNavigate(page.locator('[hreflang="' + locale + '"]'));
       await page.locator('.layouts a').nth(index).press('Enter');
       await page.waitForURL(url => (url.searchParams.get('layout') ?? 'cards') === layout);
       const check = async () => {
@@ -585,15 +586,18 @@ test('localized prefix searches return to page two through Split and browser Bac
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       };
       await check();
-      if (index === 1) await page.locator("li a[href$='#preview']").first().click();
+      if (index === 1) {
+        await page.locator("li a[href$='#preview']").first().click();
+        await page.waitForURL(/#preview$/);
+      }
       const open = index === 1 ? page.locator('#preview .primary') : hits.first();
       await open.focus();
       await open.press('Enter');
       await page.waitForURL(/entries\//);
       await page.goBack();
       await check();
-      await open.click();
-      await page.locator('[rel=up]').click();
+      await clickAndNavigate(open);
+      await clickAndNavigate(page.locator('[rel=up]'));
       await check();
       assert.equal(new URL(page.url()).hash, '#' + await page.locator('li:has([aria-current])').getAttribute('id'));
     }
@@ -605,13 +609,14 @@ test('localized prefix searches return to page two through Split and browser Bac
       assert.equal(await word.inputValue(), 'Tea');
       assert.ok(await word.evaluate(el => el === document.activeElement));
       await word.fill('absent');
-      await word.press('Enter');
+      await enterAndNavigate(word);
       const feedback = page.getByRole('status');
       assert.ok(await feedback.isVisible());
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await feedback.getByRole('link').first().click();
+      await page.waitForURL(/#word$/);
       assert.ok(await word.evaluate(el => el === document.activeElement));
-      await feedback.getByRole('link').last().click();
+      await clickAndNavigate(feedback.getByRole('link').last());
       assert.equal(page.url(), path);
     }
   }
@@ -637,7 +642,7 @@ test('inline Sign, Symbol and Query return to the late passage hit in localized 
       { type: 'sign', q: target, mode: 'structural', sequence: '1', locations: '1', variants: '1' },
     ]) {
       const { type } = criteria;
-      await page.locator('nav a[href*="type=' + type + '"]').first().click();
+      await clickAndNavigate(page.locator('nav a[href*="type=' + type + '"]').first());
       const input = page.getByRole('textbox');
       assert.match(await input.evaluate(el => el.ariaDescribedByElements[0].innerText),
         type === 'sign' ? /M520x520S10000490x490/ : /15a/);
@@ -648,15 +653,15 @@ test('inline Sign, Symbol and Query return to the late passage hit in localized 
       } else if (type === 'symbol') {
         for (const name of ['fill', 'rotation', 'part']) await page.locator('[name=' + name + ']').selectOption(criteria[name]);
       }
-      await input.press('Enter');
+      await enterAndNavigate(input);
       await page.locator('.result-filters summary').click();
-      await page.getByRole('button', { name: 'Filter', exact: true }).click();
-      await page.locator('[rel=next]').click();
+      await clickAndNavigate(page.getByRole('button', { name: 'Filter', exact: true }));
+      await clickAndNavigate(page.locator('[rel=next]'));
       const hit = page.locator('li a[href$="#signtext-64"]');
       for (const [index, locale] of [[1, 'pt-BR'], [2, 'ar'], [0, 'en']]) {
         await page.locator('header summary').click();
-        await page.locator('[hreflang="' + locale + '"]').click();
-        await page.locator('.layouts a').nth(index).click();
+        await clickAndNavigate(page.locator('[hreflang="' + locale + '"]'));
+        await clickAndNavigate(page.locator('.layouts a').nth(index));
         const check = async () => {
           const url = new URL(page.url());
           assert.ok(url.pathname.startsWith('/' + locale + '/'));
@@ -675,25 +680,26 @@ test('inline Sign, Symbol and Query return to the late passage hit in localized 
         assert.equal(await page.locator(':focus').textContent(), target);
         await page.goBack();
         await check();
-        await hit.click();
-        await page.locator('[rel=up]').click();
+        await clickAndNavigate(hit);
+        await clickAndNavigate(page.locator('[rel=up]'));
         await check();
         assert.equal(new URL(page.url()).hash, '#' + await hit.getAttribute('id'));
         assert.ok(await hit.evaluate(el => el === document.activeElement));
       }
       const reader = page.getByRole('link', { name: 'Reader', exact: true });
-      await reader.click();
+      await clickAndNavigate(reader);
       const preview = page.locator('#preview');
       if (javaScriptEnabled) await preview.press('Escape');
       else await preview.getByRole('link', { name: 'Back to results' }).click();
       await page.waitForURL(url => url.hash.startsWith('#signtext-64-'));
       assert.ok(await hit.evaluate(el => el === document.activeElement));
       await reader.click();
-      await preview.getByRole('link', { name: 'Open Entry', exact: true }).click();
+      await page.waitForURL(/#preview$/);
+      await clickAndNavigate(preview.getByRole('link', { name: 'Open Entry', exact: true }));
       assert.equal(new URL(page.url()).hash, '#signtext-64');
-      await page.locator('[rel=up]').click();
+      await clickAndNavigate(page.locator('[rel=up]'));
       assert.ok(await hit.evaluate(el => el === document.activeElement));
-      await page.getByRole('link', { name: 'Cards', exact: true }).click();
+      await clickAndNavigate(page.getByRole('link', { name: 'Cards', exact: true }));
     }
   }
 });
@@ -718,12 +724,13 @@ test('localized Sign, Symbol and Query forms distinguish correction from empty r
         assert.ok(await input.evaluate(el => el === document.activeElement));
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         await input.fill(empty);
-        await input.press('Enter');
+        await enterAndNavigate(input);
         const feedback = page.getByRole('status');
         assert.match(await feedback.innerText(), none);
         await feedback.getByRole('link').first().click();
+        await page.waitForURL(url => url.hash === '#' + type);
         assert.ok(await input.evaluate(el => el === document.activeElement));
-        await feedback.getByRole('link').last().click();
+        await clickAndNavigate(feedback.getByRole('link').last());
         assert.equal(page.url(), path);
       }
     }
@@ -780,7 +787,7 @@ test('SignMaker returns to the search field and waits for explicit submission', 
         assert.ok(await page.locator('[name=sequence]').isChecked());
         assert.ok(await launch.evaluate(el => el === document.activeElement));
       }
-      await input.press('Enter');
+      await enterAndNavigate(input);
       assert.equal(new URL(page.url()).searchParams.get('q'), edited);
       await page.locator('a[href$="#sign-1"]').waitFor();
     }
@@ -798,15 +805,15 @@ test('frequency recovers from a deleted selection and an empty report page', asy
   await page.goto(report + '&page=2');
   const feedback = page.getByRole('status');
   assert.ok(await feedback.isVisible());
-  await feedback.getByRole('link').click();
-  await page.getByRole('link', { name: 'Spatial ISWA base S100' }).click();
+  await clickAndNavigate(feedback.getByRole('link'));
+  await clickAndNavigate(page.getByRole('link', { name: 'Spatial ISWA base S100' }));
   assert.equal(await page.getByRole('link', { name: 'Sign 1' }).count(), 1);
   await owner.query('UPDATE entries SET deleted_at=now() WHERE id=$1', [entry.entry_id]);
   await page.reload();
   assert.equal(await page.getByText('No matching Entries on this page.', { exact: false }).count(), 1);
   assert.ok(await feedback.evaluate(el => el === document.activeElement));
   assert.equal(await page.getByRole('link', { name: 'Sign 1' }).count(), 0);
-  await page.getByRole('link', { name: 'Remove ISWA group' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Remove ISWA group' }));
   assert.ok(await feedback.isVisible());
   assert.equal(await page.getByRole('link', { name: 'Spatial ISWA base S100' }).count(), 0);
 });
@@ -841,7 +848,7 @@ test('localized frequency keeps the originating page separate from focused posit
       assert.ok(await status.evaluate(el => el === document.activeElement));
       await page.goto(path);
       const link = name => page.getByRole('link', { name, exact: true });
-      await link(frequency).click();
+      await clickAndNavigate(link(frequency));
       const rows = page.getByRole('row').filter({ has: page.getByRole('link') });
       assert.deepEqual((await rows.allInnerTexts()).map(text => text.split('\t').slice(1)),
         [['S100', '100', '25'], ['S100', '50', '25'], ['S15a', '25', '25']]);
@@ -849,7 +856,7 @@ test('localized frequency keeps the originating page separate from focused posit
       assert.ok((await choice.boundingBox()).height >= 44);
       await choice.press('Enter');
       await page.waitForURL(/focus=spatial.S100$/);
-      await page.locator('[rel=next]').click();
+      await clickAndNavigate(page.locator('[rel=next]'));
       await link(columns).click();
       await page.waitForURL(url => url.searchParams.get('layout') === 'columns');
       const positions = page.locator('li a[href*="#sign"]');
@@ -863,8 +870,8 @@ test('localized frequency keeps the originating page separate from focused posit
       await page.goBack();
       assert.equal(page.url(), drill);
       if (javaScriptEnabled) await page.waitForFunction(id => document.activeElement.id === id, await hit.getAttribute('id'));
-      await hit.click();
-      await page.locator('[rel=up]').click();
+      await clickAndNavigate(hit);
+      await clickAndNavigate(page.locator('[rel=up]'));
       assert.ok(await hit.evaluate(el => el === document.activeElement));
       const options = new URL(page.url()).searchParams;
       assert.equal(options.get('page'), '2');
@@ -872,7 +879,7 @@ test('localized frequency keeps the originating page separate from focused posit
       assert.equal(options.get('focus'), 'spatial.S100');
       assert.equal(options.get('layout'), 'columns');
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-      await link(back).click();
+      await clickAndNavigate(link(back));
       assert.equal(page.url(), path + '&layout=columns');
     }
   }
@@ -883,15 +890,15 @@ test('frequency restores the original Reader position after opening a different 
   const id = '10000000-0000-4000-8000-000000000001';
   const path = origin + collection + '/search?type=symbol&q=100&spoken=ar&selected=' + id + '&layout=reader&hit=signtext-2';
   await page.goto(path);
-  await page.getByRole('link', { name: 'Symbol frequency' }).click();
-  await page.getByRole('link', { name: 'Sequence ISWA base S100' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Symbol frequency' }));
+  await clickAndNavigate(page.getByRole('link', { name: 'Sequence ISWA base S100' }));
   const card = page.getByRole('listitem');
   assert.match(await card.innerText(), /Flor · Flower/);
   assert.match(await card.innerText(), /No term in Arabic/);
-  await page.getByRole('link', { name: 'Sign 1' }).click();
-  await page.locator('[rel=up]').click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Sign 1' }));
+  await clickAndNavigate(page.locator('[rel=up]'));
   assert.equal(await page.locator(':focus').innerText(), 'Sign 1');
-  await page.getByRole('link', { name: 'Back to search results' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Back to search results' }));
   assert.equal(page.url(), path + '#signtext-2-' + id);
   assert.equal(await page.locator(':focus').innerText(), 'Passage 2');
 });

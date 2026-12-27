@@ -8,6 +8,7 @@ import { before, beforeEach, test } from 'node:test';
 import express from 'express';
 import { Client, Pool } from 'pg';
 import { createApp } from '../dist/app.js';
+import { clickAndNavigate, enterAndNavigate, navigate, tapAndNavigate } from '../support/navigation.js';
 import { startDatabase } from '../support/service.js';
 import { httpsFixture, login, confirmSettings, grantWebAccess, grantConfirmation } from '../support/login.js';
 
@@ -1305,7 +1306,7 @@ test('a browser without JavaScript can create, publish and archive a Collection 
   const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false, locale: 'pt-BR' });
   page.setDefaultTimeout(3000);
   await page.goto(origin + '/pt-BR/');
-  const click = (role, name) => page.getByRole(role, { name, exact: true }).click();
+  const click = (role, name) => clickAndNavigate(page.getByRole(role, { name, exact: true }));
   await click('link', 'Entrar');
   await click('link', 'Criar coleção');
   await click('button', 'Confirmar início de sessão recente');
@@ -1706,7 +1707,7 @@ test('Split A keeps the member page, selection and localized focus with or witho
         assert.deepEqual(await page.getByRole('cell').allTextContents(), [before, after, before, after]);
         if (width === 390) {
           await owner.query('UPDATE collections SET policy_revision=policy_revision+1 WHERE id=$1', [cid]);
-          await button(confirm).click();
+          await clickAndNavigate(button(confirm));
           assert.ok((await page.locator(':focus').innerText()).includes(stale));
           assert.equal(await button(confirm).count(), 0);
           await checkWidth();
@@ -1765,7 +1766,10 @@ test('localized creation and ID recovery work by keyboard and touch with scripts
         await page.getByLabel(country).fill('BR');
         await page.getByLabel(region).fill('US-CA');
         await button(createLabel).focus();
-        await Promise.all([page.waitForResponse(r => r.url() === setup && r.status() === 422), page.keyboard.press('Enter')]);
+        await Promise.all([
+          page.waitForResponse(r => r.url() === setup && r.status() === 422),
+          navigate(page, () => page.keyboard.press('Enter')),
+        ]);
         await page.getByRole('alert').waitFor();
         assert.ok((await focus()).includes(invalid));
         assert.equal(await page.getByLabel(name, { exact: true }).inputValue(), privateName);
@@ -1868,7 +1872,10 @@ test('localized settings keep focus, input and review across sizes with and with
         assert.equal(await page.locator('html').getAttribute('dir'), locale === 'ar' ? 'rtl' : 'ltr');
         await fit();
         await page.getByLabel(country).fill('BR');
-        await Promise.all([page.waitForResponse(response => response.url() === settings && response.status() === 422), button(review).tap()]);
+        await Promise.all([
+          page.waitForResponse(response => response.url() === settings && response.status() === 422),
+          tapAndNavigate(button(review)),
+        ]);
         await page.getByRole('alert').waitFor();
         assert.ok((await page.locator(':focus').innerText()).includes(error));
         assert.equal(await page.getByLabel(country).inputValue(), 'BR');
@@ -2216,7 +2223,7 @@ test('Partner Lookup in Chromium keeps localized feedback, duplicate choices, fo
         const input = page.getByLabel(label, { exact: true });
         const search = async (query, feedback) => {
           await input.fill(query);
-          await input.press('Enter');
+          await enterAndNavigate(input);
           await page.locator(':focus').filter({ hasText: feedback }).waitFor();
           assert.equal(page.url(), members);
           assert.equal(await input.inputValue(), query);

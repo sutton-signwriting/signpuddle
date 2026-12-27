@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { Client, Pool } from 'pg';
 import express from 'express';
+import { clickAndNavigate, enterAndNavigate } from '../support/navigation.js';
 import { checkSavedRoses, roses } from '../support/roses.js';
 import { startDatabase } from '../support/service.js';
 import { grantWebAccess, httpsFixture, login } from '../support/login.js';
@@ -302,7 +303,7 @@ test('keyboard and touch keep Saved private through localized search, Split, Bac
           return button.height >= 44 && button.width === button.height && el.scrollWidth <= el.clientWidth
             && inset >= 0 && inset < 10 && button.top - card.top < 10 && !el.innerText.trim();
         }));
-        await add.press('Enter');
+        await enterAndNavigate(add);
         await button(remove).waitFor();
         assert.ok(await button(remove).evaluate(el => el === document.activeElement));
         assert.equal(page.url().split('#')[0], path);
@@ -313,12 +314,12 @@ test('keyboard and touch keep Saved private through localized search, Split, Bac
         await fits();
         await other.goto(url);
         assert.equal(await other.getByRole('listitem').count(), 0);
-        await page.getByRole('link', { name: /Flower/ }).click();
+        await clickAndNavigate(page.getByRole('link', { name: /Flower/ }));
         const share = await page.locator('[rel=bookmark]').getAttribute('href');
         assert.equal(origin + share, root + '/entries/' + id);
         await page.goBack();
         assert.equal(page.url(), url);
-        await page.getByRole('link', { name: /Flower/ }).click();
+        await clickAndNavigate(page.getByRole('link', { name: /Flower/ }));
         const savedLabel = { en: 'Saved for this visit', 'pt-BR': 'Salva nesta visita', ar: 'تم الحفظ لهذه الزيارة' };
         await button(savedLabel[locale]).press('Enter');
         await page.waitForURL(url + '#visit-removed');
@@ -329,7 +330,7 @@ test('keyboard and touch keep Saved private through localized search, Split, Bac
       }
       await page.goto(root);
       await page.context().clearCookies();
-      await button(save).click();
+      await clickAndNavigate(button(save));
       const error = page.getByRole('heading', { level: 1 });
       assert.ok((await error.innerText()).includes(expired));
       assert.ok(await error.evaluate(el => el === document.activeElement));
@@ -365,7 +366,7 @@ test('removing a selected Reader result keeps the filters and announces removal'
   const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false, viewport: { width: 390, height: 844 } });
   page.setDefaultTimeout(3000);
   await page.goto(origin + entry);
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Save', exact: true }));
   await page.goto(origin + saved + '&selected=' + id + '&layout=reader#preview');
   await page.getByRole('button', { name: 'Remove from this visit' }).press('Enter');
   await page.waitForURL(origin + saved + '&layout=reader#visit-removed');
@@ -401,7 +402,7 @@ test('a phone preview stays open after saving, and empty Saved searches keep rec
   page.setDefaultTimeout(3000);
   await page.goto(origin + collection + '?layout=reader#preview');
   const preview = page.getByRole('complementary');
-  await preview.getByRole('button', { name: 'Save for this visit' }).click();
+  await clickAndNavigate(preview.getByRole('button', { name: 'Save for this visit' }));
   assert.equal(page.url(), origin + collection + '?layout=reader#preview');
   assert.ok(await preview.getByRole('button', { name: 'Remove from this visit' }).isVisible());
   await page.goto(origin + collection + '/search?q=missing&mode=prefix&list=saved');
@@ -448,15 +449,15 @@ test('signing in at a second Saved frequency hit leaves both Back links usable',
   const [name, value] = cookie.split('=');
   await page.context().addCookies([{ name, value, url: origin, secure: true, httpOnly: true }]);
   await page.goto(origin + report);
-  await page.getByRole('link', { name: 'Sign in' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Sign in' }));
   assert.equal(page.url().split('?')[0], origin + second);
-  await page.locator('[rel=up]').click();
-  await page.getByRole('link', { name: 'Back to search results' }).click();
+  await clickAndNavigate(page.locator('[rel=up]'));
+  await clickAndNavigate(page.getByRole('link', { name: 'Back to search results' }));
   const visit = base.replace('list=saved', 'list=visit');
   assert.equal(page.url(), origin + visit + '&selected=' + first.split('/').pop() + '&hit=sign-1#sign-1-' + first.split('/').pop());
   assert.equal(await page.locator('.lists [aria-current]').innerText(), 'Saved for this visit');
   assert.equal(await page.getByRole('listitem').count(), 2);
-  await page.getByRole('link', { name: 'Saved', exact: true }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Saved', exact: true }));
   assert.match(await page.getByRole('status').innerText(), /No saved Entries/);
 });
 

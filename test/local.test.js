@@ -1,3 +1,4 @@
+import { clickAndNavigate, enterAndNavigate, tapAndNavigate } from '../support/navigation.js';
 import { assignmentConfirmation } from '../support/reassignment.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -166,7 +167,7 @@ test('an offline operator confirms a password and administers a private Collecti
   const page = await localPage(browser);
   await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
   page.setDefaultTimeout(3000);
-  const click = (role, name) => page.getByRole(role, { name, exact: true }).click();
+  const click = (role, name) => clickAndNavigate(page.getByRole(role, { name, exact: true }));
   async function login(name) {
     await page.goto(origin + '/en/');
     await click('link', 'Sign in');
@@ -536,26 +537,26 @@ test('a local admin can review, confirm and approve a private import without JS'
   page.setDefaultTimeout(5000);
   await page.context().addCookies([{ name: '__Host-signpuddle', value: admin.cookie.split('=')[1], url: origin, secure: true }]);
   await page.goto(origin + path + '/admin');
-  await page.getByRole('link', { name: 'Import Entries' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Import Entries' }));
   await page.getByLabel('File format').selectOption('json');
   await page.getByLabel('UTF-8').setInputFiles({
     name: 'batch.json', mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify({ version: 1, encoding: 'FSW', collection: 'synthetic',
       entries: [{ sign: 'L520x520S10000490x490', terms: ['Orchid'] }] })),
   });
-  await page.getByRole('button', { name: 'Preview' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Preview' }));
   const { importWorker } = await import('../dist/import-worker.js');
   const work = importWorker(db, local);
   await work();
-  await page.getByRole('link', { name: 'Check import status' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Check import status' }));
   await owner.query('UPDATE local_sessions SET recent_auth_time=NULL WHERE principal_id=$1', [admin.id]);
-  const approve = () => page.getByRole('button', { name: 'Approve import' }).click();
+  const approve = () => clickAndNavigate(page.getByRole('button', { name: 'Approve import' }));
   await approve();
   await page.getByLabel('Password').fill(password);
-  await page.getByRole('button', { name: 'Confirm recent sign-in' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Confirm recent sign-in' }));
   await approve();
   await work();
-  await page.getByRole('link', { name: 'Check import status' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Check import status' }));
   assert.match(await page.textContent('main'), /Import complete/);
 });
 
@@ -567,11 +568,11 @@ test('local sign-in carries a filtered page through the ordinary form without Ja
   page.setDefaultTimeout(3000);
   const path = '/ar/?country=BR&language=A+%26+B&page=2';
   await page.goto(origin + path + '&token=private');
-  await page.locator('a[href^="/auth/sign-in"]').click();
+  await clickAndNavigate(page.locator('a[href^="/auth/sign-in"]'));
   assert.equal(await page.locator('[name=returnTo]').inputValue(), path);
   await page.fill('[name=username]', 'Browser');
   await page.fill('[name=password]', password);
-  await page.locator('form button').click();
+  await clickAndNavigate(page.locator('form button'));
   assert.equal(page.url(), origin + path);
   assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
   assert.ok(await page.locator('a[href="/auth/session?locale=ar"]').isVisible());
@@ -617,18 +618,18 @@ test('local sign-in restores a full Unicode search and its frequency focus witho
   const results = '/en/collections/' + id + '/search?q=' + '%E6%9C%A8'.repeat(256) + '&mode=contains&page=2';
   const path = results.replace('page=2', 'page=3&frequency=group&returnPage=2&focus=sequence.S10011');
   await page.goto(origin + path + '&token=private');
-  await page.locator('a[href^="/auth/sign-in"]').click();
+  await clickAndNavigate(page.locator('a[href^="/auth/sign-in"]'));
   assert.equal(await page.locator('[name=returnTo]').inputValue(), path);
   await page.fill('[name=username]', 'SearchReader');
   await page.fill('[name=password]', password);
   const [signin] = await Promise.all([
-    page.waitForResponse(response => response.request().method() === 'POST'), page.locator('form button').click(),
+    page.waitForResponse(response => response.request().method() === 'POST'), clickAndNavigate(page.locator('form button')),
   ]);
   assert.equal(signin.status(), 303);
   assert.equal(page.url(), origin + path);
   assert.equal(await page.getByRole('textbox', { name: 'Word', exact: true }).inputValue(), '木'.repeat(256));
   assert.equal(await page.getByLabel('Match').inputValue(), 'contains');
-  await page.getByRole('link', { name: 'Back to search results' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Back to search results' }));
   assert.equal(page.url(), origin + results);
 });
 
@@ -742,15 +743,15 @@ test('local session controls support keyboard correction, confirmation and sign-
       const sessionUrl = origin + '/auth/session?locale=' + locale;
       assert.equal((await page.goto(sessionUrl)).status(), 401);
       await checkSessionLayout(page, locale);
-      await page.getByRole('link', { name: signInLabel, exact: true }).tap();
+      await tapAndNavigate(page.getByRole('link', { name: signInLabel, exact: true }));
       await secret.waitFor();
       await checkSessionLayout(page, locale);
       await page.goBack();
       assert.equal(page.url(), sessionUrl);
-      await page.getByRole('link', { name: signInLabel, exact: true }).press('Enter');
+      await enterAndNavigate(page.getByRole('link', { name: signInLabel, exact: true }));
       await page.locator('[name=username]').fill(username);
       await secret.fill(password);
-      await button(signInLabel).press('Enter');
+      await enterAndNavigate(button(signInLabel));
       await page.setViewportSize({ width: 390, height: 844 });
       assert.ok(await page.locator('header').evaluate(async header => {
         await document.fonts.ready;
@@ -765,9 +766,9 @@ test('local session controls support keyboard correction, confirmation and sign-
       assert.equal(await button(confirm).count(), 0);
       assert.ok(await page.locator('main a[href="/' + locale + '/"]').isVisible());
       await page.locator('main summary').press('Enter');
-      await button(confirm).press('Enter');
+      await enterAndNavigate(button(confirm));
       await secret.fill('wrong synthetic password');
-      await button(confirm).press('Enter');
+      await enterAndNavigate(button(confirm));
       const alert = page.getByRole('alert');
       assert.ok((await alert.innerText()).includes(retry));
       assert.ok(await alert.evaluate(el => el === document.activeElement));
@@ -776,7 +777,7 @@ test('local session controls support keyboard correction, confirmation and sign-
       await page.keyboard.press('Tab');
       assert.ok(await secret.evaluate(el => el === document.activeElement));
       await secret.fill(password);
-      await button(confirm).press('Enter');
+      await enterAndNavigate(button(confirm));
       assert.equal(page.url(), sessionUrl);
       assert.equal(await page.getByRole('status').innerText(), confirmed);
       await checkSessionLayout(page, locale);
@@ -804,27 +805,27 @@ test('a local reader returns to the selected Saved Entry without moving visit bo
   const page = await localPage(browser);
   page.setDefaultTimeout(4000);
   await page.goto(root);
-  await page.getByRole('button', { name: 'Save for this visit' }).click();
-  await page.getByRole('link', { name: 'Saved', exact: true }).click();
-  await page.locator('.open').click();
-  await page.locator('[rel=up]').click();
-  await page.getByRole('link', { name: 'Sign in' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Save for this visit' }));
+  await clickAndNavigate(page.getByRole('link', { name: 'Saved', exact: true }));
+  await clickAndNavigate(page.locator('.open'));
+  await clickAndNavigate(page.locator('[rel=up]'));
+  await clickAndNavigate(page.getByRole('link', { name: 'Sign in' }));
   await page.getByLabel('Username').fill('VisitReader');
   await page.getByLabel('Password').fill(password);
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Sign in' }));
   assert.equal(page.url(), root + '/entries/' + entry.id + '?from=browse&list=visit');
   assert.ok(await page.getByRole('link', { name: 'Edit Entry' }).isVisible());
   assert.equal(await page.getByRole('link', { name: 'Share Entry' }).getAttribute('href'),
     '/en/collections/' + entry.collection_id + '/entries/' + entry.id);
-  await page.locator('[rel=up]').click();
+  await clickAndNavigate(page.locator('[rel=up]'));
   assert.equal(await page.locator('.lists [aria-current]').innerText(), 'Saved for this visit');
   assert.equal(await page.locator('.cards li').count(), 1);
-  await page.getByRole('link', { name: 'Saved', exact: true }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Saved', exact: true }));
   assert.match(await page.getByRole('status').innerText(), /No saved Entries/);
   await page.goto(root);
-  await page.getByRole('button', { name: 'Save to account' }).click();
-  await page.getByRole('link', { name: 'Saved', exact: true }).click();
-  await page.getByRole('button', { name: 'Remove from account' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Save to account' }));
+  await clickAndNavigate(page.getByRole('link', { name: 'Saved', exact: true }));
+  await clickAndNavigate(page.getByRole('button', { name: 'Remove from account' }));
   assert.match(await page.locator('main').innerText(), /No saved Entries/);
   await owner.query(`INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
     SELECT collection_id,owner_id,1,owner_id,'synthetic' FROM entries WHERE id=$1`, [entry.id]);
@@ -1061,13 +1062,13 @@ test('browser Back rechecks an overlapping Saved search with the new local accou
     await page.goto(origin + path);
     assert.match(await page.locator('main').innerText(), /Entries \(2\)/);
     const open = page.locator('#open-' + shared.id);
-    await open.click();
+    await clickAndNavigate(open);
     await useAccount(page, second.cookie, origin);
     await page.goBack();
     assert.match(await page.locator('main').innerText(), /Entries \(1\)/);
     assert.ok(!(await page.content()).includes(previous.id));
     assert.ok(!page.url().includes(previous.id));
-    await open.click();
+    await clickAndNavigate(open);
     assert.equal(await page.locator('[rel=bookmark]').getAttribute('href'), root + '/entries/' + shared.id);
     assert.ok(!(await page.content()).includes(previous.id));
     assert.ok(!page.url().includes(previous.id));

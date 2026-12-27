@@ -7,6 +7,7 @@ import { Client, Pool } from 'pg';
 import { chromium } from 'playwright';
 import { createApp } from '../dist/app.js';
 import { grantWebAccess, httpsFixture, login } from '../support/login.js';
+import { clickAndNavigate, enterAndNavigate, tapAndNavigate } from '../support/navigation.js';
 import { startDatabase } from '../support/service.js';
 
 const source = '00000000-0000-4000-8000-000000000001';
@@ -70,7 +71,7 @@ async function browserPage(t, javaScriptEnabled, signedIn = true, viewport) {
   t.after(() => page.close());
   page.setDefaultTimeout(5000);
   await page.goto(origin + collection);
-  if (signedIn) await page.getByRole('link', { name: 'Sign in' }).click();
+  if (signedIn) await clickAndNavigate(page.getByRole('link', { name: 'Sign in' }));
   return page;
 }
 
@@ -84,15 +85,15 @@ const layout = page => page.locator('.translation').evaluate(element =>
   Array.from(element.childNodes, node => node.nodeName === 'A' ? '■' : node.textContent).join(''));
 
 async function review(page, tool, text) {
-  await page.getByRole('link', { name: tool, exact: true }).click();
+  await clickAndNavigate(page.getByRole('link', { name: tool, exact: true }));
   if (tool === 'Fingerspeller') await page.locator('[name=alphabet]').selectOption(source);
   await page.locator('[name=text]').fill(text);
-  await button(page, tool).click();
+  await clickAndNavigate(button(page, tool));
 }
 
 async function submitStatus(page, submit) {
   const response = page.waitForResponse(r => r.request().isNavigationRequest() && r.request().method() === 'POST');
-  await submit.click();
+  await clickAndNavigate(submit);
   return (await response).status();
 }
 
@@ -101,12 +102,7 @@ async function assertUnpublished() {
 }
 
 async function saveDraft(page) {
-  // Save redirects back to the same URL. The editor we submit may still be loading.
-  await Promise.all([
-    page.waitForEvent('framenavigated', frame => frame === page.mainFrame()),
-    button(page, 'Save draft').click(),
-  ]);
-  await page.waitForLoadState();
+  await clickAndNavigate(button(page, 'Save draft'));
   assert.equal(await page.getByRole('status').innerText(), 'Draft saved');
 }
 
@@ -233,8 +229,8 @@ test('Fingerspeller keeps a repeated letter’s variant when correcting a gap ac
   await review(page, 'Fingerspeller', 'a? a');
   await page.getByRole('combobox', { name: 'a', exact: true }).last().selectOption(flower);
   await page.locator('[name=text]').fill('aa');
-  await button(page, 'Fingerspeller').click();
-  await button(page, 'Open in SignText').click();
+  await clickAndNavigate(button(page, 'Fingerspeller'));
+  await clickAndNavigate(button(page, 'Open in SignText'));
   assert.equal(await page.locator('textarea[name=value]').inputValue(), signs[other] + ' ' + signs[flower]);
 });
 
@@ -243,8 +239,8 @@ test('deleting a word keeps the variant on the same letter of the intact word', 
   await review(page, 'Fingerspeller', 'a ab');
   await page.getByRole('combobox', { name: 'a', exact: true }).last().selectOption(flower);
   await page.locator('[name=text]').fill('ab');
-  await button(page, 'Fingerspeller').click();
-  await button(page, 'Open in SignText').click();
+  await clickAndNavigate(button(page, 'Fingerspeller'));
+  await clickAndNavigate(button(page, 'Open in SignText'));
   assert.equal(await page.locator('textarea[name=value]').inputValue(), signs[flower] + ' ' + signs[phrase]);
 });
 
@@ -254,7 +250,7 @@ test('reviewing a removed Fingerspeller variant asks for a replacement and keeps
   const choices = page.getByRole('combobox', { name: 'a', exact: true });
   await choices.first().selectOption(flower);
   await owner.query("DELETE FROM alphabet_mappings WHERE character_key='a' AND entry_id=$1", [flower]);
-  await button(page, 'Fingerspeller').click();
+  await clickAndNavigate(button(page, 'Fingerspeller'));
   assert.equal(await choices.first().inputValue(), '');
   assert.equal(await choices.last().inputValue(), other);
   assert.match(await page.getByRole('alert').innerText(), /a · .*unavailable/);
@@ -264,12 +260,12 @@ test('reviewing a removed Fingerspeller variant asks for a replacement and keeps
   await page.locator('[name=text]').fill('a'.repeat(65));
   assert.equal(await submitStatus(page, button(page, 'Fingerspeller')), 422);
   await page.locator('[name=text]').fill('a  a');
-  await button(page, 'Fingerspeller').click();
+  await clickAndNavigate(button(page, 'Fingerspeller'));
   assert.equal(await choices.first().inputValue(), '');
   assert.equal(await append(page).count(), 0);
   await choices.first().selectOption(other);
-  await button(page, 'Fingerspeller').click();
-  await button(page, 'Open in SignText').click();
+  await clickAndNavigate(button(page, 'Fingerspeller'));
+  await clickAndNavigate(button(page, 'Open in SignText'));
   assert.equal(await page.locator('textarea[name=value]').inputValue(), signs[other] + ' ' + signs[other]);
 });
 
@@ -298,7 +294,7 @@ test('a replacement alphabet supplies its own preferred signs after the original
   assert.match(await page.getByRole('alert').innerText(), /no longer has any signs/);
   assert.equal(await page.locator('[name=text]').inputValue(), 'a  a');
   await page.locator('[name=alphabet]').selectOption(destination);
-  await button(page, 'Fingerspeller').click();
+  await clickAndNavigate(button(page, 'Fingerspeller'));
   assert.deepEqual(await preview(page), ['a · ' + signs[phrase], 'a · ' + signs[phrase]]);
 });
 
@@ -307,7 +303,7 @@ test('correcting a gap before a homonym keeps the chosen Entry when the word pos
   await review(page, 'Translate', 'missing flower');
   await page.getByRole('combobox', { name: 'flower', exact: true }).selectOption(other);
   await page.locator('[name=text]').fill('flower');
-  await button(page, 'Translate').click();
+  await clickAndNavigate(button(page, 'Translate'));
   assert.deepEqual(await preview(page), ['flower · ' + signs[other]]);
 });
 
@@ -316,8 +312,8 @@ test('a new phrase absorbs the first homonym without replacing the choice for th
   await review(page, 'Translate', 'flower missing flower');
   await page.getByRole('combobox', { name: 'flower', exact: true }).last().selectOption(other);
   await page.locator('[name=text]').fill('flower café flower');
-  await button(page, 'Translate').click();
-  await button(page, 'Open in SignText').click();
+  await clickAndNavigate(button(page, 'Translate'));
+  await clickAndNavigate(button(page, 'Open in SignText'));
   assert.equal(await page.locator('textarea[name=value]').inputValue(), signs[phrase] + ' ' + signs[other]);
 });
 
@@ -325,10 +321,10 @@ test('correcting a word to a phrase keeps fallback choices even when the phrase 
   const page = await browserPage(t, false, false);
   await review(page, 'Translate', 'flower ? Ab');
   await page.locator('[name=alphabet]').selectOption(source);
-  await button(page, 'Translate').click();
+  await clickAndNavigate(button(page, 'Translate'));
   await page.getByRole('combobox', { name: 'A', exact: true }).selectOption(flower);
   await page.locator('[name=text]').fill('flower café Ab');
-  await button(page, 'Translate').click();
+  await clickAndNavigate(button(page, 'Translate'));
   assert.deepEqual(await preview(page), [
     'flower café · ' + signs[phrase], 'A · ' + signs[flower], 'b · ' + signs[phrase],
   ]);
@@ -339,8 +335,8 @@ test('correcting a gap to a repeated word preserves the choice at its unchanged 
   await review(page, 'Translate', 'missing flower');
   await page.getByRole('combobox', { name: 'flower', exact: true }).selectOption(other);
   await page.locator('[name=text]').fill('flower flower');
-  await button(page, 'Translate').click();
-  await button(page, 'Open in SignText').click();
+  await clickAndNavigate(button(page, 'Translate'));
+  await clickAndNavigate(button(page, 'Open in SignText'));
   assert.equal(await page.locator('textarea[name=value]').inputValue(), signs[flower] + ' ' + signs[other]);
 });
 
@@ -348,12 +344,12 @@ test('deleting an unmapped grapheme keeps the selected alphabet variant attached
   const page = await browserPage(t, false, false);
   await review(page, 'Translate', '?Ab');
   await page.locator('[name=alphabet]').selectOption(source);
-  await button(page, 'Translate').click();
+  await clickAndNavigate(button(page, 'Translate'));
   assert.match(await page.getByRole('alert').innerText(), /Unmapped character/);
   await page.getByRole('combobox', { name: 'A', exact: true }).selectOption(flower);
   await page.locator('[name=text]').fill('Ab');
-  await button(page, 'Translate').click();
-  await button(page, 'Open in SignText').click();
+  await clickAndNavigate(button(page, 'Translate'));
+  await clickAndNavigate(button(page, 'Open in SignText'));
   assert.equal(await page.locator('textarea[name=value]').inputValue(), signs[flower] + ' ' + signs[phrase]);
 });
 
@@ -386,7 +382,7 @@ test('an overlong translation can be shortened without losing the text, alphabet
   assert.equal(await page.locator('[name=alphabet]').inputValue(), source);
   assert.equal(await button(page, 'Open in SignText').count(), 0);
   await page.locator('[name=text]').fill('flower a');
-  await button(page, 'Translate').click();
+  await clickAndNavigate(button(page, 'Translate'));
   assert.equal(await choice.inputValue(), other);
 });
 
@@ -411,9 +407,9 @@ for (const limit of ['combined draft length', 'passage symbol count']) {
     assert.deepEqual(await drafts(), saved);
     await assertUnpublished();
     await page.locator('[name=text]').fill('flower');
-    await button(page, 'Translate').click();
+    await clickAndNavigate(button(page, 'Translate'));
     assert.equal(await choices.first().inputValue(), other);
-    await button(page, 'Open in SignText').click();
+    await clickAndNavigate(button(page, 'Open in SignText'));
     assert.ok(await page.locator('textarea[name=value]').inputValue());
     assert.deepEqual(await drafts(), saved);
   });
@@ -431,7 +427,7 @@ for (const action of ['Open in SignText', 'Append to new Entry in SignText']) {
     assert.equal(await page.locator('[name=text]').inputValue(), 'flower');
     assert.equal(await page.locator('[name=signtext], [name=value]').count(), 0);
     assert.equal(await button(page, action).count(), 0);
-    await button(page, 'Translate').click();
+    await clickAndNavigate(button(page, 'Translate'));
     assert.equal(await choice.inputValue(), other);
     assert.deepEqual(await preview(page), ['flower · ' + signs[phrase]]);
     assert.equal((await owner.query('SELECT id FROM drafts')).rowCount, 0);
@@ -455,7 +451,7 @@ for (const javaScriptEnabled of [false, true]) {
       ]) {
         const root = collection.replace('/en/', '/' + locale + '/');
         await page.goto(origin + root);
-        await page.getByRole('link', { name: tool, exact: true }).click();
+        await clickAndNavigate(page.getByRole('link', { name: tool, exact: true }));
         assert.equal(await page.evaluate(() => getComputedStyle(document.body).direction), locale === 'ar' ? 'rtl' : 'ltr');
         const alphabet = page.locator('[name=alphabet]');
         assert.deepEqual(await options(alphabet), ['', source]);
@@ -464,8 +460,8 @@ for (const javaScriptEnabled of [false, true]) {
         const text = ' \tE\u0301a  👩🏽‍💻\na ';
         await input.fill(text);
         const submit = button(page, tool);
-        if (width === 390) await submit.tap();
-        else await submit.press('Enter');
+        if (width === 390) await tapAndNavigate(submit);
+        else await enterAndNavigate(submit);
         assert.equal(await page.getByRole('alert').innerText(), '👩🏽‍💻 · ' + missing);
         assert.equal(await layout(page), ' \t■■  👩🏽‍💻\n■ ');
         assert.equal(await button(page, open).count(), 0);
@@ -473,13 +469,13 @@ for (const javaScriptEnabled of [false, true]) {
         await page.goBack();
         assert.equal(await input.inputValue(), text);
         assert.equal(await alphabet.inputValue(), source);
-        await submit.press('Enter');
+        await enterAndNavigate(submit);
         const letters = page.getByRole('combobox', { name: 'a', exact: true });
         assert.deepEqual(await options(letters.last()), [other, flower]);
         await letters.last().press('End');
         const corrected = ' \tE\u0301a  \na ';
         await input.fill(corrected);
-        await submit.press('Enter');
+        await enterAndNavigate(submit);
         assert.equal(await input.inputValue(), corrected);
         assert.equal(await layout(page), ' \t■■  \n■ ');
         assert.deepEqual(await preview(page), ['E\u0301 · ' + signs[phrase], 'a · ' + signs[other], 'a · ' + signs[flower]]);
@@ -492,7 +488,7 @@ for (const javaScriptEnabled of [false, true]) {
         assert.equal(await alternatives.last().getAttribute('href'), entry + flower);
         assert.equal(await alternatives.last().evaluate(el => getComputedStyle(el).direction), 'ltr');
         assert.ok(await fits());
-        await button(page, open).press('Enter');
+        await enterAndNavigate(button(page, open));
         assert.equal(page.url(), origin + root + '/tools/fingerspell');
         const passage = page.locator('textarea[name=value]');
         assert.equal(await passage.inputValue(), [signs[phrase], signs[other], signs[flower]].join(' '));
@@ -516,7 +512,7 @@ for (const javaScriptEnabled of [false, true]) {
         const root = collection.replace('/en/', '/' + locale + '/');
         const path = origin + root + '/tools/translate';
         await page.goto(origin + root);
-        await page.getByRole('link', { name: translate, exact: true }).click();
+        await clickAndNavigate(page.getByRole('link', { name: translate, exact: true }));
         assert.equal(page.url(), path);
         assert.equal(await page.evaluate(() => getComputedStyle(document.body).direction), locale === 'ar' ? 'rtl' : 'ltr');
         assert.deepEqual(await options(page.locator('[name=dictionary]')), [source]);
@@ -525,8 +521,8 @@ for (const javaScriptEnabled of [false, true]) {
         const input = page.locator('[name=text]');
         await input.fill(text);
         const submit = button(page, translate);
-        if (width === 390) await submit.tap();
-        else await submit.press('Enter');
+        if (width === 390) await tapAndNavigate(submit);
+        else await enterAndNavigate(submit);
         const heading = page.getByRole('heading', { name: previewLabel, exact: true });
         assert.ok(await heading.evaluate(el => el === document.activeElement));
         assert.equal(await page.getByRole('alert').innerText(), 'Ab · ' + missing);
@@ -535,11 +531,11 @@ for (const javaScriptEnabled of [false, true]) {
         await page.goBack();
         assert.equal(page.url(), path);
         assert.equal(await input.inputValue(), text);
-        await submit.press('Enter');
+        await enterAndNavigate(submit);
         const choice = page.getByRole('combobox', { name: 'flower', exact: true });
         await choice.selectOption(other);
         await page.locator('[name=alphabet]').selectOption(source);
-        await submit.press('Enter');
+        await enterAndNavigate(submit);
         assert.equal(await input.inputValue(), text);
         assert.equal(await choice.inputValue(), other);
         assert.equal(await layout(page), '■  ■■  ■');
@@ -555,7 +551,7 @@ for (const javaScriptEnabled of [false, true]) {
         assert.ok(await link.evaluate(el => el.offsetHeight >= 44 && el.offsetWidth >= 44));
         assert.ok(await fits());
         const response = page.waitForResponse(r => r.url() === path && r.request().method() === 'POST');
-        await button(page, open).press('Enter');
+        await enterAndNavigate(button(page, open));
         assert.equal((await response).headers()['cache-control'], 'private, no-store');
         assert.equal(page.url(), path);
         const passage = page.locator('textarea[name=value]');
@@ -586,7 +582,7 @@ for (const javaScriptEnabled of [false, true]) {
     await page.goto(origin + create);
     assert.equal(await page.locator('[name=signtext]').inputValue(), expected);
     await assertUnpublished();
-    await button(page, 'Publish').click();
+    await clickAndNavigate(button(page, 'Publish'));
     assert.ok(page.url().startsWith(origin + collection + '/entries/'));
     assert.deepEqual((await owner.query('SELECT signtext, text FROM entries WHERE collection_id=$1', [destination])).rows,
       [{ signtext: expected, text: 'Private notes' }]);
@@ -605,7 +601,7 @@ for (const javaScriptEnabled of [false, true]) {
     assert.deepEqual(await options(homonym), [flower, other]);
     await homonym.selectOption(other);
     await page.locator('[name=alphabet]').selectOption(source);
-    await button(page, 'Translate').click();
+    await clickAndNavigate(button(page, 'Translate'));
     assert.equal(await page.locator('[name=text]').inputValue(), text);
     assert.equal(await layout(page), '■  ■■   ■');
     assert.equal(await page.getByRole('alert').count(), 0);
@@ -614,7 +610,7 @@ for (const javaScriptEnabled of [false, true]) {
       'FLOWER cafe\u0301 · ' + signs[phrase], 'A · ' + signs[other],
       'b · ' + signs[phrase], 'flower · ' + signs[other],
     ]);
-    await append(page).click();
+    await clickAndNavigate(append(page));
     assert.equal(page.url(), origin + create);
     const passage = page.locator('[name=signtext]');
     const expected = [phrase, other, phrase, other].map(id => signs[id]).join(' ');
@@ -639,14 +635,14 @@ for (const javaScriptEnabled of [false, true]) {
     assert.equal(await first.inputValue(), other);
     await first.selectOption(flower);
     await page.locator('[name=text]').fill('  aB   A ');
-    await button(page, 'Fingerspeller').click();
+    await clickAndNavigate(button(page, 'Fingerspeller'));
     assert.equal(await page.locator('[name=text]').inputValue(), '  aB   A ');
     assert.deepEqual(await preview(page), ['a · ' + signs[flower], 'B · ' + signs[phrase], 'A · ' + signs[other]]);
     assert.equal(await append(page).count(), 0);
     assert.equal(page.url(), origin + collection + '/tools/fingerspell');
     assert.equal(await page.locator('.translation a').first().getAttribute('href'),
       '/en/collections/' + source + '/entries/' + flower);
-    await button(page, 'Open in SignText').click();
+    await clickAndNavigate(button(page, 'Open in SignText'));
     const expected = [signs[flower], signs[phrase], signs[other]].join(' ');
     assert.equal(await page.locator('output').innerText(), expected);
     assert.equal(await page.locator('textarea[name=value]').inputValue(), expected);
@@ -654,7 +650,7 @@ for (const javaScriptEnabled of [false, true]) {
     assert.equal(await page.locator('[hreflang=ar]').getAttribute('href'), editor.replace('/en/', '/ar/'));
     assert.equal(await page.locator('a[href^="/auth/sign-in"]').getAttribute('href'),
       '/auth/sign-in?returnTo=' + encodeURIComponent(editor));
-    await button(page, 'Preview').click();
+    await clickAndNavigate(button(page, 'Preview'));
     assert.equal(page.url(), origin + editor);
     assert.equal(await page.locator('output').innerText(), expected);
   });
@@ -668,11 +664,11 @@ for (const javaScriptEnabled of [false, true]) {
     assert.equal(saved.length, 1);
     await page.goto(origin + collection + '/tools/signtext');
     await page.locator('textarea[name=value]').fill(signs[other]);
-    await button(page, 'Preview').click();
-    await button(page, 'ColumnMaker').click();
+    await clickAndNavigate(button(page, 'Preview'));
+    await clickAndNavigate(button(page, 'ColumnMaker'));
     assert.equal(page.url(), origin + collection + '/tools/columnmaker');
     assert.equal(await page.locator('textarea').inputValue(), signs[other]);
-    await button(page, 'Print view').click();
+    await clickAndNavigate(button(page, 'Print view'));
     assert.ok((await page.getByRole('img').getAttribute('alt')).includes(signs[other]));
     assert.deepEqual(await drafts(), saved);
     await assertUnpublished();
@@ -692,7 +688,7 @@ for (const javaScriptEnabled of [false, true]) {
       await page.goto(origin + collection);
       await review(page, 'Fingerspeller', 'a a');
       await page.locator('section select').last().selectOption(flower);
-      await append(page).click();
+      await clickAndNavigate(append(page));
     }
     await appendVariant();
     const expected = [signs[phrase], signs[other], signs[flower]].join(' ');
@@ -703,7 +699,7 @@ for (const javaScriptEnabled of [false, true]) {
     assert.ok(await compare.getByText(signs[phrase], { exact: true }).isVisible());
     assert.ok(await compare.getByText(signs[other], { exact: true }).isVisible());
     await assertUnsaved(page, saved, javaScriptEnabled);
-    await page.getByRole('link', { name: 'Cancel', exact: true }).click();
+    await clickAndNavigate(page.getByRole('link', { name: 'Cancel', exact: true }));
     await page.goto(origin + create);
     assert.equal(await passage.inputValue(), signs[phrase]);
     assert.deepEqual((await owner.query("SELECT revision, payload->>'signtext' AS passage FROM drafts")).rows,
@@ -757,7 +753,7 @@ async function adminPage(t, javaScriptEnabled = false, viewport) {
   await owner.query(`INSERT INTO collection_grants (collection_id,principal_id,level,grantor_id,origin)
     SELECT $1,id,5,id,'manual' FROM principals`, [source]);
   await page.goto(origin + settings);
-  await button(page, 'Confirm recent sign-in').click();
+  await clickAndNavigate(button(page, 'Confirm recent sign-in'));
   return page;
 }
 
@@ -788,13 +784,13 @@ for (const javaScriptEnabled of [false, true]) {
         const initial = await mapping.getByRole('link').allTextContents();
         const down = mapping.getByRole('button', { name: new RegExp(move) });
         assert.ok(await down.evaluate(node => node.getBoundingClientRect().height >= 44));
-        if (width === 390) await down.tap();
-        else await down.press('Enter');
+        if (width === 390) await tapAndNavigate(down);
+        else await enterAndNavigate(down);
         await page.getByRole('alert').waitFor();
         if (width === 390 && locale === 'en') {
           await page.goBack();
           assert.deepEqual(await mapping.getByRole('link').allTextContents(), initial);
-          await down.tap();
+          await tapAndNavigate(down);
           await page.getByRole('alert').waitFor();
         }
         const ids = page.getByLabel(new RegExp(share));
@@ -835,19 +831,19 @@ test('an administrator can reverse preference, replace and clear a character use
   await spell([other, flower]);
   const mapping = page.getByRole('form', { name: 'a', exact: true });
   assert.equal(await mapping.getByRole('img').count(), 2);
-  await mapping.getByRole('button', { name: /Move up/ }).click();
+  await clickAndNavigate(mapping.getByRole('button', { name: /Move up/ }));
   const entries = page.locator('textarea[name=entries]');
   assert.equal(await entries.inputValue(), flower + '\n' + other);
-  await button(page, 'Save mapping').click();
+  await clickAndNavigate(button(page, 'Save mapping'));
   await spell([flower, other]);
-  await mapping.getByRole('button', { name: 'Edit' }).click();
+  await clickAndNavigate(mapping.getByRole('button', { name: 'Edit' }));
   assert.equal(await entries.inputValue(), flower + '\n' + other);
   await entries.fill(phrase);
-  await button(page, 'Save mapping').click();
+  await clickAndNavigate(button(page, 'Save mapping'));
   await spell([phrase]);
-  await mapping.getByRole('button', { name: /Remove/ }).click();
+  await clickAndNavigate(mapping.getByRole('button', { name: /Remove/ }));
   assert.equal(await entries.inputValue(), '');
-  await button(page, 'Save mapping').click();
+  await clickAndNavigate(button(page, 'Save mapping'));
   await spell([]);
 });
 
@@ -856,7 +852,7 @@ test('an expanded case fold stays editable without accepting multiple characters
   assert.equal(await saveMapping(page, 'ß', [flower, other]), 303);
   assert.equal(await saveMapping(page, 'ss', [phrase]), 422);
   await page.goto(origin + settings);
-  await page.getByRole('form', { name: 'ss', exact: true }).getByRole('button', { name: /Move down/ }).click();
+  await clickAndNavigate(page.getByRole('form', { name: 'ss', exact: true }).getByRole('button', { name: /Move down/ }));
   assert.equal(await submitStatus(page, button(page, 'Save mapping')), 303);
   await page.goto(origin + collection);
   await review(page, 'Fingerspeller', 'ẞ');
@@ -868,7 +864,7 @@ test('a stale change shows current mappings and can be corrected after another t
   const concurrent = await browserPage(t, false, false);
   await concurrent.context().addCookies(await page.context().cookies());
   await concurrent.goto(origin + settings);
-  await page.getByRole('form', { name: 'a', exact: true }).getByRole('button', { name: /Move up/ }).click();
+  await clickAndNavigate(page.getByRole('form', { name: 'a', exact: true }).getByRole('button', { name: /Move up/ }));
   assert.equal(await saveMapping(concurrent, 'A', []), 303);
   assert.equal(await submitStatus(page, button(page, 'Save mapping')), 409);
   assert.match(await page.getByRole('alert').innerText(), /Nothing changed/);

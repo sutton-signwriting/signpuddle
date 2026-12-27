@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { sample } from '../support/media.js';
+import { clickAndNavigate } from '../support/navigation.js';
 
 export function stagingAccessRequired(env, argument) {
   return env.CF_ACCESS_REQUIRED === '1' || argument === '--check-gate';
@@ -39,7 +40,7 @@ export async function browserSmoke(page, origin, cid, checkpoint) {
   assert.equal(await page.locator('#discard [name=draft]').inputValue(), '');
   await page.locator('#editor [name=terms]').fill(term);
   await page.locator('#editor [name=sign]').fill(sign);
-  await page.locator('#editor [value=save]').click();
+  await clickAndNavigate(page.locator('#editor [value=save]'));
   await page.getByText('Draft saved', { exact: true }).waitFor();
   await checkpoint('restart');
   // An expired token without renewal yields 401 here. Never follow a fresh login.
@@ -58,14 +59,14 @@ export async function browserSmoke(page, origin, cid, checkpoint) {
   await other.close();
   const late = 'Recovered ' + randomUUID();
   await page.locator('#editor [name=text]').fill(late);
-  await page.locator('#editor [value=publish]').click();
+  await clickAndNavigate(page.locator('#editor [value=publish]'));
   assert.ok(!(await page.content()).includes(late));
   await page.locator('a[href^="/auth/sign-in"]').click();
   await checkpoint('login');
   await page.waitForURL(create);
   assert.equal(await page.locator('#editor [name=text]').inputValue(), '');
   await page.getByText(late, { exact: true }).waitFor();
-  await page.locator('[value=restore]').click();
+  await clickAndNavigate(page.locator('[value=restore]'));
   assert.equal(await page.locator('#editor [name=text]').inputValue(), late);
   await page.goto(session);
   await page.getByText('Technical details', { exact: true }).click();
@@ -75,13 +76,13 @@ export async function browserSmoke(page, origin, cid, checkpoint) {
   assert.equal((await page.goto(create)).status(), 200);
   assert.equal(await page.locator('#editor [name=terms]').inputValue(), term);
   assert.equal(await page.locator('#editor [name=sign]').inputValue(), sign);
-  await page.locator('#editor [value=publish]').click();
+  await clickAndNavigate(page.locator('#editor [value=publish]'));
   await page.getByRole('heading', { name: term }).waitFor();
 
   const bytes = sample('png');
   const attach = page.locator('form[action$="/media"]');
   await attach.locator('input[type=file]').setInputFiles({ name: 'smoke.png', mimeType: 'image/png', buffer: bytes });
-  await attach.locator('button').click();
+  await clickAndNavigate(attach.locator('button'));
   const media = await page.locator('figure a[href^="/media/"]').getAttribute('href');
   const response = await get(origin + media);
   assert.equal(response.status(), 200);
@@ -94,7 +95,7 @@ export async function browserSmoke(page, origin, cid, checkpoint) {
   await page.locator('[name=file]').setInputFiles({
     name: 'smoke.json', mimeType: 'application/json', buffer: Buffer.from(upload),
   });
-  await page.locator('form[enctype] button').click();
+  await clickAndNavigate(page.locator('form[enctype] button'));
   const path = await page.locator('main a[href*="/imports/"]').getAttribute('href');
   await checkpoint('preview');
   await eventually(async () => {
@@ -102,7 +103,7 @@ export async function browserSmoke(page, origin, cid, checkpoint) {
     return page.locator('[value=approve]').isVisible();
   });
   await page.getByText(imported, { exact: true }).waitFor();
-  await page.locator('[value=approve]').click();
+  await clickAndNavigate(page.locator('[value=approve]'));
   await checkpoint('apply');
   await eventually(async () => {
     await page.goto(origin + path);

@@ -12,6 +12,7 @@ import { chromium } from 'playwright';
 import { createApp } from '../dist/app.js';
 import { formSender, grantConfirmation, submitWithReview, grantWebAccess, httpsFixture, login } from '../support/login.js';
 import { revisionForm } from '../support/media.js';
+import { clickAndNavigate, enterAndNavigate, navigate, tapAndNavigate } from '../support/navigation.js';
 import { docker, startDatabase } from '../support/service.js';
 
 const cid = '00000000-0000-4000-8000-000000000001';
@@ -816,7 +817,7 @@ test('Collection downloads and SignMaker load the same public files without expo
     assert.ok((await link.boundingBox()).y >= grid.y + grid.height);
   }
   assert.equal(await page.getByRole('link', { name: 'CSV' }).getAttribute('href'), '/exports/' + cid + '/entries.csv');
-  await page.getByRole('link', { name: 'SignMaker', exact: true }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'SignMaker', exact: true }));
   const use = page.getByRole('button', { name: 'Use current sign' });
   const input = page.locator('textarea[name=value]');
   await input.fill('unfinished');
@@ -850,7 +851,7 @@ test('Collection downloads and SignMaker load the same public files without expo
   }
   await input.fill(sign);
   const response = page.waitForResponse(page.url());
-  await page.getByRole('button', { name: 'Preview' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Preview' }));
   assert.equal((await response).status(), 404);
 });
 
@@ -1044,7 +1045,7 @@ test('automatic receipt checks show a running heartbeat, recover manually and cl
     await page.route(receipt, route => route.abort(), { times: 1 });
     await page.clock.fastForward(3500);
     await status.filter({ hasText: 'Service unavailable' }).waitFor();
-    await refresh.press('Enter');
+    await enterAndNavigate(refresh);
     await status.filter({ hasText: 'Entries processed 201' }).waitFor();
     await owner.query('DELETE FROM collection_grants');
     await page.clock.fastForward(3500);
@@ -1074,13 +1075,13 @@ for (const javaScriptEnabled of [false, true]) {
         assert.equal((await page.goto(url)).status(), 200);
         const panel = page.getByRole('region', { name: labels.downloads });
         assert.equal(await panel.getByRole('link').count(), 2);
-        await panel.getByRole('link', { name: 'JSON' }).press('Enter');
+        await enterAndNavigate(panel.getByRole('link', { name: 'JSON' }));
         const prepare = button(labels.prepare);
         await prepare.waitFor();
         assert.ok(await focused(prepare));
         assert.ok(await fits());
-        if (width === 390) await prepare.tap();
-        else await page.keyboard.press('Enter');
+        if (width === 390) await tapAndNavigate(prepare);
+        else await navigate(page, () => page.keyboard.press('Enter'));
         const refresh = link(labels.poll);
         await refresh.waitFor();
         assert.equal(await page.evaluate(() => document.dir), locale === 'ar' ? 'rtl' : 'ltr');
@@ -1091,18 +1092,18 @@ for (const javaScriptEnabled of [false, true]) {
         assert.ok(await fits());
         await interruptedDownload();
         if (javaScriptEnabled && width === 390) await page.clock.fastForward(3500);
-        else await page.keyboard.press('Enter');
+        else await navigate(page, () => page.keyboard.press('Enter'));
         const alert = page.getByRole('alert');
         assert.equal(await alert.innerText(), labels.timeout);
         assert.ok(await focused(alert));
         await page.keyboard.press('Tab');
         assert.ok(await focused(button(labels.retry)));
-        await page.keyboard.press('Enter');
+        await navigate(page, () => page.keyboard.press('Enter'));
         await refresh.waitFor();
         assert.ok(await focused(status));
         assert.equal(await work(), true);
         if (javaScriptEnabled) await page.clock.fastForward(3500);
-        else await refresh.press('Enter');
+        else await enterAndNavigate(refresh);
         const retrieve = link(labels.retrieve);
         await retrieve.waitFor();
         assert.ok((await status.innerText()).includes(labels.ready));
@@ -1113,7 +1114,7 @@ for (const javaScriptEnabled of [false, true]) {
         const event = page.waitForEvent('download');
         await page.keyboard.press('Enter');
         assert.equal(JSON.parse(await readFile(await (await event).path())).entries.length, 201);
-        await link('Jardim'.repeat(30)).press('Enter');
+        await enterAndNavigate(link('Jardim'.repeat(30)));
         await panel.waitFor();
         await page.goBack();
         await retrieve.waitFor();
@@ -1152,7 +1153,7 @@ for (const javaScriptEnabled of [false, true]) {
           assert.ok(expanded.includes(manifest.files[name].sha256));
         }
         assert.ok(await fits());
-        await link(labels.settings).press('Enter');
+        await enterAndNavigate(link(labels.settings));
         const alert = page.getByRole('alert');
         assert.equal(await alert.innerText(), labels.failure);
         assert.ok(await focused(alert));
@@ -1160,8 +1161,8 @@ for (const javaScriptEnabled of [false, true]) {
         const refresh = button(labels.refresh);
         assert.ok(await focused(refresh));
         assert.ok(await fits());
-        if (width === 390) await refresh.tap();
-        else await page.keyboard.press('Enter');
+        if (width === 390) await tapAndNavigate(refresh);
+        else await navigate(page, () => page.keyboard.press('Enter'));
         const status = page.getByRole('status');
         await button(labels.check).waitFor();
         assert.ok((await status.innerText()).includes(labels.queued));
@@ -1169,7 +1170,7 @@ for (const javaScriptEnabled of [false, true]) {
         assert.ok(await fits());
         assert.deepEqual(await (await fetch(base + 'manifest.json')).json(), manifest);
         assert.equal(await work(), true);
-        await button(labels.check).press('Enter');
+        await enterAndNavigate(button(labels.check));
         await page.getByText(labels.ready, { exact: false }).waitFor();
         assert.ok((await status.innerText()).includes(labels.ready));
         // Let the build status fragment take focus before moving it to the link.

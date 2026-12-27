@@ -1,4 +1,5 @@
 import { decodedWidth, revisionForm } from '../support/media.js';
+import { clickAndNavigate, enterAndNavigate, navigate, tapAndNavigate } from '../support/navigation.js';
 import { assignmentConfirmation, assignmentFields } from '../support/reassignment.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -71,21 +72,21 @@ async function browserPage(t, javaScriptEnabled = false, viewport) {
   const page = await context.newPage();
   page.setDefaultTimeout(4000);
   await page.goto(origin + collection);
-  await page.getByRole('link', { name: 'Sign in' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Sign in' }));
   return page;
 }
 
 test('without JS a writer saves unfinished FSW and resumes from My drafts after cancel', async t => {
   const page = await browserPage(t);
-  await page.getByText('New Entry', { exact: true }).click();
+  await clickAndNavigate(page.getByText('New Entry', { exact: true }));
   await page.locator('[name=sign]').fill('L520');
   await page.locator('[name=text]').fill('private <draft>');
-  await page.getByRole('button', { name: 'Save draft' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Save draft' }));
   assert.equal(page.url(), origin + create);
-  await page.getByText('Cancel').click();
+  await clickAndNavigate(page.getByText('Cancel'));
   assert.equal(page.url(), origin + collection);
-  await page.getByText('My drafts').click();
-  await page.getByRole('link', { name: /Jardim/ }).click();
+  await clickAndNavigate(page.getByText('My drafts'));
+  await clickAndNavigate(page.getByRole('link', { name: /Jardim/ }));
   assert.equal(await page.locator('[name=sign]').inputValue(), 'L520');
   assert.equal(await page.locator('[name=text]').inputValue(), 'private <draft>');
 });
@@ -93,7 +94,7 @@ test('without JS a writer saves unfinished FSW and resumes from My drafts after 
 test('a no-JS writer previews validated FSW, publishes ordered terms and edits the shared Entry', async t => {
   const page = await browserPage(t);
   await page.goto(origin + create);
-  const submit = name => page.getByRole('button', { name, exact: true }).click();
+  const submit = name => clickAndNavigate(page.getByRole('button', { name, exact: true }));
   const fill = (field, value) => page.locator('[name=' + field + ']').fill(value);
   await fill('sign', sign + 'junk');
   await fill('topic', '  Birds & trees  ');
@@ -123,7 +124,7 @@ test('a no-JS writer previews validated FSW, publishes ordered terms and edits t
   await owner.query('UPDATE collections SET registered_level=1 WHERE legacy_sgn=42');
   assert.equal((await page.request.get(url + '/edit')).status(), 200);
   await page.reload();
-  await page.getByText('Edit Entry').click();
+  await clickAndNavigate(page.getByText('Edit Entry'));
   assert.equal(await page.locator('[name=terms]').inputValue(), 'Arvore\nÁrvore');
   assert.equal(await page.getByLabel('Topic').inputValue(), 'Birds & trees');
   await fill('terms', 'Tree');
@@ -132,7 +133,7 @@ test('a no-JS writer previews validated FSW, publishes ordered terms and edits t
   const edited = await (await fetch(url)).text();
   assert.match(edited, /Tree/);
   assert.match(edited, /Birds &amp; trees/);
-  await page.getByText('My drafts').click();
+  await clickAndNavigate(page.getByText('My drafts'));
   assert.equal(await page.getByText(/Jardim/).count(), 0);
 });
 
@@ -243,11 +244,11 @@ for (const javaScriptEnabled of [false, true]) {
     const byline = page.getByLabel('Public credit for this edit');
     await byline.fill(credit);
     await page.getByRole('textbox', { name: 'Notes', exact: true }).fill('Revised note');
-    await page.getByRole('button', { name: 'Preview', exact: true }).press('Enter');
+    await enterAndNavigate(page.getByRole('button', { name: 'Preview', exact: true }));
     assert.equal(await byline.inputValue(), credit);
     await page.getByRole('button', { name: 'Publish', exact: true }).tap();
     await page.waitForURL(origin + entry);
-    await page.getByRole('link', { name: 'Edit Entry' }).click();
+    await clickAndNavigate(page.getByRole('link', { name: 'Edit Entry' }));
     assert.equal(await byline.inputValue(), '');
     await page.getByRole('button', { name: 'Publish', exact: true }).press('Enter');
     await page.waitForURL(origin + entry);
@@ -311,7 +312,7 @@ test('clearing only the public edit credit stays unsaved until explicitly saved'
   const page = await browserPage(t);
   await page.goto(origin + edit);
   const credit = page.getByLabel('Public credit for this edit');
-  const submit = name => page.getByRole('button', { name, exact: true }).click();
+  const submit = name => clickAndNavigate(page.getByRole('button', { name, exact: true }));
   await credit.fill('Previous credit');
   await submit('Save draft');
   assert.equal(await credit.inputValue(), 'Previous credit');
@@ -388,7 +389,7 @@ test('a late form deposits exactly once without a session and only the returning
   const page = await browserPage(t);
   await page.goto(origin + create);
   await page.locator('[name=text]').fill('saved copy');
-  await page.getByRole('button', { name: 'Save draft' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Save draft' }));
   const binding = await page.locator('[name=binding]').inputValue();
   const csrf = await page.locator('#editor [name=csrf]').inputValue();
   const fields = { binding, csrf, action: 'publish', sign, text: 'late copy' };
@@ -401,14 +402,14 @@ test('a late form deposits exactly once without a session and only the returning
   assert.equal((await post(create.replace('001/', '002/'), '', fields)).status, 403);
   await page.locator('[name=text]').fill(fields.text);
   await page.locator('[name=sign]').fill(sign);
-  await page.getByRole('button', { name: 'Publish' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Publish' }));
   assert.doesNotMatch(await page.content(), /saved copy|late copy/);
   assert.equal((await post(create, '', fields)).status, 403);
   assert.match(await (await get(collection)).text(), /Entries \(1\)/);
   const other = randomUUID();
   provider.response.profile = { sub: other };
   provider.response.claims = { sub: other };
-  await page.getByRole('link', { name: 'Sign in' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Sign in' }));
   assert.doesNotMatch(await page.content(), /saved copy|late copy/);
   await page.goto(origin + create);
   assert.doesNotMatch(await page.content(), /saved copy|late copy/);
@@ -421,7 +422,7 @@ test('a late form deposits exactly once without a session and only the returning
   await page.goto(origin + '/auth/sign-in?returnTo=' + create);
   assert.equal(await page.locator('[name=text]').inputValue(), 'saved copy');
   assert.match(await page.content(), /late copy/);
-  await page.getByRole('button', { name: 'Use this version' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Use this version' }));
   assert.equal(await page.locator('[name=text]').inputValue(), 'late copy');
   assert.equal(await page.getByText('Use this version').count(), 0);
 });
@@ -505,23 +506,23 @@ test('conflicting tabs keep both versions and require explicit discard of the se
   second.setDefaultTimeout(3000);
   await second.goto(origin + create);
   await page.locator('[name=text]').fill('first tab');
-  await page.getByRole('button', { name: 'Save draft' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Save draft' }));
   await second.locator('[name=text]').fill('other tab');
   await second.locator('[name=sign]').fill(sign);
   const response = second.waitForResponse(r => r.request().method() === 'POST');
-  await second.getByRole('button', { name: 'Publish' }).click();
+  await clickAndNavigate(second.getByRole('button', { name: 'Publish' }));
   assert.equal((await response).status(), 409);
-  await second.getByRole('link', { name: 'Resume draft' }).click();
+  await clickAndNavigate(second.getByRole('link', { name: 'Resume draft' }));
   assert.equal(await second.locator('[name=text]').inputValue(), 'first tab');
   assert.match(await second.content(), /other tab/);
-  await second.getByRole('button', { name: 'Use this version' }).click();
+  await clickAndNavigate(second.getByRole('button', { name: 'Use this version' }));
   await page.getByLabel('Confirm discard').check();
-  await page.getByRole('button', { name: 'Discard draft' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Discard draft' }));
   assert.match(await page.content(), /draft or Entry changed/);
   await second.getByRole('button', { name: 'Discard draft' }).click();
   assert.equal(await second.locator('[name=text]').inputValue(), 'other tab');
   await second.getByLabel('Confirm discard').check();
-  await second.getByRole('button', { name: 'Discard draft' }).click();
+  await clickAndNavigate(second.getByRole('button', { name: 'Discard draft' }));
   assert.equal(second.url(), origin + collection);
   await second.goto(origin + create);
   assert.equal(await second.locator('[name=text]').inputValue(), '');
@@ -534,7 +535,7 @@ test('deletion requires manage, recent sign-in, confirmation, current revision a
   await owner.query(`INSERT INTO collection_grants (collection_id,principal_id,level,grantor_id,origin)
     SELECT c.id,p.id,4,p.id,'manual' FROM collections c, principals p WHERE legacy_sgn=42`);
   await page.goto(origin + entry);
-  await page.getByRole('link', { name: 'Delete Entry' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Delete Entry' }));
   assert.match(await page.getByRole('main').innerText(), /Current revision 1/);
   const review = page.getByRole('main');
   assert.match(await review.innerText(), /Jardim/);
@@ -546,7 +547,7 @@ test('deletion requires manage, recent sign-in, confirmation, current revision a
     assert.ok(await decodedWidth(review.getByRole('img', { name, exact: true })) > 0);
   }
   assert.equal(await review.getByRole('checkbox').count(), 0);
-  await page.getByRole('button', { name: 'Confirm recent sign-in' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Confirm recent sign-in' }));
   await page.waitForURL(origin + path);
   assert.equal((await get(entry)).status, 200);
   assert.equal(await page.getByLabel('Confirm deletion').isChecked(), false);
@@ -582,7 +583,7 @@ test('deletion requires manage, recent sign-in, confirmation, current revision a
   withdraw = async id => { withdrawn = id; };
   await page.reload();
   await page.getByLabel('Confirm deletion').check();
-  await page.getByRole('button', { name: 'Delete Entry' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Delete Entry' }));
   assert.equal(page.url(), origin + collection);
   assert.equal(withdrawn, collection.split('/').at(-1));
   for (const url of [entry, entry + '/sign.svg', edit, path]) assert.equal((await get(url, cookie)).status, 404);
@@ -703,10 +704,10 @@ test('deleted work disappears from word and symbol search, Saved, Mine and My dr
     INSERT INTO collection_grants(collection_id,principal_id,level,grantor_id,origin)
     SELECT collection_id,p.id,4,p.id,'manual' FROM entries, principals p`);
   await page.goto(origin + entry);
-  await page.getByRole('button', { name: 'Save to account' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Save to account' }));
   await page.getByRole('button', { name: 'Remove from account' }).waitFor();
   await page.goto(origin + edit);
-  await page.getByRole('button', { name: 'Save draft' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Save draft' }));
   const read = async path => {
     const response = await page.request.get(origin + path);
     assert.equal(response.status(), 200);
@@ -718,7 +719,7 @@ test('deleted work disappears from word and symbol search, Saved, Mine and My dr
   assert.ok((await read('/en/drafts')).includes(edit));
   await page.goto(origin + entry + '/delete');
   await page.getByLabel('Confirm deletion').check();
-  await page.getByRole('button', { name: 'Delete Entry' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Delete Entry' }));
   await page.getByRole('status').filter({ hasText: 'Entry deleted.' }).waitFor();
   for (const path of paths) {
     const html = await read(path);
@@ -783,16 +784,16 @@ for (const javaScriptEnabled of [false, true]) {
         await page.keyboard.press('Tab');
         await focused(submit);
         await owner.query("UPDATE entries SET revision=2,text='Revised' WHERE id=$1", [row.id]);
-        await page.keyboard.press('Enter');
+        await navigate(page, () => page.keyboard.press('Enter'));
         await focused(page.getByRole('heading', { name: conflict }));
         await fits();
-        await link(current).click();
+        await clickAndNavigate(link(current));
         assert.equal(page.url(), url);
         assert.ok(await page.getByText('Revised', { exact: true }).isVisible());
-        await link(remove).click();
+        await clickAndNavigate(link(remove));
         assert.equal(await checkbox.isChecked(), false);
         await checkbox.check();
-        await submit.click();
+        await clickAndNavigate(submit);
         assert.equal(page.url(), root);
         const notice = page.getByRole('status').filter({ hasText: done });
         await focused(notice);
@@ -811,25 +812,25 @@ test('an Entry Owner with View can resume, recover and reconcile before publishi
     UPDATE entries SET owner_id=(SELECT id FROM principals)`);
   await page.goto(origin + edit);
   await page.locator('[name=text]').fill('my version');
-  await page.getByRole('button', { name: 'Save draft' }).click();
-  await page.getByText('My drafts').click();
-  await page.getByRole('link', { name: /Jardim/ }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Save draft' }));
+  await clickAndNavigate(page.getByText('My drafts'));
+  await clickAndNavigate(page.getByRole('link', { name: /Jardim/ }));
   assert.equal(await page.getByLabel('Description').inputValue(), 'my version');
   await owner.query(`UPDATE entries SET text='concurrent edit', revision=revision+1;
     UPDATE terms SET term='Pine', language=NULL`);
-  await page.getByRole('button', { name: 'Publish' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Publish' }));
   assert.match(await page.content(), /draft or Entry changed/);
   assert.match(await (await get(entry)).text(), /concurrent edit/);
-  await page.getByRole('link', { name: 'Resume draft' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Resume draft' }));
   assert.match(await page.getByRole('alert').innerText(), /review the current Entry/i);
-  await page.getByRole('button', { name: 'Use this version' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Use this version' }));
   assert.equal(await page.getByRole('button', { name: 'Publish' }).count(), 0);
   await page.getByRole('radio', { name: 'Keep draft my version' }).check();
   await page.getByRole('radio', { name: /Keep draft Flor Flower/ }).check();
-  await page.getByRole('button', { name: 'Save and review draft' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Save and review draft' }));
   assert.match(await (await get(entry)).text(), /concurrent edit/);
   assert.equal(await page.getByLabel('Description').inputValue(), 'my version');
-  await page.getByRole('button', { name: 'Publish' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Publish' }));
   assert.match(await (await get(entry)).text(), /my version/);
   assert.deepEqual((await owner.query('SELECT term, language FROM terms ORDER BY ordinal')).rows,
     [{ term: 'Flor', language: 'pt' }, { term: 'Flower', language: 'en' }]);
@@ -979,20 +980,20 @@ test('recovery forms follow autosaves and the reconciled draft remains editable 
   assert.ok(await compare.getByText('Draft revision 2').isVisible());
   assert.ok(await compare.getByText('Latest <private> note').isVisible());
   assert.ok(!await compare.getByLabel('Confirm discard').isChecked());
-  await restore.click();
+  await clickAndNavigate(restore);
   assert.deepEqual((await owner.query("SELECT revision, payload->>'text' AS text FROM drafts")).rows,
     [{ revision: 3, text: 'recovered work' }]);
   assert.equal(await page.locator('[name=text]').inputValue(), 'recovered work');
   await owner.query('UPDATE entries SET revision=revision+1');
   await page.reload();
   for (const radio of await page.getByRole('radio', { name: /^Keep draft/ }).all()) await radio.check();
-  await page.getByRole('button', { name: 'Save and review draft' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Save and review draft' }));
   assert.equal(await page.locator('[name=text]').inputValue(), 'recovered work');
   assert.equal(await credit.inputValue(), 'Recovered credit');
   assert.doesNotMatch(await (await get(entry)).text(), /Recovered credit|Autosaved credit/);
   await page.locator('[name=text]').fill('combined work');
   assert.match(await page.getByRole('status').innerText(), /Unsaved/);
-  await page.getByRole('button', { name: 'Save draft' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Save draft' }));
   assert.equal(await page.locator('[name=text]').inputValue(), 'combined work');
 });
 
@@ -1005,7 +1006,7 @@ test('editing text preserves multiline and literal backslash terms and their lan
   assert.equal(await page.getByLabel('Terms (one per line)').inputValue(), 'Two lines\\nwith a literal \\\\n\nFlower');
   await page.getByLabel('Description').fill('updated text');
   await page.getByLabel('Notes').fill('Unpublished <notes>');
-  await page.getByRole('button', { name: 'Preview' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Preview' }));
   const preview = page.getByRole('region', { name: 'Preview', exact: true });
   assert.equal(await preview.getByRole('heading', { name: /Two lines/ }).textContent(), term + ' · Flower');
   assert.equal(await preview.getByText(term).getAttribute('lang'), 'pt');
@@ -1015,7 +1016,7 @@ test('editing text preserves multiline and literal backslash terms and their lan
   }
   assert.doesNotMatch(await (await get(entry)).text(), /updated text|Unpublished/);
   assert.equal((await owner.query('SELECT FROM drafts')).rowCount, 0);
-  await page.getByRole('button', { name: 'Publish' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Publish' }));
   assert.equal(page.url(), origin + entry);
   assert.equal(await page.locator("h1").textContent(), term + " · Flower");
   assert.deepEqual((await owner.query('SELECT term, language FROM terms ORDER BY ordinal')).rows,
@@ -1061,6 +1062,10 @@ test('Login requiring interaction and subsequent application expiry preserve bot
   assert.match(await (await get(collection)).text(), /Entries \(1\)/);
 });
 
+function submitEditor(page, name) {
+  return navigate(page, () => editorButton(page)(name));
+}
+
 function editorButton(page) {
   return name => page.getByRole('button', { name, exact: true }).last().click();
 }
@@ -1089,7 +1094,7 @@ test('SignMaker keeps edits private until accepted and ignores window messages',
   await button('Cancel');
   assert.equal(await field.inputValue(), accepted);
   // An in-flight autosave can defer the form submission until after click returns.
-  await Promise.all([page.waitForEvent('load'), button('Save draft')]);
+  await submitEditor(page, 'Save draft');
   await page.reload();
   assert.equal(await field.inputValue(), accepted);
 });
@@ -1116,30 +1121,30 @@ test('SignText reuses the draft sign, edits one lane, reorders punctuation and r
   await page.getByText('Draft saved', { exact: true }).waitFor();
   await page.context().clearCookies();
   await page.goto(origin + collection);
-  await page.getByRole('link', { name: 'Sign in' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Sign in' }));
   await page.goto(origin + create);
   assert.equal(await passage.inputValue(), expected);
   await button('SignText');
   await button('Remove');
   await button('Cancel');
   assert.equal(await passage.inputValue(), expected);
-  await button('Publish');
+  await submitEditor(page, 'Publish');
   await page.locator('#signtext').waitFor();
   assert.equal(await page.locator('#signtext p[dir=ltr]').innerText(), expected);
 });
 
 test('Collection tools preview FSW without JavaScript and reject invalid or private editor requests', async t => {
   const page = await browserPage(t);
-  await page.getByRole('link', { name: 'SignMaker' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'SignMaker' }));
   await page.locator('[name=value]').fill(sign);
-  await page.getByRole('button', { name: 'Preview' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Preview' }));
   assert.equal(await page.locator('output').innerText(), sign);
-  await page.getByRole('button', { name: 'Search by sign' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Search by sign' }));
   assert.equal(await page.locator('[name=q]').inputValue(), sign);
   await page.goto(origin + create);
   await page.locator('[name=sign]').fill(sign);
   await page.locator('[name=signtext]').fill('S38700463x496 R520x520S10000490x490');
-  await page.getByRole('button', { name: 'Publish' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Publish' }));
   assert.equal(await page.locator('#signtext p[dir=ltr]').innerText(), 'S38700463x496 R520x520S10000490x490');
 
   const converted = await page.request.post(origin + collection + '/tools/signmaker', {
@@ -1176,6 +1181,7 @@ test('dragging from the palette transfers a sign to search without submitting th
   const popup = page.waitForEvent('popup');
   await page.getByRole('button', { name: 'Pesquisar por sinal' }).click();
   const search = await popup;
+  await search.waitForURL(origin + localized + '/search?type=sign');
   assert.equal(search.url(), origin + localized + '/search?type=sign');
   assert.match(await search.locator('[name=q]').inputValue(), /^M\d{3}x\d{3}S10000/);
   assert.equal(await page.locator('[name=sign]').inputValue(), '');
@@ -1213,7 +1219,7 @@ test('Accept after losing private Collection access leaves a recoverable draft f
   await page.getByRole('button', { name: 'Accept' }).click();
   await page.getByText(/Autosave stopped/).waitFor();
   await page.goto(origin + '/auth/sign-in?returnTo=' + create);
-  await page.getByRole('button', { name: 'Use this version' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Use this version' }));
   assert.equal(await page.locator('[name=sign]').inputValue(), 'M505x520S10000490x490');
 });
 
@@ -1320,7 +1326,7 @@ test('a writer can correct a pasted topic and publish retained fields across lan
         const submitted = page.waitForResponse(r => r.request().method() === 'POST' && r.url() === path + '/entries/new');
         await topic.fill('Plants\u2028Trees');
         const button = page.getByRole('button', { name: publish, exact: true });
-        if (!javaScriptEnabled) await button.press('Enter');
+        if (!javaScriptEnabled) await enterAndNavigate(button);
         assert.equal((await submitted).status(), 422);
         const message = page.getByRole(javaScriptEnabled ? 'status' : 'alert');
         await message.filter({ hasText: hint }).waitFor();
@@ -1369,7 +1375,7 @@ for (const javaScriptEnabled of [false, true]) {
         if (locale !== 'en') {
           const name = locale === 'ar' ? 'العربية' : 'Português (Brasil)';
           await page.locator('header summary').click();
-          await button(name).click();
+          await clickAndNavigate(button(name));
         }
         assert.equal(page.url(), path);
         assert.equal(await page.evaluate(() => document.dir), locale === 'ar' ? 'rtl' : 'ltr');
@@ -1380,7 +1386,7 @@ for (const javaScriptEnabled of [false, true]) {
         await field.fill(sign + ' junk');
         assert.equal(await field.evaluate(input => getComputedStyle(input).direction), 'ltr');
         const action = width === 768 ? publish : preview;
-        await button(action).press('Enter');
+        await enterAndNavigate(button(action));
         const alert = page.getByRole('alert').filter({ hasText: hint });
         await alert.waitFor();
         assert.ok((await alert.innerText()).includes(action));
@@ -1392,7 +1398,7 @@ for (const javaScriptEnabled of [false, true]) {
         assert.equal(await note.inputValue(), value);
         assert.ok(await fits());
         await field.fill(sign + ' S38700463x496');
-        await button(preview).press('Enter');
+        await enterAndNavigate(button(preview));
         const panel = page.getByRole('region', { name: preview, exact: true });
         assert.ok(await panel.getByText(value, { exact: true }).isVisible());
         assert.equal(await page.locator(':focus').innerText(), preview);
@@ -1403,7 +1409,7 @@ for (const javaScriptEnabled of [false, true]) {
         await page.waitForURL(/entries\/[a-f0-9-]{36}$/);
         const published = page.url();
         assert.ok(await page.getByText(value, { exact: true }).isVisible());
-        await page.getByRole('link', { name: edit, exact: true }).click();
+        await clickAndNavigate(page.getByRole('link', { name: edit, exact: true }));
         assert.equal(await note.inputValue(), value);
         await note.fill('Canceled change');
         await page.getByRole('link', { name: cancel, exact: true }).press('Enter');
@@ -1502,13 +1508,13 @@ test('terms must fit when reopened for editing and feedback preserves the attemp
   for (const value of ['x'.repeat(257), Array(16).fill('a'.repeat(254) + '\\').join('\n')]) {
     await terms.fill(value);
     for (const name of ['Preview', 'Publish']) {
-      await page.getByRole('button', { name, exact: true }).click();
+      await clickAndNavigate(page.getByRole('button', { name, exact: true }));
       assert.equal(await terms.inputValue(), value);
       assert.equal(await page.getByRole('button', { name, description: /4,096/ }).count(), 1);
     }
   }
   await page.getByLabel('Topic').fill('Two\u2028lines');
-  await page.getByRole('button', { name: 'Save draft' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Save draft' }));
   assert.match(await page.getByRole('alert').innerText(), /Save draft/);
   assert.equal(await page.getByLabel('Topic').inputValue(), 'Two\u2028lines');
   assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, 0);
@@ -1520,24 +1526,24 @@ test('changing language keeps unsaved corrections and never repeats publication 
   const field = page.locator('[name=sign]');
   await page.getByLabel('Notes').fill('Private author notes');
   await field.fill('L520');
-  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Preview', exact: true }));
   await page.locator('header summary').click();
-  await page.getByText('العربية', { exact: true }).click();
+  await clickAndNavigate(page.getByText('العربية', { exact: true }));
   assert.equal(page.url(), origin + create.replace('/en/', '/ar/'));
   assert.equal(await field.inputValue(), 'L520');
   assert.equal(await page.getByRole('textbox', { name: 'ملاحظات' }).inputValue(), 'Private author notes');
   assert.match(await page.getByRole('alert').innerText(), /معاينة/);
   assert.equal((await owner.query('SELECT FROM drafts')).rowCount, 0);
-  await page.getByRole('button', { name: 'نشر', exact: true }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'نشر', exact: true }));
   await field.fill(sign);
   await page.locator('header summary').click();
-  await page.getByText('English', { exact: true }).click();
+  await clickAndNavigate(page.getByText('English', { exact: true }));
   assert.equal(page.url(), origin + create);
   assert.equal(await field.inputValue(), sign);
-  await page.getByLabel('Topic').press('Enter');
+  await enterAndNavigate(page.getByLabel('Topic'));
   await page.getByRole('region', { name: 'Preview', exact: true }).waitFor();
   await page.locator('header summary').click();
-  await page.getByRole('button', { name: 'Português (Brasil)' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Português (Brasil)' }));
   const translated = page.getByRole('region', { name: 'Pré-visualizar', exact: true });
   assert.ok(await translated.getByText('Private author notes').isVisible());
   assert.equal(page.url(), origin + create.replace('/en/', '/pt-BR/'));
@@ -1548,7 +1554,7 @@ test('changing language keeps unsaved corrections and never repeats publication 
 test('language and preview report whether the displayed work still matches the saved draft', async t => {
   const page = await browserPage(t);
   await page.goto(origin + create);
-  const submit = name => page.getByRole('button', { name, exact: true }).click();
+  const submit = name => clickAndNavigate(page.getByRole('button', { name, exact: true }));
   await page.getByLabel('Sign (FSW)').fill(sign);
   await page.getByLabel('Notes').fill('Saved notes');
   await submit('Save draft');
@@ -1618,7 +1624,7 @@ for (const javaScriptEnabled of [false, true]) {
         const path = origin + create.replace('/en/', '/' + labels.locale + '/');
         const list = origin + '/' + labels.locale + '/drafts';
         const notes = tab => tab.getByRole('textbox', { name: labels.notes, exact: true });
-        const save = tab => tab.getByRole('button', { name: labels.save, exact: true }).press('Enter');
+        const save = tab => enterAndNavigate(tab.getByRole('button', { name: labels.save, exact: true }));
         const first = 'One\n' + labels.notes.repeat(45) + ' <&>';
         const other = 'Two\n' + labels.notes.repeat(45) + ' <&>';
         await page.goto(list);
@@ -1637,7 +1643,7 @@ for (const javaScriptEnabled of [false, true]) {
         await save(page);
         await notes(second).fill(other);
         await save(second);
-        await page.getByRole('link', { name: labels.cancel, exact: true }).press('Enter');
+        await enterAndNavigate(page.getByRole('link', { name: labels.cancel, exact: true }));
         await page.getByRole('link', { name: labels.drafts }).press('Enter');
         await page.waitForURL(list);
         await page.getByText(labels.revision + ' 1', { exact: true }).waitFor();
@@ -1655,13 +1661,13 @@ for (const javaScriptEnabled of [false, true]) {
         await discard.press('Enter');
         assert.ok(await compare.getByRole('checkbox', { name: labels.confirm }).evaluate(box => box === document.activeElement));
         await page.keyboard.press('Space');
-        await discard.press('Enter');
+        await enterAndNavigate(discard);
         assert.equal(await compare.count(), 0);
         assert.equal(await notes(page).inputValue(), first);
         assert.deepEqual((await owner.query("SELECT revision, payload->>'detail' AS notes FROM drafts")).rows,
           [{ revision: 1, notes: first }]);
         await page.getByRole('checkbox', { name: labels.confirm }).check();
-        await page.getByRole('button', { name: labels.remove, exact: true }).press('Enter');
+        await enterAndNavigate(page.getByRole('button', { name: labels.remove, exact: true }));
         await page.goto(list);
         assert.ok(await page.getByText(labels.empty).isVisible());
       }
@@ -2019,7 +2025,7 @@ for (const javaScriptEnabled of [false, true]) {
         const note = radio(labels.draft + ' ' + labels.notes);
         if (width < 1000) await note.tap();
         else await note.press('Space');
-        await button(labels.save).press('Enter');
+        await enterAndNavigate(button(labels.save));
         await page.getByText(labels.saved, { exact: true }).waitFor();
         assert.equal(await page.getByRole('textbox', { name: labels.notes, exact: true }).inputValue(), detail);
         assert.equal(await page.locator('[name=signtext]').inputValue(), sign);
@@ -2054,15 +2060,15 @@ test('switching language carries partial choices only for the same compared revi
   await page.goto(origin + edit);
   await page.getByRole('radio', { name: /Keep draft Private note/ }).check();
   await page.locator('header summary').click();
-  await page.getByText('Português (Brasil)', { exact: true }).click();
+  await clickAndNavigate(page.getByText('Português (Brasil)', { exact: true }));
   assert.equal(await page.getByRole('radio', { checked: true }).count(), 1);
   assert.ok(await page.getByRole('radio', { name: /Manter rascunho Private note/ }).isChecked());
   assert.equal(page.url(), origin + edit.replace('/en/', '/pt-BR/'));
   assert.equal((await post(edit, second, { ...await form(edit, second), ...newerEdit, detail: 'Third note', action: 'publish' })).status, 303);
   await page.locator('header summary').click();
-  await page.getByText('English', { exact: true }).click();
+  await clickAndNavigate(page.getByText('English', { exact: true }));
   assert.match(await page.getByRole('heading').innerText(), /draft or Entry changed/);
-  await page.getByRole('link', { name: 'Resume draft' }).click();
+  await clickAndNavigate(page.getByRole('link', { name: 'Resume draft' }));
   assert.equal(await page.getByRole('radio', { checked: true }).count(), 0);
   assert.ok(await page.getByRole('radio', { name: /Keep published Third note/ }).isVisible());
   assert.deepEqual((await owner.query('SELECT revision, base_revision FROM drafts')).rows, [{ revision: 1, base_revision: 1 }]);
@@ -2113,13 +2119,13 @@ test('a failed reconciliation retries only the choices against the same revision
   await owner.query('REVOKE UPDATE ON drafts FROM health_probe');
   try {
     const response = page.waitForResponse(r => r.url() === origin + edit && r.request().method() === 'POST');
-    await save.click();
+    await clickAndNavigate(save);
     assert.equal((await response).status(), 503);
   } finally {
     await owner.query('GRANT UPDATE ON drafts TO health_probe');
   }
   assert.doesNotMatch(await page.content(), /Private note|Published note|Pine|Oak/);
-  await page.getByRole('button', { name: 'Resume draft' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Resume draft' }));
   assert.equal(await page.getByRole('radio', { checked: true }).count(), 3);
   assert.ok(await page.getByRole('radio', { name: /Keep published Pine/ }).isChecked());
   assert.ok(await page.getByRole('radio', { name: /Keep draft Private note/ }).isChecked());
@@ -2136,11 +2142,11 @@ test('choosing draft terms preserves each original language through replacement,
   await page.getByRole('radio', { name: 'Keep draft Flor Flor' }).check();
   await page.getByRole('radio', { name: /Keep published R520/ }).check();
   await page.getByRole('radio', { name: /Keep published Published note/ }).check();
-  await page.getByRole('button', { name: 'Save and review draft' }).click();
-  await page.getByRole('button', { name: 'Preview' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Save and review draft' }));
+  await clickAndNavigate(page.getByRole('button', { name: 'Preview' }));
   const preview = page.getByRole('region', { name: 'Preview', exact: true });
   assert.deepEqual(await preview.getByText('Flor', { exact: true }).evaluateAll(terms => terms.map(term => term.lang)), ['pt', 'en']);
-  await page.getByRole('button', { name: 'Publish', exact: true }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Publish', exact: true }));
   assert.equal(page.url(), origin + entry);
   assert.deepEqual((await owner.query('SELECT term, language FROM terms ORDER BY ordinal')).rows,
     [{ term: 'Flor', language: 'pt' }, { term: 'Flor', language: 'en' }]);
@@ -2176,8 +2182,8 @@ test('the same spellings with lost language tags require an explicit choice', as
   assert.equal(await page.getByRole('radio').count(), 2);
   await page.getByRole('radio', { name: /Keep draft Flor Flower.*pt.*en/ }).check();
   assert.ok(await page.getByRole('radio', { name: /Keep published Flor Flower.*—.*—/ }).isVisible());
-  await page.getByRole('button', { name: 'Save and review draft' }).click();
-  await page.getByRole('button', { name: 'Publish', exact: true }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Save and review draft' }));
+  await clickAndNavigate(page.getByRole('button', { name: 'Publish', exact: true }));
   assert.deepEqual((await owner.query('SELECT term, language FROM terms ORDER BY ordinal')).rows,
     [{ term: 'Flor', language: 'pt' }, { term: 'Flower', language: 'en' }]);
 });
@@ -2202,7 +2208,7 @@ test('SignMaker keeps invalid FSW focused for correction before preview', async 
   await page.goto(origin + collection + '/tools/signmaker');
   const input = page.locator('textarea[name=value]');
   await input.fill('unfinished');
-  await editorButton(page)('Preview');
+  await submitEditor(page, 'Preview');
   assert.equal(await input.inputValue(), 'unfinished');
   assert.ok(await input.evaluate(el => el === document.activeElement && el.ariaInvalid === 'true'));
 });
@@ -2284,14 +2290,14 @@ test('localized SignMaker previews an edited Entry seed and hands it to Customiz
         }
         assert.equal(page.url(), path);
         assert.equal(await field.inputValue(), edited);
-        await editorButton(page)(preview);
+        await submitEditor(page, preview);
         assert.equal(await page.locator('output').innerText(), edited);
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         await page.goBack();
         assert.equal(page.url(), path);
         assert.equal(await field.inputValue(), edited);
-        await editorButton(page)(preview);
-        await editorButton(page)(customize);
+        await submitEditor(page, preview);
+        await submitEditor(page, customize);
         assert.equal(page.url(), root + 'customize');
         assert.equal(await page.locator('textarea').inputValue(), edited);
       }
@@ -2323,13 +2329,13 @@ test('correcting standalone FSW clears the error and retires outdated preview ac
   await page.goto(origin + collection + '/tools/signmaker');
   const field = page.locator('textarea[name=value]');
   await field.fill('unfinished');
-  await editorButton(page)('Preview');
+  await submitEditor(page, 'Preview');
   const error = page.getByText(/Invalid SignWriting/);
   await error.waitFor();
   await field.fill(sign);
   assert.ok(await error.isHidden());
   assert.equal(await page.getByRole('alert').filter({ visible: true }).count(), 0);
-  await editorButton(page)('Preview');
+  await submitEditor(page, 'Preview');
   const customize = page.getByRole('button', { name: 'Customize' });
   await customize.waitFor();
   await editorButton(page)('SignMaker');
@@ -2338,7 +2344,7 @@ test('correcting standalone FSW clears the error and retires outdated preview ac
   await page.getByRole('dialog').waitFor({ state: 'hidden' });
   assert.ok(await customize.isHidden());
   assert.ok(await page.getByRole('button', { name: 'Search by sign' }).isHidden());
-  await editorButton(page)('Preview');
+  await submitEditor(page, 'Preview');
   assert.equal(await page.locator('output').innerText(), 'R520x520S10000490x490');
 });
 
@@ -2447,7 +2453,7 @@ for (const javaScriptEnabled of [false, true]) {
         await page.goto(root + 'signtext');
         assert.equal(await field.inputValue(), '');
         await field.fill('unfinished');
-        await editorButton(page)(preview);
+        await submitEditor(page, preview);
         assert.ok(await field.evaluate(el => el === document.activeElement && el.ariaInvalid === 'true'));
         assert.equal(await field.inputValue(), 'unfinished');
         assert.ok(await page.getByRole('alert').filter({ hasText: /\S/ }).innerText());
@@ -2471,15 +2477,15 @@ for (const javaScriptEnabled of [false, true]) {
           await field.fill(edited);
         }
         assert.equal(await field.inputValue(), edited);
-        await editorButton(page)(preview);
+        await submitEditor(page, preview);
         assert.equal(await page.locator('output').innerText(), edited);
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         await page.goBack();
         assert.equal(page.url(), path);
         assert.equal(await field.inputValue(), edited);
-        await editorButton(page)(preview);
+        await submitEditor(page, preview);
         const handoff = page.waitForResponse(r => r.url() === root + 'columnmaker' && r.request().method() === 'POST');
-        await editorButton(page)(columns);
+        await submitEditor(page, columns);
         assert.equal((await handoff).headers()['cache-control'], 'private, no-store');
         assert.equal(await page.locator('textarea').inputValue(), edited);
       }
@@ -2887,20 +2893,20 @@ for (const javaScriptEnabled of [false, true]) {
         assert.equal(await page.evaluate(() => document.dir), locale === 'ar' ? 'rtl' : 'ltr');
         await link(mine).focus();
         assert.ok(await link(mine).evaluate(el => document.activeElement === el && el.offsetHeight >= 44));
-        await link(mine).press('Enter');
+        await enterAndNavigate(link(mine));
         assert.equal(await link(mine).getAttribute('aria-current'), 'page');
         await fits();
         const card = page.getByRole('link', { name: /Magnolia/ });
-        await card.tap();
+        await tapAndNavigate(card);
         await link(editLabel).waitFor();
         await fits();
         await page.goBack();
         assert.equal(page.url(), root + '?list=mine');
-        await card.press('Enter');
-        await link(editLabel).press('Enter');
+        await enterAndNavigate(card);
+        await enterAndNavigate(link(editLabel));
         const field = page.locator('[name=sign]');
         await field.fill('unfinished');
-        const submit = name => page.getByRole('button', { name, exact: true }).press('Enter');
+        const submit = name => enterAndNavigate(page.getByRole('button', { name, exact: true }));
         await submit(publish);
         assert.ok(await page.getByRole('alert').filter({ hasText: invalid }).isVisible());
         assert.ok(await field.evaluate(el => document.activeElement === el));
@@ -3146,7 +3152,7 @@ for (const bulk of [false, true]) for (const javaScriptEnabled of [false, true])
     const count = bulk ? 2 : 1;
     const start = bulk ? contributions : reassign;
     await page.goto(origin + start);
-    await page.getByRole('button', { name: 'Confirm recent sign-in' }).click();
+    await clickAndNavigate(page.getByRole('button', { name: 'Confirm recent sign-in' }));
     await page.waitForURL(origin + start);
     const link = name => page.getByRole('link', { name, exact: true });
     const button = name => page.getByRole('button', { name, exact: true });
@@ -3166,7 +3172,7 @@ for (const bulk of [false, true]) for (const javaScriptEnabled of [false, true])
       for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
         await page.setViewportSize({ width, height });
         await page.goto(url);
-        await link(open).press('Enter');
+        await enterAndNavigate(link(open));
         await page.goBack();
         assert.equal(page.url(), url);
         await link(open).tap();
@@ -3179,7 +3185,7 @@ for (const bulk of [false, true]) for (const javaScriptEnabled of [false, true])
           await contributor.selectOption(current);
         }
         await input.fill('unknown');
-        await button(review).press('Enter');
+        await enterAndNavigate(button(review));
         assert.equal(await page.getByRole('alert').innerText(), invalid);
         assert.equal(await input.inputValue(), 'unknown');
         await input.and(page.locator(':focus')).waitFor();
@@ -3187,20 +3193,20 @@ for (const bulk of [false, true]) for (const javaScriptEnabled of [false, true])
         await fits();
         const next = accounts.find(a => a.id !== current).id;
         await input.fill(next);
-        await button(review).tap();
+        await tapAndNavigate(button(review));
         await page.getByRole('heading', { name: review }).and(page.locator(':focus')).waitFor();
         for (const id of [current, next]) assert.ok(await page.getByText(id, { exact: true }).isVisible());
         await fits();
-        await link(cancel).press('Enter');
+        await enterAndNavigate(link(cancel));
         assert.equal(page.url(), url);
         assert.deepEqual(await ownersByNumber(), Array(count).fill(current));
         assert.equal((await owner.query('SELECT FROM audit_events')).rowCount, transfers * count);
         assert.equal(await page.getByText(done, { exact: true }).count(), 0);
-        await link(open).press('Enter');
+        await enterAndNavigate(link(open));
         if (bulk) await contributor.selectOption(current);
         await input.fill(next);
-        await button(review).press('Enter');
-        await button(confirm).press('Enter');
+        await enterAndNavigate(button(review));
+        await enterAndNavigate(button(confirm));
         await page.waitForURL(bulk ? url + '/reassign' : url);
         await page.getByRole('status').filter({ hasText: done }).and(page.locator(':focus')).waitFor();
         await fits();

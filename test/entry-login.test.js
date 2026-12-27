@@ -8,6 +8,7 @@ import express from 'express';
 import { Client, Pool } from 'pg';
 import { createApp } from '../dist/app.js';
 import { grantWebAccess, httpsFixture, login } from '../support/login.js';
+import { clickAndNavigate, navigate, tapAndNavigate } from '../support/navigation.js';
 import { startDatabase } from '../support/service.js';
 import { roses } from '../support/roses.js';
 
@@ -327,11 +328,12 @@ async function interactiveReader(t) {
 
 async function openLogin(page, enhanced, activate) {
   if (!enhanced) {
-    await activate();
+    await navigate(page, activate);
     return page;
   }
   const [popup] = await Promise.all([page.context().waitForEvent('page', { timeout: 5000 }), activate()]);
   popup.setDefaultTimeout(5000);
+  await popup.waitForURL(url => url.protocol === 'https:');
   const waiting = page.getByRole('dialog');
   assert.ok(await waiting.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight
     && el.querySelector('button') === document.activeElement && el.querySelector('a').offsetHeight >= 44));
@@ -340,9 +342,8 @@ async function openLogin(page, enhanced, activate) {
 
 async function returnFromLogin(page, login, choice, url) {
   await Promise.all([
-    page.waitForEvent('domcontentloaded'),
     login === page || login.waitForEvent('close'),
-    login.getByRole('button', { name: choice }).click(),
+    navigate(page, () => login.getByRole('button', { name: choice }).click()),
   ]);
   await page.waitForURL(url);
 }
@@ -364,7 +365,7 @@ test('localized readers keep visit bookmarks through cancellation and return sig
         if (request.url().startsWith(issuer + '/authorize')) authorizations.push(request);
       });
       await page.goto(url);
-      await page.getByRole('button', { name: add }).click();
+      await clickAndNavigate(page.getByRole('button', { name: add }));
       await page.getByRole('button', { name: remove }).waitFor();
       for (const [width, height, outcome] of [[390, 844, 'cancel'], [768, 1024, 'decline'], [1440, 900, 'allow']]) {
         await page.setViewportSize({ width, height });
@@ -376,7 +377,7 @@ test('localized readers keep visit bookmarks through cancellation and return sig
         await login.getByRole('button', { name: 'Continue' }).waitFor();
         assert.equal(new URL(login.url()).origin, issuer);
         assert.equal(provider.pushes.at(-1).ui_locales, locale);
-        if (outcome !== 'cancel') await login.getByRole('button', { name: 'Continue' }).click();
+        if (outcome !== 'cancel') await clickAndNavigate(login.getByRole('button', { name: 'Continue' }));
         await returnFromLogin(page, login, outcome === 'allow' ? 'Allow' : 'Cancel', url);
         assert.equal(await page.locator('html').getAttribute('lang'), locale);
         assert.match(await page.getByRole('heading', { level: 1 }).innerText(), /Flower/);
@@ -679,10 +680,8 @@ test('localized returned saves keep visit bookmarks and focus through both cance
       };
       provider.response.profile = { locale: locale === 'ar' ? 'pt-BR' : 'ar' };
       await page.goto(url);
-      await button(visit).tap();
+      await tapAndNavigate(button(visit));
       await button(bookmarked).waitFor();
-      // The Entry images above the save link can shift the scroll position as they load.
-      await page.waitForLoadState('load');
       const [bookmark] = (await page.context().cookies(site)).filter(c => c.name === '__Host-signpuddle-visit');
       for (const [width, height, outcome] of [[390, 844, 'cancel'], [768, 1024, 'decline'], [1440, 900, 'allow']]) {
         await page.setViewportSize({ width, height });
@@ -696,7 +695,7 @@ test('localized returned saves keep visit bookmarks and focus through both cance
         const pushed = provider.pushes.at(-1);
         assert.equal(pushed.signpuddle, 'save:1');
         assert.equal(pushed.ui_locales, locale);
-        if (outcome !== 'cancel') await login.getByRole('button', { name: 'Continue' }).tap();
+        if (outcome !== 'cancel') await tapAndNavigate(login.getByRole('button', { name: 'Continue' }));
         if (outcome === 'allow') {
           await owner.query(`UPDATE auth_transactions SET save_expires_at=clock_timestamp()
             WHERE state_digest=sha256(convert_to($1, 'UTF8'))`, [pushed.state]);
@@ -726,11 +725,11 @@ test('localized returned saves keep visit bookmarks and focus through both cance
         await page.keyboard.press('Tab');
         await checkFocus(button(label));
         await saves(0);
-        await page.keyboard.press('Enter');
+        await navigate(page, () => page.keyboard.press('Enter'));
       }
       await page.getByText(saved, { exact: true }).waitFor();
       await saves(1);
-      await page.locator('a[rel=up]').click();
+      await clickAndNavigate(page.locator('a[rel=up]'));
       assert.ok(page.url().endsWith('/search?q=Flower&mode=exact&selected=' + eid + '&layout=reader#card-' + eid));
       await page.goBack();
       await page.getByText(saved, { exact: true }).waitFor();
@@ -842,11 +841,11 @@ test('a returned save on a matched position keeps focus on the hit and shows the
     page.setDefaultTimeout(4000);
     await page.goto(path);
     const login = await openLogin(page, javaScriptEnabled, () => page.getByRole('link', { name: 'تسجيل الدخول للحفظ' }).click());
-    await login.getByRole('button', { name: 'Continue' }).click();
+    await clickAndNavigate(login.getByRole('button', { name: 'Continue' }));
     await returnFromLogin(page, login, 'Allow', path + '#signtext-2');
     assert.equal(await page.locator(':focus').getAttribute('id'), 'signtext-2');
     await saves(0);
-    await page.getByRole('button', { name: 'حفظ في الحساب' }).click();
+    await clickAndNavigate(page.getByRole('button', { name: 'حفظ في الحساب' }));
     await page.getByRole('button', { name: 'إزالة من الحساب' }).waitFor();
     assert.equal(page.url(), path + '#signtext-2');
     assert.equal(await page.locator(':focus').getAttribute('id'), 'signtext-2');
@@ -916,16 +915,17 @@ test('a closed reader leaves a safe localized return link after the window finis
   const [popup] = await Promise.all([
     context.waitForEvent('page'), page.getByRole('link', { name: 'Entrar para salvar' }).click(),
   ]);
-  await popup.getByRole('button', { name: 'Continue' }).click();
+  await popup.waitForURL(url => url.origin === issuer);
+  await clickAndNavigate(popup.getByRole('button', { name: 'Continue' }));
   await popup.clock.install();
   await page.close();
-  await popup.getByRole('button', { name: 'Allow' }).click();
+  await clickAndNavigate(popup.getByRole('button', { name: 'Allow' }));
   const back = popup.getByRole('link', { name: 'Voltar à entrada' });
   await back.waitFor();
   await popup.clock.fastForward(2000);
   assert.ok(!popup.isClosed());
   assert.equal(await back.evaluate(el => el.href), url);
-  await back.click();
+  await clickAndNavigate(back);
   await popup.getByRole('button', { name: 'Salvar na conta' }).waitFor();
   assert.equal(popup.url(), url);
   await saves(0);
@@ -955,11 +955,11 @@ test('blocked popups, unavailable channels and Use this tab follow the ordinary 
     const login = await openLogin(page, mode === 'same-tab', () => link.click());
     if (login !== page) {
       await login.getByRole('button', { name: 'Continue' }).waitFor();
-      await page.getByRole('link', { name: 'Use this tab' }).click();
+      await clickAndNavigate(page.getByRole('link', { name: 'Use this tab' }));
     } else {
       assert.equal(page.context().pages().length, 1);
     }
-    await page.getByRole('button', { name: 'Continue' }).click();
+    await clickAndNavigate(page.getByRole('button', { name: 'Continue' }));
     assert.deepEqual(requests, [ordinary]);
     assert.equal(provider.pushes.at(-1).signpuddle, 'save:1');
     await returnFromLogin(page, page, 'Allow', englishEntry);
@@ -980,7 +980,7 @@ test('a dismissed window cannot sign in, and closing and retrying isolate comple
   const start = page.getByRole('link', { name: 'Sign in to save' });
   async function again() {
     const login = await openLogin(page, true, () => start.click());
-    await login.getByRole('button', { name: 'Continue' }).click();
+    await clickAndNavigate(login.getByRole('button', { name: 'Continue' }));
     const url = requests.findLast(request => request.url().startsWith(site + '/auth/sign-in')).url();
     return { login, channel: new URL(url).searchParams.get('window') };
   }
@@ -988,7 +988,7 @@ test('a dismissed window cannot sign in, and closing and retrying isolate comple
   await page.getByRole('button', { name: 'Keep reading' }).click();
   assert.ok(await start.evaluate(el => el === document.activeElement));
   const before = await sessionState();
-  await first.login.getByRole('button', { name: 'Allow' }).click();
+  await clickAndNavigate(first.login.getByRole('button', { name: 'Allow' }));
   await first.login.getByRole('heading', { name: /Unable to complete/ }).waitFor();
   assert.deepEqual(await sessionState(), before);
   const second = await again();
@@ -1040,13 +1040,13 @@ test('a competing reader supersedes the old window and the new reader rechecks t
   const first = await context.newPage();
   await first.goto(englishEntry);
   const older = await openLogin(first, true, () => first.getByRole('link', { name: 'Sign in', exact: true }).click());
-  await older.getByRole('button', { name: 'Continue' }).click();
+  await clickAndNavigate(older.getByRole('button', { name: 'Continue' }));
   const reader = await context.newPage();
   await reader.goto(englishEntry);
   const save = reader.getByRole('link', { name: 'Sign in to save' });
   const latest = await openLogin(reader, true, () => save.click());
-  await latest.getByRole('button', { name: 'Continue' }).click();
-  await older.getByRole('button', { name: 'Allow' }).click();
+  await clickAndNavigate(latest.getByRole('button', { name: 'Continue' }));
+  await clickAndNavigate(older.getByRole('button', { name: 'Allow' }));
   await older.getByRole('heading', { name: /Unable to complete/ }).waitFor();
   await first.getByRole('dialog').waitFor({ state: 'hidden' });
   assert.ok(await reader.getByRole('dialog').isVisible());
@@ -1098,7 +1098,7 @@ test('the returning reader keeps visit frequency and drops a stale selection bef
   read.setDefaultTimeout(5000);
   for (const visitor of [page, read]) {
     await visitor.goto(site + entry);
-    await visitor.getByRole('button', { name: 'حفظ' }).click();
+    await clickAndNavigate(visitor.getByRole('button', { name: 'حفظ' }));
     await visitor.getByRole('button', { name: 'تم الحفظ لهذه الزيارة' }).waitFor();
   }
   const returned = report.replace('list=saved', 'list=visit');
@@ -1106,13 +1106,13 @@ test('the returning reader keeps visit frequency and drops a stale selection bef
   await read.getByRole('link', { name: 'تسجيل الدخول', exact: true }).focus();
   await read.evaluate(() => scrollTo(0, 80));
   const reading = await openLogin(read, true, () => read.keyboard.press('Enter'));
-  await reading.getByRole('button', { name: 'Continue' }).click();
+  await clickAndNavigate(reading.getByRole('button', { name: 'Continue' }));
   await returnFromLogin(read, reading, 'Allow', returned + '&focus=spatial.S100');
   assert.equal(await read.locator(':focus').innerText(), 'جلستي');
   await read.waitForFunction(() => scrollY === 80);
   await page.goto(report + selection + focus);
   const login = await openLogin(page, true, () => page.getByRole('link', { name: 'تسجيل الدخول', exact: true }).click());
-  await login.getByRole('button', { name: 'Continue' }).click();
+  await clickAndNavigate(login.getByRole('button', { name: 'Continue' }));
   await returnFromLogin(page, login, 'Allow', returned + focus + '#sign-1');
   assert.equal(await page.locator(':focus').getAttribute('id'), 'sign-1');
   assert.doesNotMatch(await page.locator('a[rel=up]').getAttribute('href'), /returnSelected|returnHit/);
@@ -1160,7 +1160,7 @@ test('a delayed push cannot overwrite the binding of a retry', async t => {
   ]);
   await page.getByRole('button', { name: 'Keep reading' }).click();
   const latest = await openLogin(page, true, () => page.getByRole('link', { name: 'Sign in', exact: true }).click());
-  await latest.getByRole('button', { name: 'Continue' }).click();
+  await clickAndNavigate(latest.getByRole('button', { name: 'Continue' }));
   push.release();
   await old.getByRole('button', { name: 'Continue' }).waitFor({ timeout: 5000 });
   await returnFromLogin(page, latest, 'Allow', englishEntry);
@@ -1176,10 +1176,10 @@ test('Keep reading during UserInfo prevents session creation and preserves the n
   await page.goto(englishEntry);
   const start = () => page.getByRole('link', { name: 'Sign in to save' }).click();
   const first = await openLogin(page, true, start);
-  await first.getByRole('button', { name: 'Continue' }).click();
+  await clickAndNavigate(first.getByRole('button', { name: 'Continue' }));
   const before = await sessionState();
   const userInfo = pauseLogin(t, 'onUserInfo');
-  const submitting = first.getByRole('button', { name: 'Allow' }).click();
+  const submitting = clickAndNavigate(first.getByRole('button', { name: 'Allow' }));
   await userInfo.reached;
   const [dismissal] = await Promise.all([
     page.waitForResponse(site + '/auth/dismiss-window'),
@@ -1191,7 +1191,7 @@ test('Keep reading during UserInfo prevents session creation and preserves the n
   assert.deepEqual(await sessionState(), before);
   assert.ok(!(await page.context().cookies(site)).some(c => c.name === '__Host-signpuddle'));
   const retry = await openLogin(page, true, start);
-  await retry.getByRole('button', { name: 'Continue' }).click();
+  await clickAndNavigate(retry.getByRole('button', { name: 'Continue' }));
   await returnFromLogin(page, retry, 'Allow', englishEntry);
   await page.getByRole('button', { name: 'Save to account' }).waitFor();
   await saves(0);
@@ -1237,13 +1237,13 @@ test('only the latest Entry attempt can finish when windows compete with ordinar
     async function begin(enhanced) {
       const page = enhanced ? reader : ordinary;
       const login = await openLogin(page, enhanced, () => page.getByRole('link', { name: 'Sign in to save' }).click());
-      await login.getByRole('button', { name: 'Continue' }).click();
+      await clickAndNavigate(login.getByRole('button', { name: 'Continue' }));
       return login;
     }
     const before = await sessionState();
     const older = await begin(popupFirst);
     const latest = await begin(!popupFirst);
-    await older.getByRole('button', { name: 'Allow' }).click();
+    await clickAndNavigate(older.getByRole('button', { name: 'Allow' }));
     assert.deepEqual(await sessionState(), before);
     await older.getByRole('heading', { name: /Unable to complete/ }).waitFor();
     await returnFromLogin(popupFirst ? ordinary : reader, latest, 'Allow', englishEntry);
@@ -1273,18 +1273,18 @@ async function openTask(page, javaScriptEnabled, locale, label) {
 }
 
 async function register(login, email) {
-  await login.getByRole('button', { name: 'Create account' }).click();
+  await clickAndNavigate(login.getByRole('button', { name: 'Create account' }));
   await login.getByLabel('Email').fill(email);
   await login.getByLabel('Password').fill('synthetic first password');
-  await login.getByRole('button', { name: 'Create account' }).click();
+  await clickAndNavigate(login.getByRole('button', { name: 'Create account' }));
   assert.match(await login.locator('body').innerText(), /Entry 1 · test\.signpuddle\.org/);
   const code = latestMailFor(email).match(/\b\d{6}\b/)[0];
   await login.getByLabel('Verification code').fill('000000');
-  await login.getByRole('button', { name: 'Verify email' }).click();
+  await clickAndNavigate(login.getByRole('button', { name: 'Verify email' }));
   assert.doesNotMatch(await login.content(), /HistoricalWriter|DeferredWriter/);
   assert.equal(provider.interactions.accounts.has(email), false);
   await login.getByLabel('Verification code').fill(code);
-  await login.getByRole('button', { name: 'Verify email' }).click();
+  await clickAndNavigate(login.getByRole('button', { name: 'Verify email' }));
 }
 
 async function checkSubject(page, subject) {
@@ -1326,7 +1326,7 @@ async function confirmTask({ page, login, url, pushed }, task, sub, expired = fa
     await page.getByText(/Nothing was saved/).waitFor();
     assert.equal(await page.getByRole('button', { name: task.confirm }).count(), 0);
     await saves(0);
-    await page.getByRole('button', { name: 'Start again' }).click();
+    await clickAndNavigate(page.getByRole('button', { name: 'Start again' }));
   }
   const feedback = page.getByText(task.feedback, { exact: true });
   for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
@@ -1337,7 +1337,7 @@ async function confirmTask({ page, login, url, pushed }, task, sub, expired = fa
   await page.keyboard.press('Tab');
   assert.equal(await page.locator(':focus').innerText(), task.confirm);
   await saves(0);
-  await page.keyboard.press('Enter');
+  await navigate(page, () => page.keyboard.press('Enter'));
   await page.getByText(task.saved, { exact: true }).waitFor();
   assert.equal(page.url(), url + '#bookmark-' + eid);
   assert.deepEqual((await owner.query(`SELECT p.subject, s.entry_id FROM saved_entries s
@@ -1361,10 +1361,10 @@ test('registration with no matches, partial linking or Skip for now keeps the lo
       const skip = task.locale === 'en';
       if (matches.length) {
         await noPartnerSession(page);
-        if (skip) await login.getByRole('button', { name: 'Skip for now' }).click();
+        if (skip) await clickAndNavigate(login.getByRole('button', { name: 'Skip for now' }));
         else {
           await login.getByLabel('HistoricalWriter').check();
-          await login.getByRole('button', { name: 'Confirm choices' }).click();
+          await clickAndNavigate(login.getByRole('button', { name: 'Confirm choices' }));
         }
         assert.deepEqual(account.linked, skip ? [] : ['HistoricalWriter']);
         assert.deepEqual(account.deferred, skip ? matches : ['DeferredWriter']);
@@ -1376,9 +1376,9 @@ test('registration with no matches, partial linking or Skip for now keeps the lo
 
 const replacement = 'synthetic replacement';
 async function requestReset(login, email) {
-  await login.getByRole('button', { name: 'Request a password reset' }).click();
+  await clickAndNavigate(login.getByRole('button', { name: 'Request a password reset' }));
   await login.getByLabel('Email').fill(email);
-  await login.getByRole('button', { name: 'Request a password reset' }).click();
+  await clickAndNavigate(login.getByRole('button', { name: 'Request a password reset' }));
   return login.getByRole('status').innerText();
 }
 
@@ -1397,14 +1397,14 @@ function resetLink(email) {
 async function completeReset(login, link) {
   assert.equal((await login.goto(link)).status(), 200);
   await login.getByLabel('Password').fill(replacement);
-  await login.getByRole('button', { name: 'Reset password' }).click();
+  await clickAndNavigate(login.getByRole('button', { name: 'Reset password' }));
   assert.equal(await login.getByRole('status').innerText(), 'Password reset');
 }
 
 async function enterCredentials(login, email, password) {
   await login.getByLabel('Email').fill(email);
   await login.getByLabel('Password').fill(password);
-  await login.getByRole('button', { name: 'Sign in' }).click();
+  await clickAndNavigate(login.getByRole('button', { name: 'Sign in' }));
 }
 
 test('recovery requires the latest link, renewed sign-in by the same account and consent', async t => {
@@ -1423,16 +1423,16 @@ test('recovery requires the latest link, renewed sign-in by the same account and
       const count = mail.length;
       const neutral = await requestReset(login, 'unknown@example.test');
       assert.equal(mail.length, count);
-      await login.getByRole('button', { name: 'Sign in' }).click();
+      await clickAndNavigate(login.getByRole('button', { name: 'Sign in' }));
       assert.equal(await requestReset(login, email), neutral);
       const old = resetLink(email);
-      await login.getByRole('button', { name: 'Resend link' }).click();
+      await clickAndNavigate(login.getByRole('button', { name: 'Resend link' }));
       const fresh = resetLink(email);
       assert.notEqual(fresh, old);
       assert.equal((await login.goto(old)).status(), 422);
       await completeReset(login, fresh);
       await noPartnerSession(page);
-      await login.getByRole('button', { name: 'Sign in' }).click();
+      await clickAndNavigate(login.getByRole('button', { name: 'Sign in' }));
       for (const [address, password] of [[other, 'other password'], [email, 'old password']]) {
         await enterCredentials(login, address, password);
         await login.getByRole('alert').waitFor();
@@ -1465,7 +1465,7 @@ test('cancelling recovery or losing the interaction leaves only standalone reset
       advance(600);
       const [rejected] = await Promise.all([
         login.waitForResponse(r => r.request().method() === 'POST'),
-        login.getByRole('button', { name: 'Reset password' }).click(),
+        clickAndNavigate(login.getByRole('button', { name: 'Reset password' })),
       ]);
       assert.equal(rejected.status(), 422);
       await login.getByRole('alert').waitFor();
@@ -1506,17 +1506,17 @@ test('another registration cannot read a saved or late draft, and recovery rejec
     await owner.query('REVOKE ALL ON entries FROM health_probe; GRANT SELECT (id, entry_reference) ON entries TO health_probe');
   });
   await page.goto(site + '/auth/sign-in?returnTo=' + encodeURIComponent(new URL(create).pathname));
-  await page.getByRole('button', { name: 'Continue' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Continue' }));
   await returnFromLogin(page, page, 'Allow', create);
   await checkSubject(page, sub);
   const text = page.locator('[name=text]');
   await text.fill('original private draft');
-  await page.getByRole('button', { name: 'Save draft' }).click();
+  await clickAndNavigate(page.getByRole('button', { name: 'Save draft' }));
   await context.clearCookies();
   await text.fill('late private draft');
   const [late] = await Promise.all([
     page.waitForResponse(r => r.url() === create && r.request().method() === 'POST'),
-    page.getByRole('button', { name: 'Publish' }).click(),
+    clickAndNavigate(page.getByRole('button', { name: 'Publish' })),
   ]);
   assert.equal(late.status(), 401);
   assert.doesNotMatch(await page.content(), /private draft/);
@@ -1538,18 +1538,20 @@ test('another registration cannot read a saved or late draft, and recovery rejec
   const recovery = await openTask(writer, false, 'en', 'Sign in to save');
   await requestReset(writer, email);
   await completeReset(writer, resetLink(email));
-  await writer.getByRole('button', { name: 'Sign in' }).click();
+  await clickAndNavigate(writer.getByRole('button', { name: 'Sign in' }));
   await enterCredentials(writer, email, replacement);
   await returnFromLogin(writer, writer, 'Allow', recovery.url);
   await checkSubject(writer, sub);
-  const [denied] = await Promise.all([page.waitForEvent('response', r => r.request().method() === 'POST'), stale.click()]);
+  const [denied] = await Promise.all([
+    page.waitForEvent('response', r => r.request().method() === 'POST'), clickAndNavigate(stale),
+  ]);
   assert.equal(denied.status(), 403);
   assert.doesNotMatch(await page.content(), /private draft|Flower|Jardim/);
   await saves(0);
   await writer.goto(site + '/en/drafts');
-  await writer.getByRole('link', { name: /Jardim/ }).click();
+  await clickAndNavigate(writer.getByRole('link', { name: /Jardim/ }));
   assert.equal(await writer.locator('[name=text]').inputValue(), 'original private draft');
-  await writer.getByRole('button', { name: 'Use this version' }).click();
+  await clickAndNavigate(writer.getByRole('button', { name: 'Use this version' }));
   assert.equal(await writer.locator('[name=text]').inputValue(), 'late private draft');
 });
 
@@ -1560,7 +1562,7 @@ test('registration cancellation restores the matched position with the visit boo
     const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true });
     page.setDefaultTimeout(5000);
     await page.goto(url);
-    await page.getByRole('button', { name: 'حفظ' }).click();
+    await clickAndNavigate(page.getByRole('button', { name: 'حفظ' }));
     const login = await openLogin(page, javaScriptEnabled, () => page.getByRole('link', { name: 'تسجيل الدخول للحفظ' }).click());
     const email = 'cancel-' + javaScriptEnabled + '@example.test';
     provider.interactions.matches.set(email, ['HistoricalWriter']);
@@ -1579,7 +1581,7 @@ test('changing the partner session before approval or cancellation rejects the r
   const browser = await interactiveReader(t);
   const other = await browser.newPage({ ignoreHTTPSErrors: true });
   await other.goto(site + '/auth/sign-in?returnTo=' + encodeURIComponent('/en/'));
-  await other.getByRole('button', { name: 'Continue' }).click();
+  await clickAndNavigate(other.getByRole('button', { name: 'Continue' }));
   await returnFromLogin(other, other, 'Allow', site + '/en/');
   const cookies = (await other.context().cookies(site)).filter(c => c.name === '__Host-signpuddle');
   assert.equal(cookies.length, 1);
@@ -1590,7 +1592,7 @@ test('changing the partner session before approval or cancellation rejects the r
     await page.context().addCookies(cookies);
     const [result] = await Promise.all([
       login.waitForResponse(r => r.url().startsWith(site + '/auth/callback?')),
-      login.getByRole('button', { name: decision }).click(),
+      clickAndNavigate(login.getByRole('button', { name: decision })),
     ]);
     assert.equal(result.status(), 403);
     assert.doesNotMatch(await login.content(), /Flower|Jardim|private draft/);

@@ -14,6 +14,7 @@ import express from 'express';
 import { Client, Pool } from 'pg';
 import { createApp } from '../dist/app.js';
 import { submitWithReview, grantWebAccess, httpsFixture, login } from '../support/login.js';
+import { enterAndNavigate, navigate } from '../support/navigation.js';
 import { docker, startDatabase } from '../support/service.js';
 import { decodedWidth, revisionForm, sample } from '../support/media.js';
 
@@ -396,7 +397,7 @@ for (const javaScriptEnabled of [false, true]) test('localized attachment recove
       await input.focus();
       await page.keyboard.press('Tab');
       await focused(button(action));
-      await page.keyboard.press('Enter');
+      await navigate(page, () => page.keyboard.press('Enter'));
     };
     for (const [width, height] of [[390, 844], [768, 1024], [1440, 900]]) {
       await page.setViewportSize({ width, height });
@@ -433,7 +434,7 @@ for (const javaScriptEnabled of [false, true]) test('localized attachment recove
       assert.ok((await check.boundingBox()).height >= 20);
       assert.ok(await link(path));
       await check.press('Space');
-      await button(remove).press('Enter');
+      await enterAndNavigate(button(remove));
       await success(removed);
       assert.equal(page.url(), url);
       assert.equal(await link(path), undefined);

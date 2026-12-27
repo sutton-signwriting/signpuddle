@@ -1,3 +1,4 @@
+import { enterAndNavigate, tapAndNavigate } from '../support/navigation.js';
 import { assignmentConfirmation } from '../support/reassignment.js';
 import { startClaimWorker as runClaimWorker } from '../dist/claim-worker.js';
 import { transaction } from '../dist/transaction.js';
@@ -807,7 +808,7 @@ for (const javaScriptEnabled of [false, true]) {
     page.setDefaultTimeout(5000);
     await page.context().addCookies([{ url: origin, name: '__Host-signpuddle', value: cookie.split('=')[1], secure: true }]);
     const link = name => page.getByRole('link', { name, exact: true });
-    const publish = name => page.getByRole('button', { name, exact: true }).press('Enter');
+    const publish = name => enterAndNavigate(page.getByRole('button', { name, exact: true }));
     const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.goto(entry(work) + '/edit');
     provider.response.profile.site_grants = [];
@@ -834,7 +835,7 @@ for (const javaScriptEnabled of [false, true]) {
         await link(mine).press('Enter');
         await page.waitForURL(root + '?list=mine');
         const card = page.getByRole('link', { name: /Magnolia/ });
-        await card.tap();
+        await tapAndNavigate(card);
         await link(edit).waitFor();
         assert.equal(await page.evaluate(() => document.dir), locale === 'ar' ? 'rtl' : 'ltr');
         assert.doesNotMatch(await page.locator('main').innerText(), /Secret|claim|link your|Linked identities|الهويات المرتبطة|vincular/i);
@@ -842,10 +843,10 @@ for (const javaScriptEnabled of [false, true]) {
         await fits();
         await page.goBack();
         assert.equal(page.url(), root + '?list=mine');
-        await card.press('Enter');
+        await enterAndNavigate(card);
         await link(edit).focus();
         assert.ok(await link(edit).evaluate(el => document.activeElement === el));
-        await link(edit).press('Enter');
+        await enterAndNavigate(link(edit));
         const signField = page.locator('[name=sign]');
         const original = await signField.inputValue();
         await signField.fill('unfinished');

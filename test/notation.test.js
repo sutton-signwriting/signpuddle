@@ -7,6 +7,7 @@ import { Client, Pool } from 'pg';
 import { chromium } from 'playwright';
 import { createApp } from '../dist/app.js';
 import { httpsFixture } from '../support/login.js';
+import { clickAndNavigate, enterAndNavigate, tapAndNavigate } from '../support/navigation.js';
 import { grantVisits, startDatabase } from '../support/service.js';
 
 const collection = '/en/collections/00000000-0000-4000-8000-000000000001';
@@ -60,7 +61,7 @@ test('Notation copies exactly the displayed text or selects it for manual copy',
       const target = page.locator('[name=signtextOutput]');
       const other = page.locator('[name=sign]');
       assert.equal(await target.inputValue(), 'FSW');
-      await submit.tap();
+      await tapAndNavigate(submit);
       await output.waitFor();
       assert.equal(await output.inputValue(), passage);
       await page.goBack();
@@ -70,7 +71,7 @@ test('Notation copies exactly the displayed text or selects it for manual copy',
         await other.fill(sign + 'draft');
         await page.locator('[name=signOutput]').selectOption('SWU');
         await target.selectOption('SWU');
-        await submit.press('Enter');
+        await enterAndNavigate(submit);
         await output.waitFor();
         assert.equal(await output.inputValue(), unicode);
         assert.equal(await output.getAttribute('dir'), 'ltr');
@@ -93,13 +94,13 @@ test('Notation copies exactly the displayed text or selects it for manual copy',
         await source.fill(unicode + 'junk');
         await page.locator('[name=signtextEncoding]').selectOption('SWU');
         await target.selectOption('FSW');
-        await submit.tap();
+        await tapAndNavigate(submit);
         await page.getByText(invalid, { exact: false }).first().waitFor();
         assert.equal(await source.inputValue(), unicode + 'junk');
         assert.ok(await source.evaluate(box => box === document.activeElement));
         assert.equal(await output.count(), 0);
         await source.fill(unicode);
-        await submit.tap();
+        await tapAndNavigate(submit);
         await output.waitFor();
         assert.equal(await output.inputValue(), passage);
         assert.equal(await page.locator('[name=signOutput]').inputValue(), 'SWU');
@@ -117,11 +118,11 @@ test('Notation copies exactly the displayed text or selects it for manual copy',
     await page.locator('[name=signtext]').fill(large);
     await page.locator('[name=signtextOutput]').selectOption('SWU');
     await page.locator('[name=sign]').fill(sign);
-    await page.getByRole('button', { name: 'معاينة', exact: true }).first().tap();
+    await tapAndNavigate(page.getByRole('button', { name: 'معاينة', exact: true }).first());
     assert.equal(await output.inputValue(), sign);
     assert.equal(await page.locator('[name=signtext]').inputValue(), large);
     await page.locator('[name=signtextOutput]').selectOption('FSW');
-    await page.getByRole('button', { name: 'معاينة', exact: true }).last().tap();
+    await tapAndNavigate(page.getByRole('button', { name: 'معاينة', exact: true }).last());
     await page.getByText('الصورة غير متوفرة', { exact: true }).waitFor();
     assert.equal(await output.inputValue(), large);
     await page.close();
@@ -139,10 +140,10 @@ test('a full inactive draft survives correction of the other field', async t => 
   await page.locator('[name=signtext]').fill(inactive);
   const submit = page.getByRole('button', { name: 'Preview', exact: true }).first();
   await page.locator('[name=sign]').fill(sign + 'junk');
-  await submit.click();
+  await clickAndNavigate(submit);
   assert.equal(await page.getByRole('alert').innerText(), 'Invalid SignWriting for this field or encoding.');
   await page.locator('[name=sign]').fill(sign);
-  await submit.click();
+  await clickAndNavigate(submit);
   assert.equal(await page.locator('textarea[readonly]').inputValue(), sign);
   assert.equal(await page.locator('[name=signtext]').inputValue(), inactive);
 });
