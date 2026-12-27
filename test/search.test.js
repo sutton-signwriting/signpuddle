@@ -36,15 +36,16 @@ test('a reader can search by exact term without JavaScript and share the localiz
   const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false });
   page.setDefaultTimeout(2500);
   await page.goto(origin + collection);
-  assert.equal(await page.getByLabel('Word').count(), 1);
-  await page.getByLabel('Word').fill('  FLOWER ');
+  assert.equal(await page.getByLabel('Word', { exact: true }).count(), 1);
+  await page.getByLabel('Word', { exact: true }).fill('  FLOWER ');
   await page.getByLabel('Match').selectOption('exact');
   await page.getByRole('button', { name: 'Search' }).click();
   assert.equal(await page.locator('main li a.open').innerText(), 'Flower');
+  await page.locator('header summary').click();
   await page.locator('[hreflang="pt-BR"]').click();
   await page.reload();
   assert.match(await page.locator('h1').innerText(), /Pesquisar por palavra/);
-  assert.equal(await page.getByLabel('Palavra').inputValue(), '  FLOWER ');
+  assert.equal(await page.getByLabel('Palavra', { exact: true }).inputValue(), '  FLOWER ');
   await page.locator('main li a.open').click();
   assert.match(new URL(page.url()).pathname, /entries\/10000000-0000-4000-8000-000000000001$/);
 });
@@ -328,11 +329,13 @@ test('structural search preserves sequence separators and options across pages',
   await page.locator('tbody tr').first().getByRole('link').click();
   await page.locator('[rel=next]').click();
   assert.equal(await page.locator('main li').count(), 1);
+  await page.locator('header summary').click();
   await page.locator('[hreflang="pt-BR"]').click();
   assert.equal(page.url(), original.replace('/en/', '/pt-BR/') + '&frequency=base&returnPage=2&focus=spatial.S100');
   assert.equal(await page.locator('[name=q]').inputValue(), sign);
   assert.equal(await page.locator('[name=mode]').inputValue(), 'structural');
   assert.ok(await page.locator('[name=sequence]').isChecked());
+  await page.locator('header summary').click();
   await page.locator('[hreflang="en"]').click();
   const last = rows.map(row => row.id).sort().at(-1);
   await page.getByRole('link', { name: 'Sign 1' }).click();
@@ -495,7 +498,7 @@ test('word search filters distinct Entries by topic and sorts by preferred term 
       (3,'Red rose ' || chr(64+n::int),'en')) t(ordinal,term,language)`, [ids]);
   const page = await frequencyBrowser(t);
   await page.goto(origin + collection + '?topic=Garden&sort=asc&spoken=pt');
-  await page.getByLabel('Word').fill('red rose');
+  await page.getByLabel('Word', { exact: true }).fill('red rose');
   await page.getByLabel('Match').selectOption('prefix');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   assert.equal(await page.locator('h2').innerText(), 'Entries (14)');
@@ -504,6 +507,7 @@ test('word search filters distinct Entries by topic and sorts by preferred term 
   assert.equal(await hits.first().innerText(), 'Rosa B · Red rose N');
   await page.locator('[rel=next]').click();
   assert.deepEqual(await hits.allInnerTexts(), ['Rosa N · Red rose B', 'Rosa O · Red rose A']);
+  await page.locator('.result-filters summary').click();
   await page.getByLabel('Term language').selectOption('en');
   await page.getByRole('button', { name: 'Show terms' }).click();
   assert.equal(await hits.first().innerText(), 'Red rose A');
@@ -512,6 +516,7 @@ test('word search filters distinct Entries by topic and sorts by preferred term 
   await page.getByRole('link', { name: 'First page' }).click();
   assert.equal(await hits.first().innerText(), 'Red rose A');
   assert.equal(await page.locator('h2').innerText(), 'Entries (14)');
+  await page.locator('.result-filters summary').click();
   await page.getByRole('link', { name: 'Clear topic' }).click();
   assert.equal(await page.locator('h2').innerText(), 'Entries (15)');
   assert.deepEqual(Object.fromEntries(new URL(page.url()).searchParams),
@@ -523,6 +528,7 @@ test('word search filters distinct Entries by topic and sorts by preferred term 
   // Preserve the implicit English order even when Portuguese would reverse it.
   await page.goto(origin + collection + '/search?q=red+rose&mode=prefix&topic=Garden&sort=asc&page=2');
   await hits.first().click();
+  await page.locator('header summary').click();
   await page.locator('[hreflang="pt-BR"]').click();
   await page.locator('[rel=up]').click();
   assert.equal(await page.locator('li:has([aria-current]) a.open').innerText(), 'Red rose M');
@@ -564,6 +570,7 @@ test('localized prefix searches return to page two through Split and browser Bac
     await page.locator('[rel=next]').click();
     const hits = page.locator('li a.open');
     for (const [index, locale, layout] of [[1, 'pt-BR', 'reader'], [2, 'ar', 'columns'], [0, 'en', 'cards']]) {
+      await page.locator('header summary').click();
       await page.locator('[hreflang="' + locale + '"]').click();
       await page.locator('.layouts a').nth(index).press('Enter');
       await page.waitForURL(url => (url.searchParams.get('layout') ?? 'cards') === layout);
@@ -642,10 +649,12 @@ test('inline Sign, Symbol and Query return to the late passage hit in localized 
         for (const name of ['fill', 'rotation', 'part']) await page.locator('[name=' + name + ']').selectOption(criteria[name]);
       }
       await input.press('Enter');
+      await page.locator('.result-filters summary').click();
       await page.getByRole('button', { name: 'Filter', exact: true }).click();
       await page.locator('[rel=next]').click();
       const hit = page.locator('li a[href$="#signtext-64"]');
       for (const [index, locale] of [[1, 'pt-BR'], [2, 'ar'], [0, 'en']]) {
+        await page.locator('header summary').click();
         await page.locator('[hreflang="' + locale + '"]').click();
         await page.locator('.layouts a').nth(index).click();
         const check = async () => {
@@ -885,4 +894,37 @@ test('frequency restores the original Reader position after opening a different 
   await page.getByRole('link', { name: 'Back to search results' }).click();
   assert.equal(page.url(), path + '#signtext-2-' + id);
   assert.equal(await page.locator(':focus').innerText(), 'Passage 2');
+});
+
+test('the first sign is above the fold after the collection summary, search and layout choices', async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const [width, height] of [[390, 844], [1440, 900]]) {
+    const page = await browser.newPage({ javaScriptEnabled: false, ignoreHTTPSErrors: true, viewport: { width, height } });
+    for (const locale of ['en', 'ar']) {
+      for (const suffix of ['', '/search?q=Flower']) {
+        await page.goto(origin + collection.replace('/en/', '/' + locale + '/') + suffix);
+        await page.evaluate(() => document.fonts.ready);
+        const top = async selector => (await page.locator(selector).first().boundingBox()).y;
+        const sign = await page.locator('.open .sign').first().boundingBox();
+        assert.ok(sign.y >= 0 && sign.y + sign.height <= height, page.url());
+        assert.ok(await top('h2') < await top('#word'));
+        assert.ok(await top('#word') < await top('.layouts'));
+        assert.ok(await top('.layouts') < await top('.open'));
+        assert.match(await page.locator('main').innerText(), /Libras/);
+        assert.equal(await page.locator('.modes [aria-current]').getAttribute('href'), collection.replace('/en/', '/' + locale + '/') + '/search');
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      }
+    }
+    await page.close();
+  }
+});
+
+test('advanced search describes what to enter alongside the literal examples', async () => {
+  for (const [mode, help] of [['symbol', 'three-character code'], ['sign', 'one whole sign'], ['query', 'Start with Q']]) {
+    const html = await (await fetch(origin + collection + '/search?type=' + mode)).text();
+    const example = html.match(/id="search-example">([\s\S]*?)<\/div>/)[1];
+    assert.ok(example.includes(help), example);
+    assert.match(html, /aria-describedby="search-example"/);
+  }
 });

@@ -107,10 +107,17 @@ test('a browser without JavaScript returns to its Collection and Login locale ap
   assert.equal(page.url(), origin + '/pt-BR/');
   await page.getByRole('link', { name: 'Minha sessão' }).click();
   assert.equal(page.url(), origin + '/auth/session?locale=pt-BR');
+  await page.locator('header summary').click();
   await page.getByRole('link', { name: 'العربية' }).click();
   assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
+  await page.locator('header summary').click();
   await page.getByRole('link', { name: 'Português (Brasil)' }).click();
-  assert.match(await page.locator('main').innerText(), /[a-f0-9-]{36}/);
+  const main = page.getByRole('main');
+  assert.doesNotMatch(await main.innerText(), /[a-f0-9-]{36}/);
+  assert.ok(await main.getByText('Sua sessão no SignPuddle está ativa.').isVisible());
+  assert.ok(await main.getByRole('link', { name: 'Voltar às coleções' }).isVisible());
+  await main.getByText('Detalhes técnicos').click();
+  assert.match(await main.innerText(), /[a-f0-9-]{36}/);
   await page.getByRole('button', { name: 'Confirmar início de sessão recente' }).click();
   await page.getByText('Início de sessão confirmado.').waitFor();
   const logout = page.waitForRequest(request => request.url().startsWith(primary.metadata.end_session_endpoint));
@@ -312,7 +319,7 @@ test('an expired browser can sign in again or finish signing out after local cle
   const page = await expired.text();
   assert.match(page, /href="\/auth\/sign-in"/);
   assert.match(page, /action="\/auth\/sign-out"/);
-  assert.doesNotMatch(page, /<bdi>/);
+  assert.doesNotMatch(page, /<bdi>|[a-f0-9-]{36}/);
   const end = await fetch(origin + '/auth/sign-out', {
     method: 'POST', headers: { cookie, origin }, redirect: 'manual',
     body: new URLSearchParams({ csrf: token }),
@@ -487,7 +494,7 @@ test('invalid grants, lost responses and invalid replacements require sign-in wi
       for (let i = 0; i < 2; i++) {
         const result = await session(base, cookie);
         assert.equal(result.status, 401);
-        assert.doesNotMatch(await result.text(), /auth\/continue|<bdi>/);
+        assert.doesNotMatch(await result.text(), /auth\/continue|<bdi>|[a-f0-9-]{36}/);
       }
       assert.equal(primary.exchanges.length, count + 1);
     } finally {
@@ -1195,6 +1202,8 @@ test('Chromium continues the same session in the chosen language without refresh
       await page.keyboard.press('Enter');
       await page.waitForURL(sessionUrl + '&continued=1');
       assert.equal(await page.locator('html').getAttribute('lang'), locale);
+      assert.ok(!(await page.locator('main').innerText()).includes(id));
+      await page.locator('main summary').click();
       assert.ok((await page.locator('main').innerText()).includes(id));
       assert.equal(await page.getByRole('status').innerText(), status);
       t.mock.timers.tick(100000);

@@ -14,16 +14,20 @@
   {% endfor %}
 {% endmacro %}
 {% if activeSaved %}<p id="{{ 'account-removed' if signedIn else 'visit-removed' }}" tabindex="-1" role="status">{{ t.accountRemoved if signedIn else t.visitRemoved }}</p>{% endif %}
-<nav id="results" class="layouts" aria-label="{{ t.readingLayout }}">
-  {% for option in layouts %}
-  <a href="{{ option.href }}"{% if layout == option.name %} aria-current="page"{% endif %}>{{ t[option.name] }}</a>
-  {% endfor %}
-</nav>
+<div class="result-options">
+  {% if topics or list %}{% include "result-filters.njk" %}{% endif %}
+  <nav id="results" class="layouts" aria-label="{{ t.readingLayout }}">
+    {% for option in layouts %}
+    <a href="{{ option.href }}"{% if layout == option.name %} aria-current="page"{% endif %}>{{ t[option.name] }}</a>
+    {% endfor %}
+  </nav>
+</div>
 <div class="results{% if layout != 'cards' %} {{ layout }}{% endif %}">
   <ul class="grid cards">
     {% for row in cards %}
     <li id="card-{{ row.id }}">
-      <a class="open" id="open-{{ row.id }}" href="{{ openEntry(row.id) }}">
+      <a class="open" id="open-{{ row.id }}" href="{{ openEntry(row.id) }}"
+        {% if not preview and row.id == selection %}aria-current="true"{% if not search.hit %} autofocus{% endif %}{% endif %}>
         <span class="picture" dir="ltr">{{ picture(row) }}</span>
         <span>{{ terms(row) }}</span>
       </a>
@@ -34,8 +38,10 @@
         <a id="{{ anchor }}-{{ row.id }}" href="{{ openEntry(row.id, anchor) }}"{% if row.id == selection and search.hit == anchor %} autofocus{% endif %}>{{ t[hit.field] }} {{ hit.position }}</a>
       {% endfor %}</div>
       {% endif %}
-      {{ bookmarkButton(row) }}
-      <a href="{{ select(row.id) }}"{% if row.id == selection or row.id == preview.id %} aria-current="true"{% if selection and not search.hit %} autofocus{% endif %}{% endif %}>{{ t.selectEntry }}</a>
+      {{ bookmarkButton(row, card=true) }}
+      {% if preview %}
+      <a class="select-entry" href="{{ select(row.id) }}"{% if row.id == preview.id %} aria-current="true"{% if selection and not search.hit %} autofocus{% endif %}{% endif %}>{{ t.selectEntry }}</a>
+      {% endif %}
     </li>
     {% endfor %}
   </ul>

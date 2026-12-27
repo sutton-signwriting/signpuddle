@@ -130,6 +130,7 @@ export function browserRoutes(login: { origin: string; issuer?: string; isNexus?
       ...uiContext(locale),
       switches: locales.map(tag => ({ tag, name: languages[tag], href: sessionPath(tag) })),
       localeQuery: explicit ? '?locale=' + locale : '',
+      localLogin: principal?.localLogin,
       failed, continued, subject: principal?.subject, id: principal?.id, recent: principal?.recent, canAuthorize: principal && !principal.id,
       accountOrigin: principal?.id && login.isNexus && login.issuer,
       signIn: (!principal?.id || (failed && continued)) && sessionSignIn(explicit),

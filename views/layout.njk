@@ -13,11 +13,16 @@
 <header><a href="{{ shellHome }}">SignPuddle</a>
   {% if switches.length %}
   <nav aria-label="{{ t.interfaceLanguage }}">
-    {% block languageLinks %}
-    {% for link in switches %}
-    <a href="{{ (origin or '') + link.href }}" hreflang="{{ link.tag }}" lang="{{ link.tag }}" dir="auto"{% if link.tag == locale %} aria-current="page"{% endif %}>{{ link.name }}</a>
-    {% endfor %}
-    {% endblock %}
+    <details>
+      <summary aria-label="{{ t.interfaceLanguage }} · {{ locale }}"><bdi dir="ltr">{{ locale }}</bdi></summary>
+      <div class="languages">
+        {% block languageLinks %}
+        {% for link in switches %}
+        <a href="{{ (origin or '') + link.href }}" hreflang="{{ link.tag }}" lang="{{ link.tag }}" dir="auto"{% if link.tag == locale %} aria-current="page"{% endif %}>{{ link.name }}</a>
+        {% endfor %}
+        {% endblock %}
+      </div>
+    </details>
   </nav>
   {% endif %}
   {% block account %}

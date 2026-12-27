@@ -12,7 +12,7 @@ export function searchRank(sort: Sort, languages: string, featured: string) {
 }
 
 type Result = {
-  name: string;
+  name: string; language: string;
   selected_page: number | null;
   total: number;
   items: SearchItem[];
@@ -27,7 +27,7 @@ export async function searchResults(client: PoolClient, query: SearchQuery,
   if (frequency.level) return frequencyPage(client, query, frequency, page, actor, selection);
   const { sql, values, languages } = query;
   const { rows: [result] } = await client.query<Result>(sql + `
-    SELECT name, ${selectedPage('matches', values, selection)}, (SELECT count(*)::int FROM matches) AS total, ${topicChoices} AS topics,
+    SELECT name, language, ${selectedPage('matches', values, selection)}, (SELECT count(*)::int FROM matches) AS total, ${topicChoices} AS topics,
       ARRAY(SELECT row_to_json(item) FROM (
         ${searchItems('matches', '$' + (values.length + 1), languages)}
       ) item) AS items FROM visible WHERE id=$2

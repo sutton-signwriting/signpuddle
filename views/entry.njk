@@ -19,8 +19,13 @@
         </div>
         <button popovertarget="zoom-{{ field }}">{{ t.enlarge }} {{ t[field] }}</button>
         <div popover dir="ltr" id="zoom-{{ field }}" role="dialog" aria-label="{{ t[field] }}">
-          <button autofocus dir="{{ dir }}" popovertarget="zoom-{{ field }}" popovertargetaction="hide">{{ t.close }}</button>
-          <img src="{{ url }}.svg" alt="{{ t[field] }} · {{ t.imageHelp }}" aria-describedby="notation-{{ field }}">
+          <div class="zoom-heading" dir="{{ dir }}">
+            <strong>{{ termTitle(terms) }}</strong>
+            <button autofocus popovertarget="zoom-{{ field }}" popovertargetaction="hide">{{ t.close }}</button>
+          </div>
+          <div class="zoom-canvas" tabindex="0" role="region" aria-label="{{ t[field] }}">
+            <img src="{{ url }}.svg" alt="{{ t[field] }} · {{ t.imageHelp }}" aria-describedby="notation-{{ field }}">
+          </div>
         </div>
         <nav aria-label="{{ t[field] }}">
           {% for tool in tools %}{% if tool.field == field %}{{ toolAnchor(root, tool, entry.id) }}{% endif %}{% endfor %}
@@ -36,7 +41,6 @@
       {{ description(entry) }}
       <p>{{ t.originalCredit }} · <bdi>{{ entry.original_credit if entry.original_credit and entry.original_credit.trim() else t.unknownAuthor }}</bdi></p>
       <nav>
-        {% if signInToSave %}<a{% if loginFocus == "save" %} autofocus{% endif %} href="{{ signInToSave }}">{{ t.signInToSave }}</a>{% endif %}
         <a rel="bookmark" href="{{ destination }}">{{ t.share }}</a>
         {% if entry.can_edit %}<a href="{{ links.edit(cid, entry.id) }}">{{ t.editEntry }}</a>{% endif %}
         {% if entry.level >= levels.manage %}
@@ -44,6 +48,9 @@
         <a href="{{ links.delete(cid, entry.id) }}">{{ t.deleteEntry }}</a>{% endif %}
       </nav>
       {{ bookmarkButton(entry) }}
+      {% if signIn and bookmark %}
+      <p class="save-note"><a{% if loginFocus == "save" %} autofocus{% endif %} href="{{ signInToSave or signIn }}">{{ t.signInToSave }}</a> {{ t.acrossDevices }}</p>
+      {% endif %}
       <dl>
         {{ details(entry, entry.language, termLanguages) }}
         {% for key in ["created_at", "updated_at"] %}

@@ -41,7 +41,7 @@ export type PendingSave = { entry: string; path: string; expires: Date };
 export type SaveConfirmation = Pick<PendingSave, 'entry' | 'path'> & { confirmation: string; expired: boolean };
 export type Actor = { sessionId: string; id: string; pendingSave?: SaveConfirmation };
 
-type Session = { sessionId: string; subject?: string; locale: Locale; recent: boolean } &
+type Session = { sessionId: string; subject?: string; localLogin?: string; locale: Locale; recent: boolean } &
   ((Actor & { authorizationRevision: number }) | { id: undefined });
 export type WriteCheck = 'ordinary' | 'recent' | 'site' | 'privileged';
 

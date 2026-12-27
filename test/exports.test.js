@@ -810,6 +810,11 @@ test('Collection downloads and SignMaker load the same public files without expo
   const page = await browser.newPage({ ignoreHTTPSErrors: true });
   page.setDefaultTimeout(4000);
   await page.goto(origin + collection);
+  const grid = await page.locator('.cards').boundingBox();
+  for (const name of ['CSV', 'SignMaker']) {
+    const link = page.getByRole('link', { name, exact: true });
+    assert.ok((await link.boundingBox()).y >= grid.y + grid.height);
+  }
   assert.equal(await page.getByRole('link', { name: 'CSV' }).getAttribute('href'), '/exports/' + cid + '/entries.csv');
   await page.getByRole('link', { name: 'SignMaker', exact: true }).click();
   const use = page.getByRole('button', { name: 'Use current sign' });
@@ -1167,7 +1172,10 @@ for (const javaScriptEnabled of [false, true]) {
         await button(labels.check).press('Enter');
         await page.getByText(labels.ready, { exact: false }).waitFor();
         assert.ok((await status.innerText()).includes(labels.ready));
+        // Let the build status fragment take focus before moving it to the link.
+        await status.and(page.locator(':focus')).waitFor();
         await link(labels.downloads).press('Enter');
+        await page.waitForURL(url + '#downloads');
         assert.ok((await panel.innerText()).includes(labels.current));
         await page.goBack();
         assert.ok((await status.innerText()).includes(labels.ready));

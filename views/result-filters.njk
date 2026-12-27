@@ -10,47 +10,51 @@
     {% if list == "visit" and signedIn %}<a href="{{ visitLink }}" aria-current="page">{{ t.visitSaved }}</a>{% endif %}
     {% if signedIn %}<a href="{{ mineLink }}"{% if list == "mine" %} aria-current="page"{% endif %}>{{ t.mine }}</a>{% endif %}
   </nav>
-  <div class="card-heading">
-  <h2>{{ t.entries }} ({{ entryCount }})</h2>
-  {% if languages.length or unavailableLanguage %}
-  <form class="filters" method="get" action="{{ filterAction }}">
-    <label>{{ t.spoken }}
-      <select name="spoken">
-        {% if not preferred %}<option disabled selected>{{ t.all }}</option>{% endif %}
-        {% if unavailableLanguage %}<option selected value="{{ preferred }}">{{ t.noTerm }} {{ unavailableLanguage }}</option>{% endif %}
-        {% for language in languages %}
-        <option value="{{ language.tag }}"{% if language.tag == preferred %} selected{% endif %}>{{ language.label }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    {% for key, value in termFields %}
-    <input type="hidden" name="{{ key }}" value="{{ value }}">
-    {% endfor %}
-    <button>{{ t.showTerms }}</button>
-  </form>
+  {% if languages.length or unavailableLanguage or topics %}
+  <details class="result-filters">
+    <summary>{{ t.filters }}{% if topic %} · <bdi>{{ topic }}</bdi>{% endif %}</summary>
+    <div class="card-heading">
+    {% if languages.length or unavailableLanguage %}
+    <form class="filters" method="get" action="{{ filterAction }}">
+      <label>{{ t.spoken }}
+        <select name="spoken">
+          {% if not preferred %}<option disabled selected>{{ t.all }}</option>{% endif %}
+          {% if unavailableLanguage %}<option selected value="{{ preferred }}">{{ t.noTerm }} {{ unavailableLanguage }}</option>{% endif %}
+          {% for language in languages %}
+          <option value="{{ language.tag }}"{% if language.tag == preferred %} selected{% endif %}>{{ language.label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      {% for key, value in termFields %}
+      <input type="hidden" name="{{ key }}" value="{{ value }}">
+      {% endfor %}
+      <button>{{ t.showTerms }}</button>
+    </form>
+    {% endif %}
+    {% if topics %}
+    <form class="filters" method="get" action="{{ filterAction }}">
+      {{ searchCriteria() }}
+      {% if spoken %}<input type="hidden" name="spoken" value="{{ spoken }}">{% endif %}
+      {% if layout != 'cards' %}<input type="hidden" name="layout" value="{{ layout }}">{% endif %}
+      <label>{{ t.topic }}
+        <select name="topic">
+          <option value="">{{ t.all }}</option>
+          {% for choice in topics %}
+          <option dir="auto" value="{{ choice }}"{% if topic == choice %} selected{% endif %}>{{ choice }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>{{ t.sortBy }}
+        <select name="sort">
+          {% for option in sorts %}
+          <option value="{{ option }}"{% if option == sort %} selected{% endif %}>{{ t[option] }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button>{{ t.filter }}</button>
+      {% if clearTopic %}<a href="{{ clearTopic }}">{{ t.clearTopic }}</a>{% endif %}
+    </form>
+    {% endif %}
+    </div>
+  </details>
   {% endif %}
-  {% if topics %}
-  <form class="filters" method="get" action="{{ filterAction }}">
-    {{ searchCriteria() }}
-    {% if spoken %}<input type="hidden" name="spoken" value="{{ spoken }}">{% endif %}
-    {% if layout != 'cards' %}<input type="hidden" name="layout" value="{{ layout }}">{% endif %}
-    <label>{{ t.topic }}
-      <select name="topic">
-        <option value="">{{ t.all }}</option>
-        {% for choice in topics %}
-        <option dir="auto" value="{{ choice }}"{% if topic == choice %} selected{% endif %}>{{ choice }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label>{{ t.sortBy }}
-      <select name="sort">
-        {% for option in sorts %}
-        <option value="{{ option }}"{% if option == sort %} selected{% endif %}>{{ t[option] }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <button>{{ t.filter }}</button>
-    {% if clearTopic %}<a href="{{ clearTopic }}">{{ t.clearTopic }}</a>{% endif %}
-  </form>
-  {% endif %}
-  </div>

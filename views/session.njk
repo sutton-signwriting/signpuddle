@@ -4,8 +4,8 @@
 {% block content %}
   <h1 class="access-title">{{ t.session }}</h1>
   {% if id %}
-    <p class="account-id">{{ t.internalId if subject else t.localAccount }} <bdi>{{ id }}</bdi></p>
-    {% if subject %}<p class="account-id">{{ t.globalAccount }} <bdi>{{ subject }}</bdi></p>{% endif %}
+    {% if localLogin %}<p class="session-name"><strong><bdi>{{ localLogin }}</bdi></strong></p>{% endif %}
+    {% if not continued or failed %}<p>{{ t.sessionSummary }}</p>{% endif %}
   {% endif %}
   {% if failed %}
     <p role="alert" tabindex="-1" autofocus>{{ t.continuationFailed if continued else t.authFailed }}</p>
@@ -15,10 +15,11 @@
     <p role="status" tabindex="-1" autofocus>{{ t.continuationHelp if canAuthorize else t.signInRequired }}</p>
   {% endif %}
   <div class="session-actions">
-    {% if csrf and (id or canAuthorize) %}
-    <form action="/auth/{% if id %}step-up{% else %}continue{% endif %}{{ localeQuery }}" method="post">
+    {% if id %}<a href="{{ shellHome }}">{{ t.backCollections }}</a>{% endif %}
+    {% if csrf and canAuthorize %}
+    <form action="/auth/continue{{ localeQuery }}" method="post">
       <input type="hidden" name="csrf" value="{{ csrf }}">
-      <button>{{ t.confirm if id else t.continueSession }}</button>
+      <button>{{ t.continueSession }}</button>
     </form>
     {% endif %}
     {% if signIn %}<a href="{{ signIn }}">{{ t.signIn }}</a>{% endif %}
@@ -30,10 +31,23 @@
     {% endif %}
   </div>
   {% if accountOrigin %}
-  <nav aria-label="Login">
-    <strong>Login</strong>
+  <nav aria-label="{{ t.manageAccount }}">
+    <strong>{{ t.manageAccount }}</strong>
     <a href="{{ accountOrigin }}/{{ locale }}/account">{{ t.myAccount }}</a>
     <a href="{{ accountOrigin }}/{{ locale }}/connect-signpuddle">{{ t.linkedIdentities }}</a>
   </nav>
+  {% endif %}
+  {% if id %}
+  <details class="technical">
+    <summary>{{ t.technicalDetails }}</summary>
+    <p class="account-id">{{ t.internalId if subject else t.localAccount }} <bdi>{{ id }}</bdi></p>
+    {% if subject %}<p class="account-id">{{ t.globalAccount }} <bdi>{{ subject }}</bdi></p>{% endif %}
+    {% if csrf %}
+    <form action="/auth/step-up{{ localeQuery }}" method="post">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button>{{ t.confirm }}</button>
+    </form>
+    {% endif %}
+  </details>
   {% endif %}
 {% endblock %}

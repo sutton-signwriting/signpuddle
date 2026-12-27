@@ -68,6 +68,7 @@ export async function browserSmoke(page, origin, cid, checkpoint) {
   await page.locator('[value=restore]').click();
   assert.equal(await page.locator('#editor [name=text]').inputValue(), late);
   await page.goto(session);
+  await page.getByText('Technical details', { exact: true }).click();
   await page.locator('form[action="/auth/step-up"] button').click();
   await checkpoint('step-up');
   await page.getByText('Recent sign-in confirmed.', { exact: true }).waitFor();

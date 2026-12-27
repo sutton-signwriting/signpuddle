@@ -1,4 +1,4 @@
-{% macro bookmarkButton(row, previewButton=false) %}
+{% macro bookmarkButton(row, previewButton=false, card=false) %}
   {% if bookmark %}
   {% set form = bookmark.form(entryUrl(row.id), row.id, previewButton) %}
   <form class="bookmark" method="post" action="{{ form.action }}">
@@ -12,10 +12,17 @@
       {{- t.existingSaveUnchanged if form.expiredExisting else (t.pendingSaveExpired if restart else t.confirmSave) -}}
     </p>
     {% endif %}
-    <button id="{{ 'preview-' if previewButton else '' }}bookmark-{{ row.id }}" name="change" value="{{ form.change }}">
-      {% if restart %}{{ t.restartSave }}
-      {% elif signedIn %}{{ t.removeAccount if saved else t.saveAccount }}
-      {% else %}{{ t.removeVisit if saved else t.saveVisit }}{% endif %}
+    {% set action = t.removeAccount if saved else t.saveAccount %}
+    {% if not signedIn %}{% set action = t.removeVisit if saved else t.saveVisit %}{% endif %}
+    {% if restart %}{% set action = t.restartSave %}{% endif %}
+    <button id="{{ 'preview-' if previewButton else '' }}bookmark-{{ row.id }}" name="change" value="{{ form.change }}"
+      {% if card and not pending %}aria-label="{{ action }}" {% endif %}{% if not pending %}aria-pressed="{{ 'true' if saved else 'false' }}" title="{{ action }}"{% endif %}>
+      {% if card and not pending %}
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="{{ 'currentColor' if saved else 'none' }}">
+        <path d="M5 3h14v18l-7-5-7 5z"/>
+      </svg>
+      {% elif entry and not signedIn %}{{ t.savedVisit if saved else t.save }}
+      {% else %}{{ action }}{% endif %}
     </button>
     {% if signedIn and not pending and not form.expiredExisting %}
     <span role="status"{% if hit and saved %} class="saved-hit"{% endif %}>{{ t.accountSaved if saved else (t.accountUnsaved if previewButton else t.accountRemoved) }}</span>

@@ -177,8 +177,10 @@ test('an offline operator confirms a password and administers a private Collecti
   await login('Admin');
   await click('link', 'Create a Collection');
   await click('button', 'Confirm recent sign-in');
+  await page.locator('header summary').click();
   await click('button', 'Português (Brasil)');
   await page.getByLabel('Senha').fill(password);
+  await page.locator('header summary').click();
   const [change] = await Promise.all([
     page.waitForRequest(req => req.method() === 'POST'), click('button', 'English'),
   ]);
@@ -205,8 +207,10 @@ test('an offline operator confirms a password and administers a private Collecti
   assert.equal((await page.goto(url + '/admin')).status(), 404);
   assert.equal((await page.goto(origin + '/en/collections/new')).status(), 403);
   await page.goto(origin + '/auth/session?locale=en');
+  await page.locator('main summary').click();
   await click('button', 'Confirm recent sign-in');
   await page.context().clearCookies();
+  await page.locator('header summary').click();
   const [rejected] = await Promise.all([
     page.waitForResponse(response => response.request().method() === 'POST'), click('button', 'العربية'),
   ]);
@@ -622,7 +626,7 @@ test('local sign-in restores a full Unicode search and its frequency focus witho
   ]);
   assert.equal(signin.status(), 303);
   assert.equal(page.url(), origin + path);
-  assert.equal(await page.getByLabel('Word').inputValue(), '木'.repeat(256));
+  assert.equal(await page.getByRole('textbox', { name: 'Word', exact: true }).inputValue(), '木'.repeat(256));
   assert.equal(await page.getByLabel('Match').inputValue(), 'contains');
   await page.getByRole('link', { name: 'Back to search results' }).click();
   assert.equal(page.url(), origin + results);
@@ -747,9 +751,20 @@ test('local session controls support keyboard correction, confirmation and sign-
       await page.locator('[name=username]').fill(username);
       await secret.fill(password);
       await button(signInLabel).press('Enter');
+      await page.setViewportSize({ width: 390, height: 844 });
+      assert.ok(await page.locator('header').evaluate(async header => {
+        await document.fonts.ready;
+        const links = [...header.querySelectorAll(':scope > a, summary, nav > a')];
+        return links.every(el => el.offsetHeight <= 48 && Math.abs(el.offsetTop - links[0].offsetTop) < 5)
+          && document.documentElement.scrollWidth <= innerWidth;
+      }), locale);
       await page.getByRole('link', { name: sessionLabel, exact: true }).tap();
       await page.waitForURL(sessionUrl);
       await checkSessionLayout(page, locale);
+      assert.ok(await page.getByText('orbit reader', { exact: true }).isVisible());
+      assert.equal(await button(confirm).count(), 0);
+      assert.ok(await page.locator('main a[href="/' + locale + '/"]').isVisible());
+      await page.locator('main summary').press('Enter');
       await button(confirm).press('Enter');
       await secret.fill('wrong synthetic password');
       await button(confirm).press('Enter');
@@ -791,7 +806,8 @@ test('a local reader returns to the selected Saved Entry without moving visit bo
   await page.goto(root);
   await page.getByRole('button', { name: 'Save for this visit' }).click();
   await page.getByRole('link', { name: 'Saved', exact: true }).click();
-  await page.getByRole('link', { name: 'Select Entry' }).click();
+  await page.locator('.open').click();
+  await page.locator('[rel=up]').click();
   await page.getByRole('link', { name: 'Sign in' }).click();
   await page.getByLabel('Username').fill('VisitReader');
   await page.getByLabel('Password').fill(password);

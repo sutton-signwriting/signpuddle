@@ -73,7 +73,7 @@ function submit({ action, values, cookie, ip = '192.0.2.50' }, source = origin) 
 
 test('duplicate adds from Cards save once for this browser and Split can remove', async () => {
   const add = await bookmark(collection);
-  assert.match(add.html, /Save for this visit/);
+  assert.match(add.html, /aria-label="Save for this visit" aria-pressed="false" title="Save for this visit"/);
   const { cookie } = add;
   for (const response of await Promise.all([submit(add), submit(add)])) {
     assert.equal(response.status, 303);
@@ -82,10 +82,13 @@ test('duplicate adds from Cards save once for this browser and Split can remove'
   }
   const list = await (await get(saved, cookie)).text();
   assert.match(list, /Entries \(1\)/);
+  assert.match(list, /aria-label="Remove from this visit" aria-pressed="true" title="Remove from this visit"/);
   assert.match(list, /Flower/);
   assert.doesNotMatch(await (await get(saved)).text(), /Flower/);
   const remove = await bookmark(entry + '?from=browse&list=saved', cookie);
-  assert.match(remove.html, /Remove from this visit/);
+  assert.match(remove.html, /title="Remove from this visit"/);
+  assert.match(remove.html, />\s*Saved for this visit\s*<\/button>/);
+  assert.match(remove.html, /across devices/);
   assert.ok(remove.html.includes('rel="bookmark" href="' + entry + '"'));
   assert.equal((await submit(remove)).status, 303);
   assert.doesNotMatch(await (await get(saved, cookie)).text(), /Flower/);
@@ -292,7 +295,13 @@ test('keyboard and touch keep Saved private through localized search, Split, Bac
         assert.equal((await page.goto(path)).status(), 200);
         await fits();
         const add = button(save);
-        assert.ok(await add.evaluate(el => el.offsetHeight >= 44 && el.scrollWidth <= el.clientWidth));
+        assert.ok(await add.evaluate(el => {
+          const button = el.getBoundingClientRect();
+          const card = el.closest('li').getBoundingClientRect();
+          const inset = document.dir === 'rtl' ? button.left - card.left : card.right - button.right;
+          return button.height >= 44 && button.width === button.height && el.scrollWidth <= el.clientWidth
+            && inset >= 0 && inset < 10 && button.top - card.top < 10 && !el.innerText.trim();
+        }));
         await add.press('Enter');
         await button(remove).waitFor();
         assert.ok(await button(remove).evaluate(el => el === document.activeElement));
@@ -310,7 +319,8 @@ test('keyboard and touch keep Saved private through localized search, Split, Bac
         await page.goBack();
         assert.equal(page.url(), url);
         await page.getByRole('link', { name: /Flower/ }).click();
-        await button(remove).press('Enter');
+        const savedLabel = { en: 'Saved for this visit', 'pt-BR': 'Salva nesta visita', ar: 'تم الحفظ لهذه الزيارة' };
+        await button(savedLabel[locale]).press('Enter');
         await page.waitForURL(url + '#visit-removed');
         const status = page.getByRole('status').filter({ hasText: empty });
         assert.ok(await status.isVisible());
@@ -355,7 +365,7 @@ test('removing a selected Reader result keeps the filters and announces removal'
   const page = await browser.newPage({ ignoreHTTPSErrors: true, javaScriptEnabled: false, viewport: { width: 390, height: 844 } });
   page.setDefaultTimeout(3000);
   await page.goto(origin + entry);
-  await page.getByRole('button', { name: 'Save for this visit' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
   await page.goto(origin + saved + '&selected=' + id + '&layout=reader#preview');
   await page.getByRole('button', { name: 'Remove from this visit' }).press('Enter');
   await page.waitForURL(origin + saved + '&layout=reader#visit-removed');

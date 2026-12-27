@@ -2,7 +2,8 @@
 {% block title %}{{ t.drafts }}{% endblock %}
 {% block content %}
 <h1 tabindex="-1" autofocus>{{ t.drafts }}</h1>
-{% if not drafts.length %}<p>{{ t.emptyDrafts }}</p>{% endif %}
+{% if not drafts.length %}<p>{{ t.emptyDrafts }}</p>
+<a href="{{ shellHome }}">{{ t.browse }}</a>{% endif %}
 <div class="grid">
 {% for draft in drafts %}
   <article>

@@ -68,8 +68,8 @@ export class LocalSessions extends SessionStore {
     const value = handle(req);
     if (!value) return;
     return this.transaction(async db => {
-      const { rows: [row] } = await db.query<LocalRow>(`
-        SELECT s.* FROM local_sessions s JOIN local_accounts a USING (principal_id)
+      const { rows: [row] } = await db.query<LocalRow & { login: string }>(`
+        SELECT s.*, a.login FROM local_sessions s JOIN local_accounts a USING (principal_id)
         WHERE handle_digest=$1 AND a.enabled ${activity === 'poll' ? '' : 'FOR UPDATE OF s'}
       `, [digest(value)]);
       if (!row) return;
@@ -82,7 +82,7 @@ export class LocalSessions extends SessionStore {
         await db.query('UPDATE local_sessions SET last_activity=to_timestamp($2) WHERE id=$1', [row.id, at]);
       }
       return {
-        sessionId: row.id, id: row.principal_id, locale: row.locale,
+        sessionId: row.id, id: row.principal_id, locale: row.locale, localLogin: row.login,
         authorizationRevision: row.authorization_revision, recent: recent(row.recent_auth_time, at),
       };
     });

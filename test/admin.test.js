@@ -1674,6 +1674,7 @@ test('Split A keeps the member page, selection and localized focus with or witho
         assert.equal(await page.locator(':focus').innerText(), person.sub);
         const target = locale === 'pt-BR' ? 'ar' : 'pt-BR';
         const language = target === 'ar' ? 'العربية' : 'Português (Brasil)';
+        await page.locator('header summary').click();
         await Promise.all([page.waitForURL(detail.replace('/' + locale + '/', '/' + target + '/')),
           page.getByRole('link', { name: language, exact: true }).tap()]);
         await page.goBack();
@@ -1796,6 +1797,7 @@ test('localized creation and ID recovery work by keyboard and touch with scripts
         assert.ok((await button(confirm).boundingBox()).height >= 44);
         await checkWidth();
         const otherLocale = locale === 'ar' ? 'en' : 'ar';
+        await page.locator('header summary').click();
         await Promise.all([page.waitForURL(target.replace('/' + locale + '/', '/' + otherLocale + '/') + '/recover'),
           page.getByRole('link', { name: otherLocale === 'ar' ? 'العربية' : 'English' }).tap()]);
         await page.goBack();

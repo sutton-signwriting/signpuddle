@@ -1,4 +1,16 @@
 export default {
+  sessionSummary: 'A sua sessão no SignPuddle está ativa.',
+  backCollections: 'Voltar às coleções',
+  technicalDetails: 'Detalhes técnicos',
+  manageAccount: 'Gerir conta SignWriting',
+  save: 'Guardar',
+  savedVisit: 'Guardada nesta visita',
+  acrossDevices: 'entradas em vários dispositivos.',
+  symbolTab: 'Símbolo',
+  filters: 'Filtros',
+  symbolExample: 'Indique o código de três caracteres de um símbolo, como',
+  signExample: 'Cole o texto FSW de um sinal completo, como',
+  queryHelp: 'Comece com Q e acrescente os códigos dos símbolos que procura.',
   missingPage: "Página não encontrada",
   missingBookmark: "Este link não está disponível. Explore as coleções ou entre para continuar.",
   noDownloads: 'Ainda não há downloads disponíveis.', currentVersion: 'Versão atual', lastVersion: 'Última versão gerada com sucesso',
@@ -91,7 +103,6 @@ export default {
   variants: 'Variantes exatas',
   locations: 'Localizações',
 
-  symbolExample: 'Experimente uma base ISWA como',
   wildcardExample: 'Qualquer preenchimento e rotação',
   rangeExample: 'Intervalo de bases',
   sequenceExample: 'Sequência em ordem',
@@ -114,7 +125,6 @@ export default {
   any: 'Qualquer',
   invalidSymbol: 'Confira a base ISWA, o preenchimento, a rotação, a parte e a página. Para incluir todas as variantes, deixe as opções em aberto.',
   invalidQuery: 'Use uma consulta FSW completa com símbolos válidos, até 16 itens, coordenadas de 250 a 749 e tolerância de até 250. Confira a página.',
-  signExample: 'Cole um sinal, por exemplo',
   invalidSearch: 'Use um sinal FSW completo com símbolos válidos dentro da caixa. Na pesquisa estrutural, inclua no máximo 16 símbolos no padrão. Confira o número da página.',
 
   invalidWord: 'Insira uma palavra de até 256 caracteres e verifique o tipo de correspondência e a página.',

@@ -765,6 +765,7 @@ for (const javaScriptEnabled of [false, true]) {
         assert.ok(await page.getByText('#' + row.entry_reference, { exact: true }).isVisible());
         assert.ok(await page.getByText(term, { exact: true }).isVisible());
         assert.ok(await page.getByText(consequence).isVisible());
+        await page.locator('header summary').click();
         assert.equal(await link('English').getAttribute('href'), collection + '/entries/' + row.id + '/delete');
         await fits();
         if (width === 390) {
@@ -1337,6 +1338,7 @@ test('a writer can correct a pasted topic and publish retained fields across lan
         await page.waitForURL(/entries\/[a-f0-9-]{36}$/);
         assert.ok(await page.getByText(value, { exact: true }).isVisible());
         await page.goto(path + '?' + new URLSearchParams({ topic: value }));
+        await page.locator('.result-filters summary').press('Enter');
         assert.equal(await page.getByRole('combobox', { name: label, exact: true }).inputValue(), value);
         assert.equal(await page.getByRole('listitem').count(), 1);
         assert.match(await page.getByRole('listitem').innerText(), /Palmeira/);
@@ -1366,6 +1368,7 @@ for (const javaScriptEnabled of [false, true]) {
         await page.goto(origin + ocean + '/entries/new');
         if (locale !== 'en') {
           const name = locale === 'ar' ? 'العربية' : 'Português (Brasil)';
+          await page.locator('header summary').click();
           await button(name).click();
         }
         assert.equal(page.url(), path);
@@ -1518,6 +1521,7 @@ test('changing language keeps unsaved corrections and never repeats publication 
   await page.getByLabel('Notes').fill('Private author notes');
   await field.fill('L520');
   await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await page.locator('header summary').click();
   await page.getByText('العربية', { exact: true }).click();
   assert.equal(page.url(), origin + create.replace('/en/', '/ar/'));
   assert.equal(await field.inputValue(), 'L520');
@@ -1526,11 +1530,13 @@ test('changing language keeps unsaved corrections and never repeats publication 
   assert.equal((await owner.query('SELECT FROM drafts')).rowCount, 0);
   await page.getByRole('button', { name: 'نشر', exact: true }).click();
   await field.fill(sign);
+  await page.locator('header summary').click();
   await page.getByText('English', { exact: true }).click();
   assert.equal(page.url(), origin + create);
   assert.equal(await field.inputValue(), sign);
   await page.getByLabel('Topic').press('Enter');
   await page.getByRole('region', { name: 'Preview', exact: true }).waitFor();
+  await page.locator('header summary').click();
   await page.getByRole('button', { name: 'Português (Brasil)' }).click();
   const translated = page.getByRole('region', { name: 'Pré-visualizar', exact: true });
   assert.ok(await translated.getByText('Private author notes').isVisible());
@@ -1546,11 +1552,13 @@ test('language and preview report whether the displayed work still matches the s
   await page.getByLabel('Sign (FSW)').fill(sign);
   await page.getByLabel('Notes').fill('Saved notes');
   await submit('Save draft');
+  await page.locator('header summary').click();
   await submit('Português (Brasil)');
   assert.equal(await page.getByRole('status').innerText(), 'Rascunho salvo');
   await submit('Pré-visualizar');
   assert.equal(await page.getByRole('status').innerText(), 'Rascunho salvo');
   await page.getByRole('textbox', { name: 'Notas' }).fill('New notes');
+  await page.locator('header summary').click();
   await submit('English');
   assert.equal(await page.getByRole('status').innerText(), 'Unsaved changes');
   assert.equal(await page.getByRole('textbox', { name: 'Notes' }).inputValue(), 'New notes');
@@ -1567,7 +1575,7 @@ test('My drafts distinguishes a saved new Entry from a late edit and hides both 
     assert.equal(list.headers.get('cache-control'), 'private, no-store');
     return list.text();
   };
-  assert.match(await drafts(), /You have no drafts available/);
+  assert.match(await drafts(), /You have no drafts available.*href="\/en\/">Browse Collections/s);
   const save = async text => post(create, cookie, { ...await form(create, cookie), action: 'save', text });
   assert.equal((await save('First private text')).status, 303);
   assert.equal((await save('Second private text')).status, 303);
@@ -1615,6 +1623,14 @@ for (const javaScriptEnabled of [false, true]) {
         const other = 'Two\n' + labels.notes.repeat(45) + ' <&>';
         await page.goto(list);
         assert.ok(await page.getByText(labels.empty).isVisible());
+        const heading = page.locator('h1');
+        assert.ok(await heading.evaluate(el => el.matches(':focus') && el.offsetWidth < el.parentElement.clientWidth));
+        await page.locator('main a').first().focus();
+        await heading.click();
+        assert.equal(await heading.evaluate(el => getComputedStyle(el).outlineStyle), 'none');
+        await page.keyboard.press('Tab');
+        assert.equal(await page.locator('main a:focus').getAttribute('href'), '/' + labels.locale + '/');
+        assert.equal(await page.locator('main a:focus').evaluate(el => getComputedStyle(el).outlineStyle), 'solid');
         await page.goto(path);
         await second.goto(path);
         await notes(page).fill(first);
@@ -2037,11 +2053,13 @@ test('switching language carries partial choices only for the same compared revi
   await saveBeforePublication(first, second);
   await page.goto(origin + edit);
   await page.getByRole('radio', { name: /Keep draft Private note/ }).check();
+  await page.locator('header summary').click();
   await page.getByText('Português (Brasil)', { exact: true }).click();
   assert.equal(await page.getByRole('radio', { checked: true }).count(), 1);
   assert.ok(await page.getByRole('radio', { name: /Manter rascunho Private note/ }).isChecked());
   assert.equal(page.url(), origin + edit.replace('/en/', '/pt-BR/'));
   assert.equal((await post(edit, second, { ...await form(edit, second), ...newerEdit, detail: 'Third note', action: 'publish' })).status, 303);
+  await page.locator('header summary').click();
   await page.getByText('English', { exact: true }).click();
   assert.match(await page.getByRole('heading').innerText(), /draft or Entry changed/);
   await page.getByRole('link', { name: 'Resume draft' }).click();

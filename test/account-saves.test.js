@@ -438,6 +438,7 @@ test('personal frequency keeps both pages and positions through term and interfa
         await hit.click();
         await page.locator('[rel=up]').click();
         assert.equal(await page.locator(':focus').getAttribute('id'), anchor);
+        await page.locator('.result-filters summary').click();
         await page.locator('[name=spoken]').filter({ visible: true }).selectOption('pt');
         await page.locator('form:has(select[name=spoken]) button').click();
         const params = new URL(page.url()).searchParams;
@@ -451,6 +452,7 @@ test('personal frequency keeps both pages and positions through term and interfa
         assert.equal(await page.locator('html').getAttribute('dir'), locale === 'ar' ? 'rtl' : 'ltr');
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         await hit.click();
+        await page.locator('header summary').click();
         await page.locator('[hreflang="' + next + '"]').click();
         assert.equal(await page.locator(':focus').getAttribute('id'), 'signtext-2');
         await page.locator('[rel=up]').click();

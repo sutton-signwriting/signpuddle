@@ -35,8 +35,30 @@
   <section class="{{ 'collection' if cid else 'grid' }}">
   {% for item in items %}
   <article>
-    {% if cid %}<h1>{{ item.icon }} <bdi>{{ item.name }}</bdi></h1>
-    {% else %}<h2><a href="{{ item.url }}">{{ item.icon }} <bdi>{{ item.name }}</bdi></a></h2>{% endif %}
+    {% if cid %}
+    <div class="collection-heading">
+      <h1>{{ item.icon }} <bdi>{{ item.name }}</bdi></h1>
+      <bdi>{{ item.language }}</bdi>
+      <h2>{{ t.entries }} ({{ item.entry_count }})</h2>
+      {% if item.level >= levels.add %}<a class="primary" href="{{ newEntryForm(item.url) }}">{{ t.newEntry }}</a>{% endif %}
+    </div>
+    {% set root = item.url %}
+    {% include "search-form.njk" %}
+    {% set topics = item.topics %}
+    {% set filterAction = item.url %}
+    {% if not cards.length %}
+    <p role="status" tabindex="-1"{% if not deleted %} autofocus{% endif %}>
+      {% if firstPage %}{{ t.emptyPage }} <a href="{{ firstPage }}">{{ t.firstPage }}</a>
+      {% elif list %}{{ emptyResults }} <a href="{{ allLink }}">{{ t.browseEntries }}</a>
+      {% elif topic %}{{ t.noMatches }} <a href="{{ clearTopic }}">{{ t.clearTopic }}</a>
+      {% else %}{{ t.emptyCollection }}{% endif %}
+    </p>
+    {% endif %}
+    {% include "results.njk" %}
+    {% include "pagination.njk" %}
+    {% else %}
+    <h2><a href="{{ item.url }}">{{ item.icon }} <bdi>{{ item.name }}</bdi></a></h2>
+    {% endif %}
     <p><a href="{{ item.countryUrl }}">{{ item.place }}</a>{% if item.region %} · <bdi>{{ item.region_name }}</bdi>{% endif %}</p>
     <p>{{ t[item.kind] }} · <bdi>{{ item.language }}</bdi></p>
     <p><bdi>{{ item.description }}</bdi></p>
@@ -49,48 +71,30 @@
         {% endfor %}
       </nav>
     </details>
-    {% if item.level >= levels.add %}<a class="primary" href="{{ newEntryForm(item.url) }}">{{ t.newEntry }}</a>{% endif %}
     {% endif %}
     {% if item.level >= levels.manage %}<p><a href="{{ links.admin(item.id) }}">{{ t.settings }}</a>
       {% if cid %} · <a href="{{ links.reassign(item.id) }}">{{ t.reassignContributions }}</a>{% endif %}</p>{% endif %}
     {% if not cid %}<p>{{ t.entries }} ({{ item.entry_count }})</p>{% endif %}
-  {% if cid %}
-  {% if media %}
-    {% if downloads %}{% include "public-downloads.njk" %}
-    {% else %}
-    <section class="downloads" aria-labelledby="downloads">
-      <h2 id="downloads">{{ t.exports }}</h2>
-      <p>{{ t.privateDownload }}</p>
-      <div class="actions">
-        <a href="{{ item.url }}/exports/entries.csv">CSV</a>
-        <a href="{{ item.url }}/exports/entries.json">JSON</a>
-      </div>
-    </section>
+    {% if cid %}
+    {% if media %}
+      {% if downloads %}{% include "public-downloads.njk" %}
+      {% else %}
+      <section class="downloads" aria-labelledby="downloads">
+        <h2 id="downloads">{{ t.exports }}</h2>
+        <p>{{ t.privateDownload }}</p>
+        <div class="actions">
+          <a href="{{ item.url }}/exports/entries.csv">CSV</a>
+          <a href="{{ item.url }}/exports/entries.json">JSON</a>
+        </div>
+      </section>
+      {% endif %}
     {% endif %}
-  {% endif %}
-  <nav aria-label="{{ t.tools }}">{% for tool in tools %}
-    {{ toolAnchor(item.url, tool) }}
-  {% endfor %}</nav>
-  {% endif %}
+    <nav aria-label="{{ t.tools }}">{% for tool in tools %}
+      {{ toolAnchor(item.url, tool) }}
+    {% endfor %}</nav>
+    {% endif %}
   </article>
-  {% if cid %}
-  {% set root = item.url %}
-  {% include "search-form.njk" %}
-  {% set entryCount = item.entry_count %}
-  {% set topics = item.topics %}
-  {% set filterAction = item.url %}
-  {% include "result-filters.njk" %}
-  {% if not cards.length %}
-  <p role="status" tabindex="-1"{% if not deleted %} autofocus{% endif %}>
-    {% if firstPage %}{{ t.emptyPage }} <a href="{{ firstPage }}">{{ t.firstPage }}</a>
-    {% elif list %}{{ emptyResults }} <a href="{{ allLink }}">{{ t.browseEntries }}</a>
-    {% elif topic %}{{ t.noMatches }} <a href="{{ clearTopic }}">{{ t.clearTopic }}</a>
-    {% else %}{{ t.emptyCollection }}{% endif %}
-  </p>
-  {% endif %}
-  {% include "results.njk" %}
-  {% endif %}
   {% endfor %}
   </section>
-  {% include "pagination.njk" %}
+  {% if not cid %}{% include "pagination.njk" %}{% endif %}
 {% endblock %}

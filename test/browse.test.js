@@ -138,11 +138,16 @@ test('visitors filter and switch interface locale without JavaScript', async (t)
   assert.equal(await page.locator('form').getAttribute('action'), '/en/');
   await page.getByLabel('Country').selectOption('BR');
   await page.getByRole('button', { name: 'Filter' }).click();
+  const language = page.locator('header summary');
+  assert.equal(await page.locator('header details:not([open])').count(), 1);
+  assert.equal(await language.innerText(), 'en');
+  await language.press('Enter');
   await page.locator('[hreflang="pt-BR"]').click();
   assert.equal(page.url(), origin + '/pt-BR/?country=BR');
   assert.equal(await page.locator('h1').innerText(), 'Coleções (1)');
   assert.match(await page.locator('form').innerText(), /Língua de sinais/);
   await page.getByRole('link', { name: /Jardim/ }).click();
+  await page.locator('header summary').click();
   await page.locator('[hreflang="ar"]').click();
   assert.equal(page.url(), origin + '/ar/collections/' + id + '1');
   assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
@@ -157,6 +162,7 @@ test('visitors filter and switch interface locale without JavaScript', async (t)
   assert.equal(page.url(), origin + '/ar/?country=BR');
   await page.goto(origin + '/en/collections/' + id + '3');
   assert.equal(await page.locator('[hreflang="ar"]').getAttribute('href'), '?switch=ar');
+  await page.locator('header summary').click();
   await page.locator('[hreflang="ar"]').click();
   assert.equal(page.url(), origin + '/ar/collections/' + id + '3');
   assert.match(await page.locator('h1').innerText(), /المجموعة غير موجودة/);
@@ -244,6 +250,9 @@ test('Collection links to active Entries with ordered terms and escaped public a
   await owner.query("UPDATE entries SET attribution='<b>Writer</b>' WHERE legacy_sid=1");
   const html = await (await fetch(origin + collection)).text();
   assert.match(html, /Entries \(1\)/);
+  assert.doesNotMatch(html, /Select Entry/);
+  assert.doesNotMatch(await (await fetch(origin + collection + '?layout=columns')).text(), /Select Entry/);
+  assert.match(await (await fetch(origin + collection + '?layout=reader')).text(), /#preview" aria-current="true">Select Entry/);
   assert.ok(html.includes('href="' + entry + '?from=browse"'));
   assert.ok(html.includes('src="' + entry + '/sign.svg"'));
   const detail = await (await fetch(origin + entry)).text();
@@ -401,6 +410,7 @@ test('Entry editors retain their source across languages and send the edited pre
     await page.getByRole('link', { name: editor, exact: true }).click();
     const path = collection + '/tools/' + editor.toLowerCase() + '?entry=' + entry.split('/').pop();
     assert.equal(page.url(), origin + path);
+    await page.locator('header summary').click();
     await page.locator('[hreflang=ar]').click();
     assert.equal(page.url(), origin + path.replace('/en/', '/ar/'));
     assert.equal(await page.locator('textarea').inputValue(), original);
@@ -461,6 +471,7 @@ test('Orbit directory works across screen sizes and locales with and without scr
       else await filter.press('Enter');
       await page.getByRole('link', { name }).waitFor();
       await fits();
+      await page.locator('header summary').click();
       await page.getByRole('link', { name: 'Português (Brasil)' }).click();
       assert.equal(page.url(), origin + '/pt-BR/?kind=encyclopedia');
       assert.equal(await page.getByLabel('Tipo').inputValue(), 'encyclopedia');
@@ -469,6 +480,7 @@ test('Orbit directory works across screen sizes and locales with and without scr
       await page.getByRole('link', { name: 'Limpar filtros', exact: true }).click();
       assert.equal(page.url(), origin + '/pt-BR/');
       await page.getByRole('link', { name: /🇧🇷 Brasil/ }).click();
+      await page.locator('header summary').click();
       await page.getByRole('link', { name: 'العربية' }).click();
       assert.equal(page.url(), origin + '/ar/?country=BR');
       assert.equal(await page.evaluate(() => getComputedStyle(document.body).direction), 'rtl');
@@ -568,6 +580,7 @@ test('Chromium can switch languages and browse from localized recovery pages', a
           ['pt-BR', 'ltr', 'Português (Brasil)', 'Coleção não encontrada', 'Explorar coleções'],
           ['ar', 'rtl', 'العربية', 'المجموعة غير موجودة', 'تصفح المجموعات'],
         ]) {
+          await page.locator('header summary').click();
           const languageLink = page.getByRole('link', { name: language, exact: true });
           await Promise.all([
             page.waitForURL(origin + '/' + locale + path),
@@ -681,8 +694,10 @@ test('Cards keep term choices across interface and signed language changes with 
       assert.ok(await sign.evaluate(image => image.naturalWidth > 0));
       assert.ok(await page.getByAltText(/Passage · L520x520/).evaluate(image => !image.naturalWidth));
       await fits();
-      await page.getByRole('link', { name: 'Select Entry' }).press('Enter');
+      await page.locator('.open').press('Enter');
+      await page.locator('[rel=up]').press('Enter');
       await page.waitForURL(/selected=/);
+      await page.locator('.result-filters summary').click();
       const preference = page.getByLabel('Term language');
       await preference.focus();
       await preference.selectOption('pt');
@@ -692,6 +707,7 @@ test('Cards keep term choices across interface and signed language changes with 
       await page.keyboard.press('Enter');
       await page.waitForURL(/spoken=pt&selected=/);
       for (const language of ['Português (Brasil)', 'العربية']) {
+        await page.locator('header summary').click();
         await page.getByRole('link', { name: language, exact: true }).click();
         assert.equal(await page.locator('select[name=spoken]').inputValue(), 'pt');
         assert.match(await page.getByRole('listitem').innerText(), /Flor.*Flower/s);
@@ -699,7 +715,7 @@ test('Cards keep term choices across interface and signed language changes with 
         await fits();
       }
       assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
-      const summary = page.locator('summary');
+      const summary = page.locator('article details:has(nav) summary');
       assert.ok((await summary.boundingBox()).height >= 44);
       if (width < 1000) await summary.tap();
       else await summary.press('Enter');
@@ -709,6 +725,7 @@ test('Cards keep term choices across interface and signed language changes with 
       await page.goBack();
       assert.match(page.url(), /spoken=pt&selected=/);
       await page.goto(origin + collection + '?spoken=ar');
+      await page.locator('.result-filters summary').click();
       assert.equal(await page.getByLabel('Term language').inputValue(), 'ar');
       await page.getByRole('button', { name: 'Show terms' }).click();
       assert.equal(page.url(), origin + collection + '?spoken=ar');
@@ -734,8 +751,8 @@ test('Split keeps writing beside the meaning, enlarges by keyboard and shares wi
       await page.goto(origin + path + '#signtext-2');
       assert.equal(await page.locator(':target').innerText(), 'R520x520S10011490x490');
       assert.equal(await page.getByRole('link', { name: share }).getAttribute('href'), path);
-      assert.equal(await page.getByText('Flor', { exact: true }).getAttribute('lang'), 'pt');
-      assert.equal(await page.getByText('Flower', { exact: true }).getAttribute('lang'), 'en');
+      assert.equal(await page.locator('h1').getByText('Flor', { exact: true }).getAttribute('lang'), 'pt');
+      assert.equal(await page.locator('h1').getByText('Flower', { exact: true }).getAttribute('lang'), 'en');
       for (const format of ['SVG', 'PNG']) {
         const downloads = page.getByRole('link', { name: format, exact: true });
         assert.deepEqual(await downloads.evaluateAll(links => links.map(a => a.hasAttribute('download') && a.pathname)),
@@ -752,7 +769,12 @@ test('Split keeps writing beside the meaning, enlarges by keyboard and shares wi
         else assert.ok(heading.x >= image.x + image.width);
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         await zoom.press('Enter');
-        assert.ok((await page.getByRole('dialog').getByRole('img').boundingBox()).width > image.width);
+        const dialog = page.getByRole('dialog');
+        const glyph = await dialog.getByRole('img').boundingBox();
+        const close = await dialog.getByRole('button').boundingBox();
+        assert.ok(glyph.width > image.width);
+        assert.ok(glyph.y > close.y + close.height);
+        assert.match(await dialog.innerText(), /Flor/);
         await page.keyboard.press('Escape');
         assert.ok(await zoom.evaluate(button => button === document.activeElement && getComputedStyle(button).outlineWidth !== '0px'));
       }
@@ -787,8 +809,11 @@ test('Arabic literature reads down then right and keeps a textual passage when r
   assert.ok(await enlarged.evaluate(panel => {
     const image = panel.querySelector('img');
     const start = image.getBoundingClientRect();
-    panel.scrollLeft = panel.scrollWidth;
-    return start.left >= 0 && start.right > innerWidth && image.getBoundingClientRect().right <= innerWidth;
+    const canvas = image.parentElement;
+    canvas.scrollLeft = canvas.scrollWidth;
+    canvas.scrollTop = canvas.scrollHeight;
+    return panel.querySelector('button').getBoundingClientRect().bottom <= canvas.getBoundingClientRect().top &&
+      start.left >= 0 && start.right > innerWidth && image.getBoundingClientRect().right <= innerWidth;
   }));
   await page.keyboard.press('Escape');
   const svg = await (await fetch(url + '/signtext.svg')).text();
@@ -859,9 +884,11 @@ test('page two keeps its selection through Cards, Reader, Columns, Split and Bac
       const order = () => rows.evaluateAll(items => items.map(item => item.id));
       const ids = await order();
       assert.equal(ids.length, 2);
-      await rows.last().locator('a:last-child').press('Enter');
+      await rows.last().locator('.open').press('Enter');
+      await page.locator('[rel=up]').press('Enter');
       await page.waitForURL(/selected=.*page=2/);
       for (const [index, locale] of [[1, 'pt-BR'], [2, 'ar'], [0, 'en']]) {
+        await page.locator('header summary').click();
         await page.locator('[hreflang="' + locale + '"]').click();
         await page.locator('.layouts a').nth(index).press('Enter');
         await page.waitForURL(index === 1 ? /#preview$/ : /#card-/);
@@ -871,6 +898,7 @@ test('page two keeps its selection through Cards, Reader, Columns, Split and Bac
         await assertPageFits(page);
         if (index === 1) {
           const panel = page.locator('#preview');
+          assert.equal(await rows.locator('a[href$="#preview"]').count(), 2);
           assert.ok(await panel.isVisible());
           assert.equal(await rows.first().isVisible(), width > 640);
           if (width > 640) assert.ok((await panel.boundingBox()).x > (await rows.first().boundingBox()).x);
@@ -1023,6 +1051,7 @@ test('readers filter, sort and clear a topic across layouts and languages with o
       page.setDefaultTimeout(4000);
       const params = () => new URL(page.url()).searchParams;
       await page.goto(origin + '/en/collections/' + book.id + '?spoken=pt&page=2');
+      await page.locator('.result-filters summary').click();
       await page.getByLabel('Topic').selectOption(topic);
       const sort = page.getByLabel('Sort by');
       assert.equal(await sort.inputValue(), 'featured');
@@ -1037,17 +1066,20 @@ test('readers filter, sort and clear a topic across layouts and languages with o
       assert.equal(params().get('spoken'), 'pt');
       await assertPageFits(page);
       await page.getByRole('link', { name: 'Next', exact: true }).click();
+      await page.locator('header summary').click();
       await page.getByRole('link', { name: 'Português (Brasil)' }).click();
       assert.equal(await page.getByLabel('Tema').inputValue(), topic);
       assert.equal(await page.getByLabel('Ordenar por').inputValue(), 'asc');
       await page.getByRole('link', { name: 'Colunas' }).click();
       await assertPageFits(page);
+      await page.locator('header summary').click();
       await page.getByRole('link', { name: 'العربية' }).click();
       assert.equal(await page.locator('html').getAttribute('dir'), 'rtl');
       assert.equal(await page.getByLabel('الموضوع').inputValue(), topic);
       assert.equal(await page.getByRole('listitem').count(), 1);
       assert.equal(params().get('page'), '2');
       await assertPageFits(page);
+      await page.locator('.result-filters summary').click();
       const clear = page.getByRole('link', { name: 'مسح الموضوع' });
       if (width < 1000) await clear.tap();
       else await clear.click();

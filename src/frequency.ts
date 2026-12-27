@@ -44,7 +44,7 @@ export function frequencyQuery(params: Record<string, unknown>, submitted: boole
 export type Frequency = ReturnType<typeof frequencyQuery>;
 
 type Counts = { part: string; code: string; occurrences: number; entries: number };
-type Result = { name: string; selected_page: number | null; total: number; counts: Counts[]; items?: SearchItem[] };
+type Result = { name: string; language: string; selected_page: number | null; total: number; counts: Counts[]; items?: SearchItem[] };
 
 // Descending ISWA boundaries assign each base to the first group it reaches.
 const groupCode = "CASE " + groups.map(start => `WHEN base >= '${start}' THEN 'G${start}'`).join(' ') + " END";
@@ -76,7 +76,7 @@ export async function frequencyPage(client: PoolClient, query: SearchQuery,
     ), filtered AS (
       SELECT * FROM matches WHERE id IN (SELECT entry_id FROM hits)
     )
-    SELECT name, ${selectedPage('filtered', values, selection)}, (SELECT count(*)::int FROM ${focus ? 'filtered' : 'counts'}) AS total,
+    SELECT name, language, ${selectedPage('filtered', values, selection)}, (SELECT count(*)::int FROM ${focus ? 'filtered' : 'counts'}) AS total,
       ARRAY(SELECT row_to_json(item) FROM (
         SELECT * FROM counts ORDER BY occurrences DESC, code, part DESC ${focus ? '' : paging}
       ) item) AS counts

@@ -1,6 +1,6 @@
   <nav class="modes" aria-label="{{ t.search }}">
     {% for type in ['word', 'symbol', 'sign', 'query'] %}
-    <a href="{{ modeLink(type) }}"{% if type == search.type %} aria-current="page"{% endif %}>{{ t[type + 'Search'] }}</a>
+    <a href="{{ modeLink(type) }}" aria-label="{{ t[type + 'Search'] }}"{% if type == search.type %} aria-current="page"{% endif %}>{{ {word: t.word, symbol: t.symbolTab, sign: t.sign, query: 'FSW'}[type] }}</a>
     {% endfor %}
   </nav>
   <form class="filters" method="get" action="{{ searchForm(root) }}">
@@ -14,7 +14,7 @@
       {% if search.type == 'symbol' %}{{ t.symbolExample }} <bdi dir="ltr">15a</bdi>
       {% elif search.type == "sign" %}{{ t.signExample }} <bdi dir="ltr">M520x520S10000490x490</bdi>
       {% elif search.type == 'query' %}
-        {{ t.wildcardExample }} <bdi dir="ltr">QS15auu</bdi> ·
+        {{ t.queryHelp }} {{ t.wildcardExample }} <bdi dir="ltr">QS15auu</bdi> ·
         {{ t.rangeExample }} <bdi dir="ltr">QR100t15a</bdi> ·
         {{ t.sequenceExample }} <bdi dir="ltr">QAS15auuS100uuT</bdi> ·
         {{ t.varianceExample }} <bdi dir="ltr">QS15auu490x490V5</bdi>

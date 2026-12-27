@@ -1093,6 +1093,7 @@ for (const javaScriptEnabled of [false, true]) {
         assert.ok(await fits());
         const job = screen.url();
         const language = locale === 'ar' ? 'English' : 'العربية';
+        await screen.locator('header summary').click();
         await screen.getByRole('link', { name: language, exact: true }).click();
         assert.ok(screen.url().endsWith(job.slice(job.indexOf('/collections/'))));
         assert.equal(await screen.getByText('Orquídea', { exact: true }).count(), 1);

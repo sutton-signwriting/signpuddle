@@ -351,9 +351,9 @@ test('localized readers keep visit bookmarks through cancellation and return sig
   const browser = await interactiveReader(t);
   for (const javaScriptEnabled of [false, true]) {
     for (const [locale, signIn, session, add, remove, unavailable] of [
-      ['en', 'Sign in', 'My session', 'Save for this visit', 'Remove from this visit', 'Service unavailable'],
-      ['pt-BR', 'Entrar', 'Minha sessão', 'Salvar nesta visita', 'Remover desta visita', 'Serviço indisponível'],
-      ['ar', 'تسجيل الدخول', 'جلستي', 'حفظ لهذه الزيارة', 'إزالة من هذه الزيارة', 'الخدمة غير متاحة'],
+      ['en', 'Sign in', 'My session', 'Save', 'Saved for this visit', 'Service unavailable'],
+      ['pt-BR', 'Entrar', 'Minha sessão', 'Salvar', 'Salva nesta visita', 'Serviço indisponível'],
+      ['ar', 'تسجيل الدخول', 'جلستي', 'حفظ', 'تم الحفظ لهذه الزيارة', 'الخدمة غير متاحة'],
     ]) {
       const page = await browser.newPage({ javaScriptEnabled, hasTouch: true, ignoreHTTPSErrors: true });
       page.setDefaultTimeout(5000);
@@ -661,11 +661,11 @@ test('localized returned saves keep visit bookmarks and focus through both cance
   t.after(() => owner.query('DELETE FROM saved_entries'));
   for (const javaScriptEnabled of [false, true]) {
     for (const [locale, startLabel, visit, bookmarked, restart, expired, confirm, saved] of [
-      ['en', 'Sign in to save', 'Save for this visit', 'Remove from this visit', 'Start again', 'Nothing was saved',
+      ['en', 'Sign in to save', 'Save', 'Saved for this visit', 'Start again', 'Nothing was saved',
         'Save to account', 'Saved to your account.'],
-      ['pt-BR', 'Entrar para salvar', 'Salvar nesta visita', 'Remover desta visita', 'Recomeçar', 'Nada foi salvo',
+      ['pt-BR', 'Entrar para salvar', 'Salvar', 'Salva nesta visita', 'Recomeçar', 'Nada foi salvo',
         'Salvar na conta', 'Entrada salva na sua conta.'],
-      ['ar', 'تسجيل الدخول للحفظ', 'حفظ لهذه الزيارة', 'إزالة من هذه الزيارة', 'البدء من جديد', 'لم يتم حفظ أي شيء',
+      ['ar', 'تسجيل الدخول للحفظ', 'حفظ', 'تم الحفظ لهذه الزيارة', 'البدء من جديد', 'لم يتم حفظ أي شيء',
         'حفظ في الحساب', 'تم الحفظ في حسابك.'],
     ]) {
       const page = await browser.newPage({ javaScriptEnabled, hasTouch: true, ignoreHTTPSErrors: true });
@@ -1098,8 +1098,8 @@ test('the returning reader keeps visit frequency and drops a stale selection bef
   read.setDefaultTimeout(5000);
   for (const visitor of [page, read]) {
     await visitor.goto(site + entry);
-    await visitor.getByRole('button', { name: 'حفظ لهذه الزيارة' }).click();
-    await visitor.getByRole('button', { name: 'إزالة من هذه الزيارة' }).waitFor();
+    await visitor.getByRole('button', { name: 'حفظ' }).click();
+    await visitor.getByRole('button', { name: 'تم الحفظ لهذه الزيارة' }).waitFor();
   }
   const returned = report.replace('list=saved', 'list=visit');
   await read.goto(report + selection + '&focus=spatial.S100');
@@ -1291,7 +1291,10 @@ async function checkSubject(page, subject) {
   const session = await page.context().newPage();
   assert.equal((await session.goto(site + '/auth/session')).status(), 200);
   const { rows: [principal] } = await owner.query('SELECT id FROM principals WHERE issuer=$1 AND subject=$2', [issuer, subject]);
-  await session.getByText(principal.id, { exact: true }).waitFor({ timeout: 3000 });
+  const id = session.getByText(principal.id, { exact: true });
+  assert.ok(await id.isHidden());
+  await session.locator('main summary').press('Enter');
+  await id.waitFor({ timeout: 3000 });
   await session.close();
 }
 
@@ -1557,7 +1560,7 @@ test('registration cancellation restores the matched position with the visit boo
     const page = await browser.newPage({ javaScriptEnabled, ignoreHTTPSErrors: true });
     page.setDefaultTimeout(5000);
     await page.goto(url);
-    await page.getByRole('button', { name: 'حفظ لهذه الزيارة' }).click();
+    await page.getByRole('button', { name: 'حفظ' }).click();
     const login = await openLogin(page, javaScriptEnabled, () => page.getByRole('link', { name: 'تسجيل الدخول للحفظ' }).click());
     const email = 'cancel-' + javaScriptEnabled + '@example.test';
     provider.interactions.matches.set(email, ['HistoricalWriter']);
@@ -1565,7 +1568,7 @@ test('registration cancellation restores the matched position with the visit boo
     await login.getByLabel('HistoricalWriter').check();
     await returnFromLogin(page, login, 'Cancel', url + '#signtext-2');
     assert.equal(await page.locator(':focus').getAttribute('id'), 'signtext-2');
-    await page.getByRole('button', { name: 'إزالة من هذه الزيارة' }).waitFor();
+    await page.getByRole('button', { name: 'تم الحفظ لهذه الزيارة' }).waitFor();
     await noPartnerSession(page);
     assert.deepEqual(provider.interactions.accounts.get(email).linked, []);
     await page.close();

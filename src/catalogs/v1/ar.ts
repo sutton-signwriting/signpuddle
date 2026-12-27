@@ -1,4 +1,16 @@
 export default {
+  sessionSummary: 'أنت مسجّل الدخول إلى SignPuddle.',
+  backCollections: 'العودة إلى المجموعات',
+  technicalDetails: 'التفاصيل التقنية',
+  manageAccount: 'إدارة حساب SignWriting',
+  save: 'حفظ',
+  savedVisit: 'تم الحفظ لهذه الزيارة',
+  acrossDevices: 'عبر أجهزتك.',
+  symbolTab: 'رمز',
+  filters: 'عوامل التصفية',
+  symbolExample: 'أدخل رمزًا مكوّنًا من ثلاثة أحرف أو أرقام، مثل',
+  signExample: 'ألصق نص FSW لإشارة واحدة كاملة، مثل',
+  queryHelp: 'ابدأ بالحرف Q ثم أضف رموز العناصر التي تبحث عنها.',
   missingPage: "الصفحة غير موجودة",
   missingBookmark: "هذا الرابط غير متاح. تصفح المجموعات أو سجل الدخول للمتابعة.",
   noDownloads: 'لا تتوفر تنزيلات بعد.', currentVersion: 'الإصدار الحالي', lastVersion: 'آخر إصدار ناجح',
@@ -91,7 +103,6 @@ export default {
   variants: 'أشكال مطابقة',
   locations: 'المواقع',
 
-  symbolExample: 'جرّب قاعدة ISWA مثل',
   wildcardExample: 'أي تعبئة ودوران',
   rangeExample: 'نطاق القواعد',
   sequenceExample: 'التسلسل بالترتيب',
@@ -114,7 +125,6 @@ export default {
   any: 'الكل',
   invalidSymbol: 'تحقق من قاعدة ISWA والتعبئة والدوران والجزء والصفحة. اختر الكل لتضمين جميع الأشكال.',
   invalidQuery: 'استخدم استعلام FSW كاملًا برموز صالحة وبحد أقصى 16 عنصرًا وإحداثيات من 250 إلى 749 وتفاوت لا يتجاوز 250. تحقق من رقم الصفحة.',
-  signExample: 'ألصق إشارة واحدة، مثل',
   invalidSearch: 'استخدم إشارة FSW كاملة برموز صالحة داخل إطار الإشارة. في البحث البنيوي، استخدم 16 رمزًا على الأكثر في النمط. تحقق من رقم الصفحة.',
 
   invalidWord: 'أدخل كلمة لا تتجاوز 256 حرفًا وتحقق من نوع المطابقة والصفحة.',

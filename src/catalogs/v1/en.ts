@@ -1,4 +1,16 @@
 export default {
+  sessionSummary: 'You’re signed in to SignPuddle.',
+  backCollections: 'Back to Collections',
+  technicalDetails: 'Technical details',
+  manageAccount: 'Manage SignWriting account',
+  save: 'Save',
+  savedVisit: 'Saved for this visit',
+  acrossDevices: 'entries across devices.',
+  symbolTab: 'Symbol',
+  filters: 'Filters',
+  symbolExample: 'Enter the three-character code for a symbol, such as',
+  signExample: 'Paste the FSW text for one whole sign, such as',
+  queryHelp: 'Start with Q and add codes for the symbols you want to find.',
   missingPage: "Page not found",
   missingBookmark: "This bookmark is unavailable. Browse Collections or sign in to continue.",
   noDownloads: 'No downloads are available yet.', currentVersion: 'Current version', lastVersion: 'Last successful version',
@@ -91,7 +103,6 @@ export default {
   variants: 'Exact variants',
   locations: 'Locations',
 
-  symbolExample: 'Try an ISWA base such as',
   wildcardExample: 'Any fill and rotation',
   rangeExample: 'Base range',
   sequenceExample: 'Sequence in order',
@@ -114,7 +125,6 @@ export default {
   any: 'Any',
   invalidSymbol: 'Check the ISWA base, fill, rotation, part and page. Choose Any to include all variants.',
   invalidQuery: 'Use a complete FSW query with valid symbols, up to 16 items, coordinates from 250 to 749 and variance up to 250. Check the page number.',
-  signExample: 'Paste one sign, for example',
   invalidSearch: 'Use one complete FSW sign with valid symbols inside the signbox. For Structural, include at most 16 symbols in the pattern. Check the page number.',
 
   invalidWord: 'Enter a word of up to 256 characters and check the match type and page.',

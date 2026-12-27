@@ -1,8 +1,12 @@
 {% extends "layout.njk" %}
 {% block title %}{{ t[search.type + "Search"] }}{% endblock %}
 {% block content %}
-  <a href="{{ root }}">{% if result %}<bdi>{{ result.name }}</bdi>{% else %}{{ t.browseEntries }}{% endif %}</a>
-  <h1>{{ t[search.type + "Search"] }}</h1>
+  <div class="collection-heading">
+    <a href="{{ root }}">{% if result %}<bdi>{{ result.name }}</bdi>{% else %}{{ t.browseEntries }}{% endif %}</a>
+    {% if result %}<bdi>{{ result.language }}</bdi>{% endif %}
+    <h1>{{ t[search.type + "Search"] }}</h1>
+    {% if search.submitted and result.items %}<h2>{{ t.entries }} ({{ result.total }})</h2>{% endif %}
+  </div>
   {% include "search-form.njk" %}
   {% if search.submitted and not message %}
   {% if search.frequency.level %}
@@ -10,16 +14,8 @@
   {% else %}
   <a href="{{ search.frequency.base }}">{{ t.frequency }}</a>
   {% endif %}
-  {% if result.items %}
-  {% if result.topics or list %}
-  {% set entryCount = result.total %}
   {% set topics = result.topics %}
   {% set filterAction = searchForm(root) %}
-  {% include "result-filters.njk" %}
-  {% else %}
-  <h2>{{ t.entries }} ({{ result.total }})</h2>
-  {% endif %}
-  {% endif %}
   {% if not (result.items or result.counts).length %}
   <p role="status" tabindex="-1" autofocus>
     {% if result.total %}{{ t.emptyPage }} <a href="{{ firstPage }}">{{ t.firstPage }}</a>
