@@ -946,6 +946,46 @@ async function publicDictionary(name) {
   return book;
 }
 
+for (const [layout, width, height] of [['cards', 390, 844], ['reader', 1440, 900]]) {
+  test(`Back restores the page position in ${layout} while a passage is loading`, async t => {
+    const book = await publicDictionary('Reading');
+    await owner.query(`INSERT INTO entries(collection_id, sign, signtext, updated_at)
+      VALUES ($1, NULL, $2, now()), ($1, $2, NULL, now() - interval '1 day')`,
+      [book.id, 'M520x520S10000490x490']);
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width, height } });
+    await page.goto(origin + '/en/collections/' + book.id + '?layout=' + layout);
+    const image = page.locator(layout === 'reader' ? '#preview img.signtext' : '.cards img.signtext');
+    const decode = () => image.evaluate(img => img.decode());
+    await decode();
+    const open = page.locator('.cards a.open').last();
+    await open.focus();
+    const y = await page.evaluate(() => {
+      scrollTo(0, document.documentElement.scrollHeight);
+      return scrollY;
+    });
+    assert.ok(y > 0);
+    await enterAndNavigate(open);
+
+    // The passage is above the link in Cards and beside it in the Reader preview.
+    const passage = Promise.withResolvers();
+    await page.route('**/signtext.svg', async route => {
+      await passage.promise;
+      await route.continue();
+    });
+    await page.goBack();
+    await open.and(page.locator(':focus')).waitFor();
+    assert.equal(await image.evaluate(img => img.complete), false);
+    assert.equal(await page.evaluate(() => scrollY), y);
+    const position = await open.boundingBox();
+    passage.resolve();
+    await decode();
+    assert.equal(await page.evaluate(() => scrollY), y);
+    assert.equal((await open.boundingBox()).y, position.y);
+  });
+}
+
 test('Reader keeps the exact list position when a passage loads above the focused Entry after Back', async t => {
   const book = await publicDictionary('Reading');
   // Delay a passage above the visible rows so its height affects the restored position.

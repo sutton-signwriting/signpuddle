@@ -8,7 +8,7 @@
   {% for field in ['sign', 'signtext'] %}
     {% if row[field] %}
     <img class="{{ field }}" loading="lazy" src="{{ entryUrl(row.id) }}/{{ field }}.svg"
-      {% if layout == 'columns' and field == 'signtext' %}height="{{ passageHeight }}"{% endif %}
+      {% if field == 'signtext' %}height="{{ passageHeight }}"{% endif %}
       alt="{{ t[field] }} · {{ row[field] }}">
     {% endif %}
   {% endfor %}
